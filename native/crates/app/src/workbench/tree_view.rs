@@ -242,7 +242,12 @@ impl Workbench {
         let mut previous: Vec<_> = self.tree_views.containers.iter().map(|container| container.id.to_owned()).collect();
         previous.extend(self.tree_views.views.iter().map(|view| format!("{}.focus", view.id)));
         self.quick_access.menu.retain(|item| !previous.contains(&item.id));
-        let containers = super::view_containers::contributed_view_containers(extensions);
+        let mut containers = super::view_containers::contributed_view_containers(extensions);
+        // remote.ts registers the Remote Explorer whatever runs, `hideIfEmpty`: the activity bar leaves it out while no
+        // remote view shows (`contributed_activity_items`), and a side bar showing it stays when its views go.
+        let icon = super::view_containers::ContainerIcon::Codicon("remote-explorer".into());
+        let remote = super::view_containers::ViewContainer { id: super::view_containers::REMOTE_EXPLORER, key: "remote".into(), title: crate::nls::localize_in(super::view_containers::REMOTE_EXPLORER, "Remote Explorer").into_owned(), icon, location: super::layout::Part::SideBar };
+        containers.insert(0, remote);
         let removed = self.removed_view_containers(&containers);
         self.tree_views.views = contributed_views(extensions);
         self.tree_views.containers = containers;

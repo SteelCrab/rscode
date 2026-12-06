@@ -123,6 +123,8 @@ impl Workbench {
         self.webview_views = Default::default();
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        // MainThreadLabelService.
+        self.dispose_label_formatters();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();

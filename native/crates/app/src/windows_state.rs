@@ -26,6 +26,8 @@ pub struct WindowState {
     pub folder: Option<Uri>,
     pub backup_path: Option<PathBuf>,
     pub ui: Option<UiState>,
+    /// A remote window's authority, which its restore opens again (`toWindowState`, `restoreWindowState`).
+    pub remote_authority: Option<String>,
 }
 
 impl WindowState {
@@ -36,6 +38,7 @@ impl WindowState {
             folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
             backup_path,
             ui,
+            remote_authority: None,
         }
     }
 }
@@ -231,7 +234,8 @@ fn parse(window: &Value) -> WindowState {
     };
     // `restoreWindowState`: `URI.parse` of the folder, any scheme.
     let folder = window["folder"].as_str().and_then(|uri| Uri::parse(uri).ok());
-    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder, backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
+    let remote_authority = window["remoteAuthority"].as_str().map(String::from);
+    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder, backup_path: window["backupPath"].as_str().map(PathBuf::from), ui, remote_authority }
 }
 
 fn serialize(window: &WindowState) -> Value {
@@ -246,6 +250,9 @@ fn serialize(window: &WindowState) -> Value {
     }
     if let Some(backup_path) = &window.backup_path {
         state["backupPath"] = json!(backup_path.to_string_lossy());
+    }
+    if let Some(remote_authority) = &window.remote_authority {
+        state["remoteAuthority"] = json!(remote_authority);
     }
     if let Some(ui) = window.ui {
         state["uiState"] = json!({ "mode": ui.mode, "display": ui.display, "x": ui.x, "y": ui.y, "width": ui.width, "height": ui.height });
@@ -278,7 +285,7 @@ mod tests {
         let dir = scratch("save");
         let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., minimized: true });
         let folder = WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
-        let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
+        let empty = WindowState { backup_path: Some(dir.join("Backups/123")), remote_authority: Some("ssh-remote+test".into()), ..WindowState::default() };
         save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
         assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
         std::fs::remove_dir_all(&dir).unwrap();

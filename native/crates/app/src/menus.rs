@@ -307,6 +307,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarFileMenu, None, "workbench.action.closeFolder", "Close &&Workspace", "6_close", 3., Some("workbenchState == 'workspace' && emptyWorkspaceSupport && !isSessionsWindow"), Some("workbenchState != 'empty' && emptyWorkspaceSupport && !isSessionsWindow")),
     // windowActions.ts (electron-browser) `CloseWindowAction`
     (MenuId::MenubarFileMenu, None, "workbench.action.closeWindow", "Clos&&e Window", "6_close", 4., None, None),
+    // remoteIndicator.ts: appended only in a window with a remote authority (`if (this.remoteAuthority)`), which always
+    // has a `remoteName`; the command's precondition is `(remoteName || virtualWorkspace) && !isSessionsWindow`.
+    (MenuId::MenubarFileMenu, None, "workbench.action.remote.close", "Close Re&&mote Connection", "6_close", 3.5, Some("remoteName && !isSessionsWindow"), Some("remoteName && !isSessionsWindow || virtualWorkspace && !isSessionsWindow")),
     (MenuId::MenubarFileMenu, None, "workbench.action.newWindow", "New &&Window", "1_new", 3., None, None),
     // preferences.contribution.ts: macOS shows it under the application menu.
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "5_autosave", 2., Some("!isMacNative"), None),
@@ -1431,14 +1434,18 @@ pub fn menu_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context) 
     menu_group_actions(registry, menu, context, |_| true)
 }
 
+/// Menu titles the reference (captured in a local window) has no `nlsKeys` entry for: their upstream keys.
+const UNREFERENCED_TITLE_KEYS: [(&str, &str); 1] = [("Close Re&&mote Connection", "vs/workbench/contrib/remote/browser/remoteIndicator#miCloseRemote")];
+
 /// `menu_actions` of the groups `keep` takes, as `getActionBarActions` splits a toolbar's buttons from its `...`.
 pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&str) -> bool) -> Vec<MenuAction> {
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
     let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
     // The main menu's titles name its menus: electron-main/menubar.ts labels them with its own `localize` calls.
-    let localize = |title: String| match menu {
-        MenuId::MenubarMainMenu => title,
+    let localize = |title: String| match (menu, UNREFERENCED_TITLE_KEYS.iter().find(|(english, _)| *english == title)) {
+        (MenuId::MenubarMainMenu, _) => title,
+        (_, Some((english, key))) => crate::nls::localize_key(Some(key), english).into_owned(),
         _ => crate::nls::localize_in(&format!("{menu:?}"), &title).into_owned(),
     };
     let mut actions = Vec::new();

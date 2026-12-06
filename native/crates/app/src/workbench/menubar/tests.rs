@@ -179,6 +179,32 @@ fn the_app_menu_shows_the_update_state_after_about(cx: &mut TestAppContext) {
     assert_eq!(item(crate::update::State::Uninitialized, cx), "-", "no update item: a separator before Preferences");
 }
 
+/// remoteIndicator.ts: a window with a remote authority lists "Close Re&&mote Connection" in File's `6_close` group
+/// at order 3.5, before Close Window; a local window does not.
+#[gpui::test]
+fn a_remote_windows_file_menu_closes_the_remote_connection(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let file_ids = |cx: &mut gpui::VisualTestContext| {
+        let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+        let (_, file) = menubar.menus.into_iter().find(|(title, _)| title == "File").unwrap();
+        file.into_iter().filter_map(|action| match action {
+            MenuAction::Command { id, title, enabled, .. } => Some((id, title, enabled)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let close_window = ("workbench.action.closeWindow".to_owned(), "Clos&&e Window".to_owned(), true);
+    let local = file_ids(cx);
+    assert!(local.contains(&close_window));
+    assert!(!local.iter().any(|(id, ..)| id == "workbench.action.remote.close"));
+    workbench.update(cx, |workbench, _| workbench.remote.authority = Some("ssh-remote+test".into()));
+    let remote = file_ids(cx);
+    let at = remote.iter().position(|item| *item == close_window).unwrap();
+    assert_eq!(remote[at - 1], ("workbench.action.remote.close".to_owned(), "Close Re&&mote Connection".to_owned(), true));
+    // remoteIndicator.ts `miCloseRemote`, which the reference (a local window) has no key for.
+    let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/workbench/contrib/remote/browser/remoteIndicator": { "miCloseRemote": "Remoteverbindung sch&&ließen" } }));
+    assert!(file_ids(cx).iter().any(|(id, title, _)| id == "workbench.action.remote.close" && title == "Remoteverbindung sch&&ließen"));
+}
+
 #[test]
 fn the_custom_menu_bar_visibility_defaults_to_classic() {
     for (setting, visibility) in [(json!("compact"), "compact"), (json!("hidden"), "hidden"), (json!("toggle"), "toggle"), (json!("visible"), "visible"), (json!("default"), "classic"), (Value::Null, "classic")] {

@@ -32,6 +32,7 @@ pub(super) fn container_storage_id(container: &str) -> String {
         "scm" => "workbench.scm.views.state".into(),
         "debug" => "workbench.view.debug.state".into(),
         "search" => "workbench.view.search.state".into(),
+        "remote" => format!("{}.state", super::view_containers::REMOTE_EXPLORER),
         "test" => "workbench.view.extension.test.state".into(),
         super::extensions_view::VIEWLET_ID => format!("{}.state", super::extensions_view::VIEWLET_ID),
         generated if super::view_locations::is_generated_container(generated) => format!("{generated}.state"),

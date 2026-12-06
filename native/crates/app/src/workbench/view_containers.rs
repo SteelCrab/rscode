@@ -125,6 +125,10 @@ impl Workbench {
     }
 }
 
+/// remote.ts `VIEW_CONTAINER`'s id: the Remote Explorer, which holds `contributes.views.remote` (proposal
+/// `contribViewsRemote`), `hideIfEmpty`.
+pub(super) const REMOTE_EXPLORER: &str = "workbench.view.remote";
+
 /// `registerCustomViewContainers` for the two side bars and the panel, in extension order.
 pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ViewContainer> {
     let mut containers = Vec::new();
@@ -208,6 +212,11 @@ impl Workbench {
             let (key, verb) = if container.location == Part::SideBar { ("vs/workbench/services/views/browser/viewsService#show view", "Show {0}") } else { ("vs/workbench/services/views/browser/viewsService#toggle view", "Toggle {0}") };
             let title = crate::nls::localize_key(Some(key), verb).replace("{0}", &container.title);
             let category = crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned();
+            // The palette's reference commands (reference-commands.json) list "Show Remote Explorer" already: replaced, not
+            // doubled. The other contributed containers' entries stay as on main.
+            if id == REMOTE_EXPLORER {
+                self.quick_access.menu.retain(|item| item.id != id);
+            }
             self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some(category), description: None, when: enabled.clone(), precondition: enabled, source: None });
         }
         for view in &self.tree_views.views {

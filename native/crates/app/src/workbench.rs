@@ -35,6 +35,7 @@ mod problems_table;
 pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
+mod remote;
 mod view_containers;
 mod view_visibility;
 mod debug_toolbar;
@@ -394,6 +395,8 @@ pub struct Workbench {
     proxy_auth: proxy_auth::ProxyAuth,
     /// The command line profile this window was opened with, kept by a reload as the window's configuration is.
     pub cli_profile: crate::CliProfile,
+    /// The remote authority of a remote window and its resolve (workbench/remote.rs).
+    pub(crate) remote: remote::Remote,
     /// workbench.ts `setUnexpectedErrorHandler(createUnexpectedErrorHandler(logService))`.
     pub unexpected_errors: crate::output::logger::UnexpectedErrorHandler,
     pub keybindings: keyboard::Keybindings,
@@ -849,6 +852,7 @@ impl Workbench {
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
+            remote: Default::default(),
             unexpected_errors: Default::default(),
             keybindings: keyboard::Keybindings::default(),
             keybindings_editor: keybindings_editor_view::KeybindingsEditor::new(cx),
@@ -1186,6 +1190,7 @@ impl Workbench {
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
         workbench.register_host_commands();
+        workbench.register_remote_commands();
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
         workbench.register_workspace_commands();
@@ -1264,12 +1269,13 @@ impl Workbench {
         workbench
     }
 
-    /// Switches to the profile's and the application's storage and reads the command history, the quick input
-    /// position and the notification filters from them.
+    /// Switches to the profile's and the application's storage and reads the command history, the cached label
+    /// formatters, the quick input position and the notification filters from them.
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
         self.load_command_history();
+        self.load_cached_label_formatters();
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.leave_moved_side_bar_container();
@@ -2306,13 +2312,18 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, true, item, cx));
+        // remoteIndicator.ts: a remote window's `status.host`, leftmost.
+        let remote = self.remote_status_entry().and_then(|entry| {
+            let item = self.extension_status_item(&entry, true, foreground, cx);
+            self.status_bar_entry(&entry.id, &entry.name, None, true, item, cx)
+        });
+        let restricted_mode = self.restricted_mode_status_item(remote.is_none(), foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, true, item, cx));
         let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx));
         let hidden_entries = self.hidden_status_entries();
-        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
+        let problems_first = remote.is_none() && restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
         let problems = self.status_bar_entry("status.problems", "Problems", None, false, problems, cx);
-        let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
+        let mut left = Vec::from_iter(remote.into_iter().chain(restricted_mode).chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));

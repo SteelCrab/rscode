@@ -209,3 +209,16 @@ fn the_window_is_edited_while_a_file_in_another_group_is_dirty(cx: &mut TestAppC
     });
     assert!(edited);
 }
+
+/// windowsStateHandler.ts `toWindowState`: a remote window's state keeps its authority, which the next start's
+/// restore opens again (main.rs `restored_request`).
+#[gpui::test]
+fn a_remote_windows_state_keeps_its_authority(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.window_state(window, cx).remote_authority, None);
+        workbench.remote.authority = Some("ssh-remote+test".into());
+        assert_eq!(workbench.window_state(window, cx).remote_authority.as_deref(), Some("ssh-remote+test"));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

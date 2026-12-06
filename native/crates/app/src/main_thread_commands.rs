@@ -75,6 +75,10 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadStatusBar", "$setEntry") => (Forwarded, |workbench, request, _, cx| workbench.set_extension_status_entry(&request.args, cx)),
         ("MainThreadStatusBar", "$disposeEntry") => (Forwarded, |workbench, request, _, cx| workbench.dispose_extension_status_entry(&request.args, cx)),
         ("MainThreadStatusBar", _) => (Forwarded, unknown_method),
+        // mainThreadLabelService.ts: a resolver's name for its remote host (remote.rs).
+        ("MainThreadLabelService", "$registerResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.register_label_formatter(&request.args, cx)),
+        ("MainThreadLabelService", "$unregisterResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.unregister_label_formatter(&request.args, cx)),
+        ("MainThreadLabelService", _) => (Forwarded, unknown_method),
         ("MainThreadLanguages", "$setLanguageStatus") => (Forwarded, |workbench, request, _, cx| {
             workbench.set_language_status(arg(&request, 0).as_u64().unwrap_or_default(), arg(&request, 1), cx);
             Outcome::done()

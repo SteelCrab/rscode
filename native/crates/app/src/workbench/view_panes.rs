@@ -18,6 +18,7 @@ use super::extensions_view::VIEWLET_ID as EXTENSIONS_CONTAINER;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
 use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
 use super::testing_view::TESTING_VIEW;
+use super::view_containers::REMOTE_EXPLORER;
 use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW, TESTING_CONTAINER};
 use super::view_visibility::container_storage_id;
 use crate::split_view::{SashState, SplitView, View};
@@ -65,6 +66,7 @@ impl PaneContainer {
             PaneContainer::Debug => "debug",
             PaneContainer::Extensions => EXTENSIONS_CONTAINER,
             PaneContainer::Generated(id) => id,
+            PaneContainer::Contributed(REMOTE_EXPLORER) => "remote",
             PaneContainer::Contributed(id) => id.strip_prefix("workbench.view.extension.").expect("an extension container id"),
         }
     }
@@ -542,9 +544,10 @@ impl Workbench {
         cx.notify();
     }
 
-    /// viewPaneContainer.ts `onDrop` of another container's view: only views the port can move.
+    /// viewPaneContainer.ts `onDrop` of another container's view: only views the port can move. A remote view
+    /// cannot (viewsExtensionPoint.ts `addViews`: `canMoveView: viewContainer?.id !== REMOTE`).
     pub(super) fn can_move_view(&self, view: &str) -> bool {
-        self.movable_views().iter().any(|movable| movable.id == view)
+        self.movable_views().iter().any(|movable| movable.id == view && movable.default_container != REMOTE_EXPLORER)
     }
 
     /// `moveViewsToContainer` at the drop position: the moved view takes the target's place in the stored order,
@@ -584,9 +587,11 @@ impl Workbench {
     }
 
     /// Whether `dragged`'s views can all move into `container`; the port cannot move the Testing views, and the
-    /// Extensions container takes none (`rejectAddedViews`).
+    /// Extensions container takes none (`rejectAddedViews`). viewPaneContainer.ts `onDrop` of a `composite`:
+    /// `!allViews.some(v => !v.canMoveView)`, so the Remote Explorer's views do not merge either.
     pub(super) fn can_merge_container(&self, dragged: &str, container: &str) -> bool {
-        dragged != container && container != EXTENSIONS_CONTAINER && dragged != TESTING_CONTAINER && !self.views_in(dragged).is_empty()
+        let views = self.views_in(dragged);
+        dragged != container && container != EXTENSIONS_CONTAINER && dragged != TESTING_CONTAINER && !views.is_empty() && views.iter().all(|view| self.can_move_view(view.id))
     }
 
     /// A `ViewPaneContainer` in the side bar, laid out by `layout_view_panes`: the composite title, then the panes

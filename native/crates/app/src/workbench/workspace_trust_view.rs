@@ -251,9 +251,8 @@ impl Workbench {
         }
     }
 
-    /// `getRestrictedModeStatusbarEntry`, added at `status.host` with priority Infinity: the first left item, as the
-    /// remote indicator is removed.
-    pub(super) fn restricted_mode_status_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// `getRestrictedModeStatusbarEntry`, added right of `status.host`: the first left item of a local window.
+    pub(super) fn restricted_mode_status_item(&self, first_visible: bool, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.workspace_trust.is_trusted() {
             return None;
         }
@@ -277,8 +276,8 @@ impl Workbench {
         let tooltip = format!(
             "Running in Restricted Mode\n\nSome [features are disabled](command:{LIST_UNSUPPORTED_EXTENSIONS_COMMAND_ID}) because this [{target} is not trusted](command:{MANAGE_TRUST_COMMAND_ID})."
         );
-        // Drawn first on the left: `first-visible-item`.
-        let item = self.extension_status_item(&entry, true, foreground, cx);
+        // Drawn first on the left unless a remote window's `status.host` is: `first-visible-item`.
+        let item = self.extension_status_item(&entry, first_visible, foreground, cx);
         Some(item.child(self.hover_target("status.workspaceTrust", HoverContent::Markdown(json!({ "value": tooltip, "isTrusted": true, "supportThemeIcons": true })), HoverOptions::status_bar())))
     }
 

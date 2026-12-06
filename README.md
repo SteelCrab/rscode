@@ -104,7 +104,7 @@ pie showData
 </details>
 <!-- coverage:end -->
 
-Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md)), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
+Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md); Remote-SSH is a proposal there, "Remote (proposal)"), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
 
 ## Translation
 

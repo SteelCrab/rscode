@@ -211,9 +211,7 @@ pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::
         cx.new(|cx| {
             let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.open_command_line_files(request.files, None, window, cx);
-            workbench.extension_development = request.development.is_some();
-            workbench.development = request.development;
-            workbench.extension_host_debug = request.host_debug;
+            workbench.set_request_identity(request.development, request.host_debug, request.remote_authority);
             // main.rs `open_window` resolves the window's profile from it.
             workbench.cli_profile = request.profile;
             workbench
@@ -270,6 +268,154 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
         workbenches.map(|workbench| workbench.read(cx)).map(|workbench| (workbench.workspace().map(|workspace| workspace.folders[0].fs_path().to_path_buf()), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))).collect()
     });
     assert_eq!(opened, [(None, None), (Some(dir.join("project")), Some("top.txt".into())), (Some(dir.join("project/sub")), Some("deep.txt".into()))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A second launch of `args` from `cwd`.
+fn launch(args: &[&str], cwd: &std::path::Path, cx: &mut TestAppContext) {
+    let args = std::iter::once("").chain(args.iter().copied()).map(String::from).collect();
+    cx.update(|cx| super::start_open_window(args, cwd.to_path_buf(), false, false, cx));
+    cx.run_until_parked();
+}
+
+/// `of` every open window, sorted.
+pub(crate) fn windows_by<T: Ord>(cx: &mut TestAppContext, of: impl Fn(&Workbench) -> T) -> Vec<T> {
+    let mut windows: Vec<T> = cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).map(|workbench| of(workbench.read(cx))).collect());
+    windows.sort();
+    windows
+}
+
+/// The open window whose remote authority is `authority`.
+pub(crate) fn window_of(authority: Option<&str>, cx: &mut TestAppContext) -> gpui::WindowHandle<Workbench> {
+    cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.remote.authority.as_deref() == authority))).unwrap()
+}
+
+/// A window's remote authority and the file name of its active editor.
+fn authority_and_editor(workbench: &Workbench) -> (Option<String>, Option<String>) {
+    (workbench.remote.authority.clone(), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))
+}
+
+/// windowsMainService.ts `open` of a second launch with `--remote`: that authority's window, a new one unless
+/// `--reuse-window`, which replaces the last active one; never a local window on the paths.
+#[gpui::test]
+fn a_second_launch_with_a_remote_authority_opens_that_authoritys_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-remote-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    empty_window(cx);
+    let windows = |cx: &mut TestAppContext| windows_by(cx, |workbench| (workbench.remote.authority.clone(), workbench.workspace_location()));
+    launch(&["--remote", "ssh-remote+a", "project"], &dir, cx);
+    assert_eq!(windows(cx), [(None, None), (Some("ssh-remote+a".into()), None)]);
+    launch(&["--reuse-window", "--profile", "rscode-remote-profile", "--folder-uri", "vscode-remote://ssh-remote+b/home/test"], &dir, cx);
+    assert_eq!(windows(cx).len(), 2, "the last active window is replaced");
+    assert!(windows(cx).contains(&(Some("ssh-remote+b".into()), None)));
+    // `doOpenFolderOrWorkspace` passes `forceProfile` to the window it reuses.
+    let profiles = windows_by(cx, |workbench| (workbench.remote.authority.clone(), workbench.cli_profile.name.clone()));
+    assert!(profiles.contains(&(Some("ssh-remote+b".into()), Some("rscode-remote-profile".into()))), "{profiles:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `doOpen`: a local file or `--add` folder of a second launch goes to a local window
+/// (`isEqualAuthority`), a new one for the file when only a remote window is open, never to the remote window.
+#[gpui::test]
+fn a_second_launch_with_a_local_file_skips_a_remote_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-local-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("local.txt"), "").unwrap();
+    cx.update(|cx| open_request_window(crate::WindowRequest { remote_authority: Some("ssh-remote+a".into()), ..Default::default() }, cx));
+    cx.run_until_parked();
+    // `--add` finds no local window to add to (`getLastActiveWindowForAuthority(undefined)`).
+    cx.update(|cx| super::start_open_window(vec![String::new(), "--add".into(), dir.to_string_lossy().into_owned()], dir.clone(), false, false, cx));
+    cx.run_until_parked();
+    assert_eq!(windows_by(cx, Workbench::workspace_location), [None]);
+    let file = dir.join("local.txt").to_string_lossy().into_owned();
+    cx.update(|cx| super::start_open_window(vec![String::new(), "--reuse-window".into(), file], dir.clone(), false, false, cx));
+    cx.run_until_parked();
+    let windows = windows_by(cx, authority_and_editor);
+    assert_eq!(windows, [(None, Some("local.txt".into())), (Some("ssh-remote+a".into()), None)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `doOpen` opens a window per folder, whatever its authority: a second launch's `--folder-uri`
+/// of another scheme beside a remote one opens too.
+#[gpui::test]
+fn a_second_launch_opens_a_virtual_folder_uri_beside_a_remote_one(cx: &mut TestAppContext) {
+    empty_window(cx);
+    launch(&["--folder-uri", "vscode-remote://ssh-remote+a/home/test", "--folder-uri", "memfs:/rscode-beside-remote"], &std::env::temp_dir(), cx);
+    let windows = windows_by(cx, |workbench| (workbench.remote.authority.clone(), workbench.workspace().is_some()));
+    assert_eq!(windows, [(None, false), (None, true), (Some("ssh-remote+a".into()), false)]);
+}
+
+/// windowsMainService.ts `resolveOpenable` of a second launch with `--remote`: a `file` folder uri opens locally and
+/// alone, a virtual one in a window on `--remote`'s authority; no empty remote window opens beside them.
+#[gpui::test]
+fn a_second_launchs_folder_uris_resolve_beside_remote(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-remote-uris-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    empty_window(cx);
+    let folder = crate::uri::Uri::file(&dir.to_string_lossy()).to_string(false);
+    launch(&["--remote", "ssh-remote+a", "--folder-uri", &folder], &dir, cx);
+    launch(&["--remote", "ssh-remote+a", "--folder-uri", "memfs:/rscode-remote-virtual"], &dir, cx);
+    let windows = windows_by(cx, |workbench| (workbench.remote.authority.clone(), workbench.workspace().is_some()));
+    assert_eq!(windows, [(None, false), (None, true), (Some("ssh-remote+a".into()), true)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// launchMainService.ts `preferNewWindow: !args['reuse-window'] && !args.wait` and windowsMainService.ts
+/// `shouldOpenNewWindow`: a remote window replaces the last active one with `--wait` or with
+/// `window.openFoldersInNewWindow` `off`, and opens a new one with `on` despite `--wait`.
+#[gpui::test]
+fn a_remote_launch_follows_wait_and_open_folders_in_new_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-remote-prefer-new-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    empty_window(cx);
+    let authorities = |cx: &mut TestAppContext| windows_by(cx, |workbench| workbench.remote.authority.clone());
+    launch(&["--wait", "--remote", "ssh-remote+a", "proj"], &dir, cx);
+    assert_eq!(authorities(cx), [Some("ssh-remote+a".into())], "`--wait` reuses the last active window");
+    let last = window_of(Some("ssh-remote+a"), cx);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.openFoldersInNewWindow": "on" }"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    drop(last.update(cx, |workbench, _, _| workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings))));
+    launch(&["--wait", "--remote", "ssh-remote+b", "proj"], &dir, cx);
+    assert_eq!(authorities(cx), [Some("ssh-remote+a".into()), Some("ssh-remote+b".into())], "`on` opens a new window");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `doExtractPathsFromCLI` without `--remote` and `doOpen`: a second launch's local file beside a
+/// `vscode-remote` uri opens in a new local window after the remote one, not in the open local window
+/// (`potentialNewWindowsCount`), and not in the remote window (`isEqualAuthority`).
+#[gpui::test]
+fn a_local_file_beside_a_remote_uri_opens_in_a_new_local_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-beside-remote-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("local.txt"), "").unwrap();
+    empty_window(cx);
+    let args = ["", "--folder-uri", "vscode-remote://ssh-remote+a/home/test", "local.txt"].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, false, cx));
+    cx.run_until_parked();
+    let windows = windows_by(cx, authority_and_editor);
+    assert_eq!(windows, [(None, None), (None, Some("local.txt".into())), (Some("ssh-remote+a".into()), None)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// launchMainService.ts "Start without file/folder arguments" of a second launch with `--remote --wait`: with
+/// `--new-window` a new remote window holds the marker and deletes it as it closes (`handleWaitMarkerFile`). With
+/// `--reuse-window` the last active window is only focused (`openExistingWindow`), here the local one.
+#[gpui::test]
+fn a_remote_wait_launch_deletes_its_marker_when_the_window_closes(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-window-remote-wait-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    empty_window(cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    launch(&["--remote", "ssh-remote+test", "--new-window", "--wait", "--waitMarkerFilePath", marker.to_str().unwrap()], &dir, cx);
+    let remote = window_of(Some("ssh-remote+test"), cx);
+    assert!(marker.exists(), "the window waits");
+    drop(remote.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", vec![], window, cx))));
+    cx.run_until_parked();
+    assert!(!marker.exists(), "closing the remote window deletes its marker");
+    launch(&["--remote", "ssh-remote+test", "--reuse-window"], &dir, cx);
+    assert_eq!(windows_by(cx, |workbench| workbench.remote.authority.clone()), [None], "the local window is focused, not replaced");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

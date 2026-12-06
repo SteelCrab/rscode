@@ -35,6 +35,28 @@ fn command_line(args: &[&str], cwd: &Path) -> CommandLine {
     CommandLine::from_args(&argv::parse_and_validate(&args).unwrap().0, cwd)
 }
 
+/// windowsMainService.ts `doExtractPathsFromCLI`: with `--remote` the paths are the remote's (`doResolveRemotePath`),
+/// so a folder and a file that exist here open nothing local; beside a `vscode-remote` uri without `--remote` they are
+/// local (`doResolveFilePath`).
+#[test]
+fn only_remote_makes_the_command_lines_paths_remote() {
+    let dir = std::env::temp_dir().join(format!("code-gpui-cli-remote-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    std::fs::write(dir.join("a.txt"), "").unwrap();
+    let local = command_line(&["folder", "a.txt"], &dir);
+    assert_eq!((local.workspaces.len(), local.files.open.len()), (1, 1));
+    let remote = command_line(&["--remote", "ssh-remote+test", "folder", "a.txt"], &dir);
+    assert_eq!((remote.workspaces.len(), remote.files.open.len()), (0, 0));
+    // `remoteAuthority: cli.remote || undefined`: a remote uri's authority is the uri's own, the paths stay local.
+    let beside_uri = command_line(&["--folder-uri", "vscode-remote://ssh-remote+test/home/test", "folder", "a.txt"], &dir);
+    assert_eq!((beside_uri.workspaces.len(), beside_uri.files.open.len()), (1, 1));
+    // `resolveOpenable`: `--remote` takes only the positional paths; `file` and virtual folder uris stay.
+    let uris = command_line(&["--remote", "ssh-remote+test", "--folder-uri", "file:///tmp", "--folder-uri", "memfs:/a", "folder"], &dir);
+    let schemes: Vec<&str> = uris.folder_uris.iter().map(|uri| uri.scheme.as_str()).collect();
+    assert_eq!((uris.workspaces.len(), schemes), (0, vec!["file", "memfs"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
 #[cfg(unix)]
 fn on_unc_host(path: &Path) -> (PathBuf, String) {
@@ -87,6 +109,15 @@ fn a_path_on_a_refused_unc_host_asks_before_it_opens(cx: &mut TestAppContext) {
     assert!(files::unc::is_unc_access_allowed(&unc));
     files::unc::restrict_unc_access_on_this_thread(None);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// windowsMainService.ts `doExtractPathsFromCLI` keeps `--wait`'s marker on a remote command line, so the CLI's
+/// `wait_until_deleted` ends when the remote window closes.
+#[test]
+fn a_remote_command_line_keeps_its_wait_marker() {
+    let dir = std::env::temp_dir();
+    let remote = command_line(&["--remote", "ssh-remote+test", "--wait", "--waitMarkerFilePath", "/tmp/marker"], &dir);
+    assert_eq!(remote.files.wait_marker, Some(PathBuf::from("/tmp/marker")));
 }
 
 fn open(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command_line: CommandLine) {

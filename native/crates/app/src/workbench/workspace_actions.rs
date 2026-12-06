@@ -46,8 +46,8 @@ impl Openable {
 }
 
 /// windowsMainService.ts `IOpenConfiguration`: `forceNewWindow`, `forceReuseWindow`, `noRecentEntry`, `forceProfile`
-/// and `forceTempProfile` (as `profile`), and whether an extension asked (`OpenContext.API`) rather than a menu or
-/// dialog.
+/// and `forceTempProfile` (as `profile`), `remoteAuthority`, and whether an extension asked (`OpenContext.API`) rather
+/// than a menu or dialog.
 #[derive(Clone, Default)]
 pub(super) struct OpenConfig {
     pub force_new_window: bool,
@@ -55,6 +55,8 @@ pub(super) struct OpenConfig {
     pub no_recent_entry: bool,
     pub profile: CliProfile,
     pub api: bool,
+    /// The window's remote authority for an openable that is neither `file` nor `vscode-remote` (`None`: local).
+    pub remote_authority: Option<String>,
 }
 
 impl OpenConfig {
@@ -79,8 +81,8 @@ impl OpenConfig {
     }
 
     /// A window for `files` with the config's profile and recent entry.
-    fn window_request(&self, files: FilesToOpen) -> crate::WindowRequest {
-        crate::WindowRequest { files, profile: self.profile.clone(), no_recent_entry: self.no_recent_entry, ..crate::WindowRequest::default() }
+    pub(super) fn window_request(&self, files: FilesToOpen) -> crate::WindowRequest {
+        crate::WindowRequest { files, profile: self.profile.clone(), no_recent_entry: self.no_recent_entry, remote_authority: self.remote_authority.clone(), ..crate::WindowRequest::default() }
     }
 }
 
@@ -99,7 +101,7 @@ impl Workbench {
                 None => Value::Null,
             };
             let profile = CliProfile { name: options["forceProfile"].as_str().map(String::from), temp: options["forceTempProfile"] == true, ..CliProfile::default() };
-            let config = OpenConfig { force_new_window: options["forceNewWindow"] == true, force_reuse_window: options["forceReuseWindow"] == true, no_recent_entry: options["noRecentEntry"] == true, profile, api: true };
+            let config = OpenConfig { force_new_window: options["forceNewWindow"] == true, force_reuse_window: options["forceReuseWindow"] == true, no_recent_entry: options["noRecentEntry"] == true, profile, api: true, remote_authority: None };
             let Some(uri) = args.first().filter(|uri| uri.is_object()) else {
                 return workbench.pick_and_open(Pick::Folder, config.force_new_window, window, cx);
             };
@@ -124,8 +126,18 @@ impl Workbench {
                         Some(user_data) => Openable::Workspace(user_data.join("Workspaces").join(uri.path.trim_start_matches('/')).join(UNTITLED_WORKSPACE_NAME)),
                         None => return Outcome::error("Unable to open an untitled workspace without a user data folder"),
                     },
-                    // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`.
+                    // windowsMainService.ts `doResolveRemoteOpenable`: a remote folder opens its authority's window,
+                    // empty until the connection can read the folder (P1), with the forced profile and `noRecentEntry`.
+                    super::super::remote_authority::REMOTE_SCHEME if index == 0 => {
+                        let reuse = !config.folders_in_new_window(&workbench.setting("window.openFoldersInNewWindow"));
+                        let config = OpenConfig { remote_authority: Some(uri.authority).filter(|authority| !authority.is_empty()), ..config };
+                        return workbench.open_remote_window(&config, reuse, FilesToOpen::default(), window, cx);
+                    }
+                    // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`;
+                    // nativeHostService.ts `doOpenWindow`: on this window's remote authority unless `forceLocalWindow`
+                    // (workspaceCommands.ts `remoteAuthority: arg?.forceLocalWindow ? null : undefined`).
                     _ if index == 0 => {
+                        let config = OpenConfig { remote_authority: workbench.remote.authority.clone().filter(|_| options["forceLocalWindow"] != true), ..config };
                         let mut request = config.window_request(FilesToOpen::default());
                         request.workspace = Some(config::workspace::Workspace::folder_uri(uri));
                         if config.force_new_window {
@@ -144,14 +156,21 @@ impl Workbench {
         // workspaceCommands.ts `vscode.newWindow` -> windowsMainService.ts `openEmptyWindow`: an empty window, this one
         // with `reuseWindow` (Close Folder's replacement, empty or not), else a new one.
         self.commands.register("vscode.newWindow", |workbench, args, window, cx| {
-            if args.first().is_some_and(|options| options["reuseWindow"] == true) {
-                return workbench.relaunch(ShutdownReason::Load, None, FilesToOpen::default(), window, cx);
-            }
-            super::host::open_new_window(None, cx);
-            Outcome::done()
+            let options = args.first().cloned().unwrap_or(Value::Null);
+            // nativeHostService.ts `doOpenEmptyWindow`: an omitted `remoteAuthority` is this window's, `null` a local window.
+            let authority = match options.get("remoteAuthority") {
+                None => workbench.remote.authority.clone(),
+                Some(authority) => authority.as_str().filter(|authority| !authority.is_empty()).map(String::from),
+            };
+            workbench.open_remote_window(&OpenConfig { remote_authority: authority, ..OpenConfig::default() }, options["reuseWindow"] == true, FilesToOpen::default(), window, cx)
         });
+        // workspaceActions.ts `CloseWorkspaceAction`: `openWindow({ forceReuseWindow: true, remoteAuthority })`, an empty
+        // window on this window's authority.
         self.commands.register("workbench.action.closeFolder", |workbench, _, window, cx| match workbench.workspace() {
-            Some(_) => workbench.relaunch(ShutdownReason::Load, None, Default::default(), window, cx),
+            Some(_) => {
+                let config = OpenConfig { remote_authority: workbench.remote.authority.clone(), ..OpenConfig::default() };
+                workbench.relaunch_with(ShutdownReason::Load, None, Default::default(), &config, window, cx)
+            }
             None => Outcome::done(),
         });
         self.commands.register("workbench.action.openRecent", |workbench, _, window, cx| {
