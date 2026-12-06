@@ -10,6 +10,9 @@
 	"updateUrl": "https://github.com/rokartur/rscode/releases",
 	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
 	"release": 1,
+	"serverApplicationName": "rscode-server",
+	"serverDataFolderName": ".rscode-server",
+	"serverDownloadUrlTemplate": "https://github.com/rokartur/rscode/releases/download/v${version}.${release}/rscode-reh-${os}-${arch}-${version}.${release}.tar.gz",
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
 			"css"
@@ -130,6 +133,10 @@
 			"contribRemoteHelp",
 			"contribViewsRemote",
 			"telemetry"
+		],
+		"jeanp413.open-remote-ssh": [
+			"resolvers",
+			"contribViewsRemote"
 		],
 		"ms-vscode-remote.remote-ssh": [
 			"resolvers",

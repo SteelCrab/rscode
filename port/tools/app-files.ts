@@ -18,9 +18,15 @@ const root = join(import.meta.dir, '../..');
 export async function buildProduct() {
 	const prerelease = process.env.PRERELEASE === '1';
 	const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
+	const portProduct = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8'));
+	// open-remote-ssh fills `${version}` from `vscode.version` without `-insider` (get-server-config.ts): a pre-release
+	// names its own release's tag in the server download url (port/tools/build-reh).
+	if (prerelease && portProduct.serverDownloadUrlTemplate) {
+		portProduct.serverDownloadUrlTemplate = portProduct.serverDownloadUrlTemplate.replace('/v${version}.${release}/', '/v${version}.${release}-insider/');
+	}
 	return {
 		...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
-		...JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8')),
+		...portProduct,
 		version,
 		quality: prerelease ? 'insider' : 'stable',
 		commit: (await Bun.$`git rev-parse HEAD`.cwd(root).text()).trim(),

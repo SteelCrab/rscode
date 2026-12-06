@@ -6,7 +6,10 @@ import { dirname, join } from 'node:path';
 
 // native/crates/exthost/src/scan.rs REMOVED_BUILTINS and TEST_BUILTINS, read from the source so they cannot drift.
 const scanSource = readFileSync(join(import.meta.dir, '../../native/crates/exthost/src/scan.rs'), 'utf8');
-const skippedBuiltins = [...scanSource.matchAll(/(?:REMOVED|TEST)_BUILTINS: \[&str; \d+\] = \[([^\]]*)\]/g)].flatMap(match => [...match[1].matchAll(/"([^"]+)"/g)].map(name => name[1]));
+const builtinsOf = (list: string) => [...scanSource.matchAll(new RegExp(`${list}_BUILTINS: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`, 'g'))].flatMap(match => [...match[1].matchAll(/"([^"]+)"/g)].map(name => name[1]));
+/** The built-ins removed by decision (copilot, sign-in, tunnels): no RSCode package ships them, the server's neither. */
+export const removedBuiltins = builtinsOf('REMOVED');
+const skippedBuiltins = [...removedBuiltins, ...builtinsOf('TEST')];
 
 // Served as inert modules by the extension host (extHostInertModules.ts, port/patches/src-extHostInertModules.patch): never loaded.
 const inertSource = readFileSync(join(import.meta.dir, '../patches/src-extHostInertModules.patch'), 'utf8');
