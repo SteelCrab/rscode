@@ -96,7 +96,7 @@ impl Workbench {
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
-        let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions, remote_ports: self.remote.ports_slot.clone() };
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),

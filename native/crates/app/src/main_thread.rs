@@ -38,6 +38,8 @@ pub struct WorkbenchMainThread {
     pub waiting: Vec<(u32, bool, oneshot::Sender<Result<Value, Value>>)>,
     pub content_providers: ContentProviders,
     pub extensions: WindowExtensions,
+    /// A remote window's forwarded ports, for `$asExternalUri` of a localhost uri.
+    pub remote_ports: crate::workbench::RemotePortsSlot,
 }
 
 impl MainThread for WorkbenchMainThread {
@@ -58,7 +60,7 @@ impl MainThread for WorkbenchMainThread {
                 self.content_providers.unregister(&args[0]);
                 return Some(Ok(Reply::Empty));
             }
-            ("MainThreadWindow", "$asExternalUri") => return Some(as_external_uri(session, &args[0])),
+            ("MainThreadWindow", "$asExternalUri") => return Some(as_external_uri(session, &args[0], &self.remote_ports)),
             // Recorded for Developer: Startup Performance; the session still handles them.
             ("MainThreadExtensionService", "$setPerformanceMarks") => {
                 crate::perf::set_ext_host_marks(&args[0]);
@@ -301,8 +303,26 @@ fn participate_in_save(session: &mut Session, uri: &Value) {
 
 /// window.ts `resolveExternalUri` without tunnels: a resource a file system provider serves becomes an app uri that
 /// opens it; nothing else resolves, and extHost.api.impl.ts then keeps an http or https uri as it is.
-fn as_external_uri(session: &mut Session, uri: &Value) -> Result<Reply, Value> {
-    let uri = Uri::from_json(uri).map_err(|error| serialized_error(&error))?;
+fn as_external_uri(session: &mut Session, uri: &Value, remote_ports: &crate::workbench::RemotePortsSlot) -> Result<Reply, Value> {
+    let parsed = Uri::from_json(uri).map_err(|error| serialized_error(&error))?;
+    // openerService.ts `resolveExternalUri` over tunnelService.ts: a web uri stays as it is, except a localhost one of
+    // a remote window, which goes to its forwarded port (`extractLocalHostUriMetaDataForPortMapping`).
+    if parsed.scheme == "http" || parsed.scheme == "https" {
+        let (host, port) = parsed.authority.rsplit_once(':').map_or((parsed.authority.as_str(), None), |(host, port)| (host, port.parse::<u16>().ok()));
+        let forwarder = remote_ports.lock().unwrap().clone();
+        if let (Some(forwarder), Some(port), true) = (forwarder, port, matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]")) {
+            match forwarder.forward("localhost", port, None) {
+                Ok(tunnel) => {
+                    let mut forwarded = uri.clone();
+                    forwarded["authority"] = json!(format!("localhost:{}", tunnel.local_port));
+                    return Ok(Reply::Json(forwarded));
+                }
+                Err(error) => eprintln!("[remote] forwarding port {port}: {error}"),
+            }
+        }
+        return Ok(Reply::Json(uri.clone()));
+    }
+    let uri = parsed;
     if (Providers { session }).capabilities(&uri.scheme).is_none() {
         return Err(serialized_error(&format!("Could not resolve external URI: {}", uri.to_string(false))));
     }

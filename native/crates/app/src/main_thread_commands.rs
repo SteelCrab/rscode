@@ -92,6 +92,8 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadStatusBar", _) => (Forwarded, unknown_method),
         // mainThreadLabelService.ts: a resolver's name for its remote host (remote.rs).
         // mainThreadSearch.ts: the remote host's search providers and the matches of their searches.
+        // mainThreadTunnelService.ts: the remote host's ports and tunnels.
+        ("MainThreadTunnelService", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_tunnel_request(&request.method, &request.args, cx)),
         ("MainThreadSearch", _) => (Forwarded, |workbench, request, _, _| workbench.handle_search_request(&request.method, &request.args)),
         ("MainThreadLabelService", "$registerResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.register_label_formatter(&request.args, cx)),
         ("MainThreadLabelService", "$unregisterResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.unregister_label_formatter(&request.args, cx)),

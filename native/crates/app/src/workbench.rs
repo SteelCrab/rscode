@@ -36,7 +36,9 @@ pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
 mod remote;
+mod remote_ports;
 mod remote_search;
+pub(crate) use remote::RemotePortsSlot;
 mod view_containers;
 mod view_visibility;
 mod debug_toolbar;
@@ -2329,6 +2331,7 @@ impl Workbench {
         let mut left = Vec::from_iter(remote.into_iter().chain(restricted_mode).chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
+        left.extend(self.remote_ports_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
         left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));

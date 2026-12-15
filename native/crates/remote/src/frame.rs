@@ -61,6 +61,12 @@ impl FrameReader {
         self.buffer.extend_from_slice(chunk);
     }
 
+    /// The bytes after the last whole frame, which are not frames when the connection stops speaking the protocol (a
+    /// tunnel after its handshake).
+    pub fn take_rest(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.buffer)
+    }
+
     pub fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
         if self.buffer.len() < HEADER_LENGTH {
             return Ok(None);

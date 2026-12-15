@@ -51,6 +51,10 @@ pub(crate) struct Remote {
     pub local_host_start: Option<u32>,
     /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
     watcher: Option<Arc<remote::fs::RemoteWatcher>>,
+    /// tunnelService.ts: the window's forwarded ports, shared with its sessions (`$asExternalUri`).
+    pub ports_slot: RemotePortsSlot,
+    /// The ports `$onFoundNewCandidates` reported first, which are not forwarded on their own.
+    pub(super) initial_candidates: Option<HashSet<u16>>,
     /// remoteTerminalBackend.ts: the terminals of the window start on the server once connected.
     pub terminal_context: Option<Arc<crate::terminal::remote_pty::RemoteTerminalContext>>,
 }
@@ -71,6 +75,9 @@ impl Drop for RemoteConnection {
         self.management.close();
     }
 }
+
+/// The forwarded ports of a remote window once connected.
+pub(crate) type RemotePortsSlot = Arc<std::sync::Mutex<Option<Arc<remote::tunnel::PortForwarder>>>>;
 
 /// labelService.ts `storedFormattersMemento`: `Memento('cachedResourceLabelFormatters2')` in StorageScope.PROFILE.
 const FORMATTER_CACHE_KEY: &str = "memento/cachedResourceLabelFormatters2";
@@ -98,6 +105,7 @@ impl Workbench {
         // this window again, local and empty. Its palette entry is the reference's, shown with `remoteName` or
         // `virtualWorkspace`, so a local virtual workspace closes into an empty local window too.
         self.register_remote_extension_commands();
+        self.register_remote_port_commands();
         self.commands.register(CLOSE_REMOTE_COMMAND_ID, |workbench, _, window, cx| workbench.open_remote_window(&OpenConfig::default(), true, FilesToOpen::default(), window, cx));
     }
 
@@ -269,8 +277,12 @@ impl Workbench {
         self.provider_files_changed(remote::fs::SCHEME, None, cx);
         self.watch_remote_folders(fs, window, cx);
         self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
+        *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.address.clone(), connection.client.clone()));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);
+        // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
+        // (`remote.autoForwardPortsSource` `process`).
+        self.host.send("ExtHostTunnelService", "$registerCandidateFinder", vec![json!(self.setting("remote.autoForwardPorts") != false)]);
         self.offer_local_extensions_for_remote();
         cx.notify();
     }

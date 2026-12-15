@@ -11,3 +11,4 @@ pub mod environment;
 pub mod fs;
 pub mod management;
 pub mod terminal;
+pub mod tunnel;
