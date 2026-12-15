@@ -26,6 +26,18 @@ use crate::main_thread_status_bar::StatusEntry;
 use crate::remote_authority::{self, ConnectTo, ErrorCode, ResolvedAuthority, ResolverError, remote_name};
 
 const CLOSE_REMOTE_COMMAND_ID: &str = "workbench.action.remote.close";
+/// remoteIndicator.ts `REMOTE_ACTIONS_COMMAND_ID`.
+const SHOW_REMOTE_MENU_COMMAND_ID: &str = "workbench.action.remote.showMenu";
+
+/// A `statusBar/remoteIndicator` menu item.
+struct RemoteMenuItem {
+    command: String,
+    group: String,
+    order: f64,
+    when: Option<crate::contextkey::Expr>,
+    title: String,
+    category: Option<String>,
+}
 
 #[derive(Default)]
 pub(crate) struct Remote {
@@ -104,6 +116,7 @@ impl Workbench {
         // this window again, local and empty. Its palette entry is the reference's, shown with `remoteName` or
         // `virtualWorkspace`, so a local virtual workspace closes into an empty local window too.
         self.register_remote_extension_commands();
+        self.commands.register(SHOW_REMOTE_MENU_COMMAND_ID, |workbench, _, window, cx| workbench.show_remote_menu(window, cx));
         self.register_remote_port_commands();
         self.register_download_command();
         // A lost network for the management connection: its socket drops and the reconnection runs (a check of P6).
@@ -414,19 +427,27 @@ impl Workbench {
         drop(self.spawn_extension_host(start, launch, None, window, cx));
     }
 
-    /// remoteIndicator.ts `status.host` of a remote window, leftmost (priority Infinity).
+    /// remoteIndicator.ts `status.host`, leftmost (priority Infinity): a remote window's host and connection state; a
+    /// local window's `$(remote)` "Open a Remote Window" once an extension contributes to its menu (`statusBar/
+    /// remoteIndicator`; the port shows no remote UI without one, port/notes.md "Remote (proposal)").
     pub(super) fn remote_status_entry(&self) -> Option<StatusEntry> {
         const NLS: &str = "vs/workbench/contrib/remote/browser/remoteIndicator";
-        let host_label = self.remote.host_label.as_deref()?;
-        // A disconnected window's entry has no tooltip of its own.
-        let (text, tooltip, show_progress) = match self.remote.state {
-            ConnectionState::Initializing => {
-                let opening = localize(&format!("{NLS}#host.open"), "Opening Remote...");
-                (opening.clone(), Some(opening), true)
+        let (text, tooltip, show_progress, kind) = match self.remote.host_label.as_deref() {
+            None if self.remote.authority.is_none() && !self.remote_indicator_contributions().is_empty() => ("$(remote)".to_owned(), Some(localize(&format!("{NLS}#noHost.tooltip"), "Open a Remote Window")), false, None),
+            None => return None,
+            Some(host_label) => {
+                let (text, tooltip, show_progress) = match self.remote.state {
+                    ConnectionState::Initializing => {
+                        let opening = localize(&format!("{NLS}#host.open"), "Opening Remote...");
+                        (opening.clone(), Some(opening), true)
+                    }
+                    ConnectionState::Connected => (format!("$(remote) {host_label}"), Some(localize(&format!("{NLS}#host.tooltip"), "Editing on {0}").replace("{0}", host_label)), false),
+                    ConnectionState::Reconnecting => (localize(&format!("{NLS}#host.reconnecting"), "Reconnecting to {0}...").replace("{0}", host_label), None, true),
+                    // A disconnected window's entry has no tooltip of its own.
+                    ConnectionState::Disconnected => (format!("$(alert) {}", localize(&format!("{NLS}#disconnectedFrom"), "Disconnected from {0}").replace("{0}", host_label)), None, false),
+                };
+                (text, tooltip, show_progress, Some("remote"))
             }
-            ConnectionState::Connected => (format!("$(remote) {host_label}"), Some(localize(&format!("{NLS}#host.tooltip"), "Editing on {0}").replace("{0}", host_label)), false),
-            ConnectionState::Reconnecting => (format!("$(sync~spin) {}", localize(&format!("{NLS}#host.reconnecting"), "Reconnecting to {0}...").replace("{0}", host_label)), None, false),
-            ConnectionState::Disconnected => (format!("$(alert) {}", localize(&format!("{NLS}#disconnectedFrom"), "Disconnected from {0}").replace("{0}", host_label)), None, false),
         };
         Some(StatusEntry {
             entry_id: "status.host".into(),
@@ -435,17 +456,99 @@ impl Workbench {
             name: localize(&format!("{NLS}#remoteHost"), "Remote Host"),
             text,
             tooltip,
-            // remoteIndicator.ts runs `workbench.action.remote.showMenu`, which is not ported: no command, rather than
-            // one that closes the connection on a click.
-            command: None,
+            command: Some(json!({ "id": SHOW_REMOTE_MENU_COMMAND_ID, "title": "" })),
             color: None,
             background_color: None,
-            kind: Some("remote"),
+            kind,
             align_left: true,
             priority: f64::INFINITY,
             secondary: 0,
             show_progress,
         })
+    }
+
+    /// The `statusBar/remoteIndicator` menu items the running extensions contribute, with a valid group
+    /// (remoteIndicator.ts `validatedGroup`): command, group, `when`, title and category.
+    fn remote_indicator_contributions(&self) -> Vec<RemoteMenuItem> {
+        let valid_group = |group: &str| {
+            let mut parts = group.splitn(4, '_');
+            let (kind, order, name) = (parts.next(), parts.next(), parts.next());
+            matches!(kind, Some("remote" | "virtualfs")) && order.is_some_and(|order| order.len() == 2 && order.bytes().all(|byte| byte.is_ascii_digit())) && name.is_some_and(|name| name.starts_with(|first: char| first.is_ascii_lowercase())) && parts.next().is_some()
+        };
+        let mut items = Vec::new();
+        for extension in &self.extensions {
+            let contributes = &extension.description["contributes"];
+            for entry in contributes["menus"]["statusBar/remoteIndicator"].as_array().into_iter().flatten() {
+                let (Some(command), group) = (entry["command"].as_str(), entry["group"].as_str().unwrap_or_default()) else { continue };
+                let (group, order) = match group.rsplit_once('@') {
+                    Some((group, order)) => (group.to_owned(), order.parse::<f64>().unwrap_or(0.)),
+                    None => (group.to_owned(), 0.),
+                };
+                if !valid_group(&group) {
+                    continue;
+                }
+                let declared = contributes["commands"].as_array().into_iter().flatten().find(|declared| declared["command"] == command);
+                let text = |value: &Value| value.as_str().or_else(|| value["value"].as_str()).map(str::to_owned);
+                let title = declared.and_then(|declared| text(&declared["title"])).unwrap_or_else(|| command.to_owned());
+                let category = declared.and_then(|declared| text(&declared["category"]));
+                items.push(RemoteMenuItem { command: command.to_owned(), group, order, when: entry["when"].as_str().and_then(crate::contextkey::Expr::deserialize), title, category });
+            }
+        }
+        items
+    }
+
+    /// remoteIndicator.ts `showRemoteMenu`: the indicator menu's commands whose `when` holds, by group with the
+    /// current remote's first and their category as separators, then Close Remote Connection (and Reload Window once
+    /// disconnected) in a remote window.
+    fn show_remote_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        use crate::quick_input::{Entry, Item, Kind, QuickInput};
+        let context = self.key_context(window);
+        let mut items: Vec<RemoteMenuItem> = self.remote_indicator_contributions().into_iter().filter(|item| item.when.as_ref().is_none_or(|when| when.evaluate(&context))).collect();
+        // `matchCurrentRemote`: `remote_<order>_<remote name>_`.
+        let current = self.remote.authority.as_deref().map(|authority| format!("{}_", remote_name(authority)));
+        let is_current = |item: &RemoteMenuItem| {
+            let name = item.group.strip_prefix("remote_").and_then(|rest| rest.get(3..));
+            current.as_ref().is_some_and(|current| name.is_some_and(|name| name.starts_with(current.as_str())))
+        };
+        items.sort_by(|a, b| is_current(b).cmp(&is_current(a)).then_with(|| a.group.cmp(&b.group)).then_with(|| a.order.partial_cmp(&b.order).unwrap_or(std::cmp::Ordering::Equal)));
+        let mut commands: Vec<String> = Vec::new();
+        let mut entries = Vec::new();
+        let mut last_category: Option<String> = None;
+        let mut last_group: Option<String> = None;
+        for item in items {
+            if last_group.as_deref() != Some(item.group.as_str()) {
+                if item.category != last_category {
+                    entries.push(Entry::Separator(item.category.clone()));
+                    last_category = item.category.clone();
+                }
+                last_group = Some(item.group.clone());
+            }
+            entries.push(Entry::Item(Item { handle: commands.len() as i64, label: item.title.clone(), ..Item::default() }));
+            commands.push(item.command);
+        }
+        if self.remote.authority.is_some() {
+            entries.push(Entry::Separator(None));
+            entries.push(Entry::Item(Item { handle: commands.len() as i64, label: localize("vs/workbench/contrib/remote/browser/remoteIndicator#closeRemoteConnection.title", "Close Remote Connection"), ..Item::default() }));
+            commands.push(CLOSE_REMOTE_COMMAND_ID.into());
+            if self.remote.state == ConnectionState::Disconnected {
+                entries.push(Entry::Item(Item { handle: commands.len() as i64, label: localize("vs/workbench/contrib/remote/browser/remoteIndicator#reloadWindow", "Reload Window"), ..Item::default() }));
+                commands.push("workbench.action.reloadWindow".into());
+            }
+        }
+        if commands.is_empty() {
+            return Outcome::done();
+        }
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some(localize("vs/workbench/contrib/remote/browser/remoteIndicator#remoteActions", "Select an option to open a Remote Window"));
+        input.set_items(entries);
+        let picked = self.choose(input, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(index) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return };
+            let Some(command) = commands.get(index as usize).cloned() else { return };
+            let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&command, Vec::new(), window, cx)));
+        })
+        .detach();
+        Outcome::done()
     }
 
     /// labelService.ts: the formatters the profile cached (`this.storedFormatters?.formatters?.slice() || []`).
