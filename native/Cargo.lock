@@ -291,6 +291,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen",
  "regex",
+ "remote",
  "search",
  "security-framework",
  "semver",

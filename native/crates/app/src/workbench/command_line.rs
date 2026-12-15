@@ -95,11 +95,8 @@ impl CommandLine {
         }
         command_line.files.open = files;
         for raw in args.strings("folder-uri") {
-            // A `vscode-remote` folder opens its authority's window (`remote_authority::of_command_line`), empty
-            // until the remote file system provider comes (port/notes.md "Remote (proposal)").
-            if crate::remote_authority::authority_of_uri(raw).is_some() {
-                continue;
-            }
+            // A `vscode-remote` folder opens in its authority's window (`remote_authority::of_command_line`), which
+            // reads it through the remote file system once connected.
             match crate::uri::Uri::parse(raw) {
                 Ok(mut uri) if !uri.scheme.is_empty() => {
                     if uri.path.is_empty() {

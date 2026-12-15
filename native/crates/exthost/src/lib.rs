@@ -261,12 +261,29 @@ struct WriterState {
     incoming_id: u32,
 }
 
-/// A started extension host. Dropping it sends Terminate and kills the process.
+/// How messages reach the host: frames this side numbers on a local socket, or a remote connection's
+/// `PersistentProtocol`, which numbers, acknowledges and replays them itself.
+enum Transport {
+    Local(Arc<Mutex<WriterState>>),
+    Remote(remote::protocol::Protocol),
+}
+
+/// A started extension host. Dropping it sends Terminate and kills the process (a remote host's connection closes).
 pub struct ExtensionHost {
-    pub child: Child,
-    writer: Arc<Mutex<WriterState>>,
+    /// The local process; `None` for a host on the remote server.
+    pub child: Option<Child>,
+    transport: Transport,
     incoming: Receiver<Incoming>,
     socket_path: PathBuf,
+}
+
+/// A remote extension host's connection, from remoteExtensionHost.ts `RemoteExtensionHost.start`.
+pub struct RemoteHostOptions {
+    pub address: remote::connection::Address,
+    pub client: remote::connection::Client,
+    /// `IRemoteExtensionHostStartParams`: `language`, `debugId`, `break`, `port`, `env`.
+    pub start_params: serde_json::Value,
+    pub inbox: Inbox,
 }
 
 pub struct HostOptions<'a> {
@@ -311,11 +328,72 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = options.inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
 
-        let host = ExtensionHost { child, writer, incoming, socket_path };
-        host.expect_one_byte(MESSAGE_READY)?;
-        host.send(serde_json::to_vec(init_data)?);
-        host.expect_one_byte(MESSAGE_INITIALIZED)?;
+        let host = ExtensionHost { child: Some(child), transport: Transport::Local(writer), incoming, socket_path };
+        host.handshake(init_data)?;
         Ok(host)
+    }
+
+    /// remoteExtensionHost.ts `start`: an `ExtensionHost` connection to the server, which starts the host and hands it
+    /// the socket; then the same Ready / init data / Initialized handshake. A lost socket reconnects with the
+    /// connection's token (`ExtensionHostPersistentConnection`); a permanent failure closes the host.
+    pub fn connect_remote(options: RemoteHostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
+        use remote::connection::{self, ConnectionType};
+        let RemoteHostOptions { address, client, start_params, inbox } = options;
+        let connected = connection::connect(&address, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
+        let protocol = connected.protocol.clone();
+        let Inbox { sender, receiver: incoming } = inbox;
+        let token = connected.reconnection_token.clone();
+        std::thread::Builder::new().name("exthost-remote".into()).spawn(move || {
+            let connection::Connected { protocol, events, buffered, .. } = connected;
+            let mut backlog: std::collections::VecDeque<remote::protocol::Event> = buffered.into();
+            loop {
+                let event = match backlog.pop_front() {
+                    Some(event) => event,
+                    None => match events.recv() {
+                        Ok(event) => event,
+                        Err(_) => break,
+                    },
+                };
+                match event {
+                    remote::protocol::Event::Message(data) => {
+                        if sender.send(Incoming::Message(data)).is_err() {
+                            return;
+                        }
+                    }
+                    remote::protocol::Event::Control(_) => {}
+                    remote::protocol::Event::Disconnect => break,
+                    remote::protocol::Event::SocketClosed => {
+                        if protocol.is_closed() {
+                            break;
+                        }
+                        match reconnect_remote_host(&protocol, &events, &address, &client, &token, &start_params) {
+                            Some(more) => backlog.extend(more),
+                            None => break,
+                        }
+                    }
+                }
+            }
+            protocol.close();
+            let _ = sender.send(Incoming::Closed);
+        })?;
+        let host = ExtensionHost { child: None, transport: Transport::Remote(protocol), incoming, socket_path: PathBuf::new() };
+        host.handshake(init_data)?;
+        Ok(host)
+    }
+
+    fn handshake(&self, init_data: &serde_json::Value) -> anyhow::Result<()> {
+        self.expect_one_byte(MESSAGE_READY)?;
+        self.send(serde_json::to_vec(init_data)?);
+        self.expect_one_byte(MESSAGE_INITIALIZED)
+    }
+
+    /// The process id of a local host, 0 for a remote one.
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.transport, Transport::Remote(_))
     }
 
     fn expect_one_byte(&self, expected: u8) -> anyhow::Result<()> {
@@ -333,10 +411,15 @@ impl ExtensionHost {
 
     /// Sends one Regular message (an RPC message after the handshake).
     pub fn send(&self, data: Vec<u8>) {
-        let mut writer = self.writer.lock().unwrap();
-        writer.outgoing_id += 1;
-        let frame = Frame { kind: FrameType::Regular, id: writer.outgoing_id, ack: writer.incoming_id, data };
-        write_frame(&mut writer.stream, &frame);
+        match &self.transport {
+            Transport::Local(writer) => {
+                let mut writer = writer.lock().unwrap();
+                writer.outgoing_id += 1;
+                let frame = Frame { kind: FrameType::Regular, id: writer.outgoing_id, ack: writer.incoming_id, data };
+                write_frame(&mut writer.stream, &frame);
+            }
+            Transport::Remote(protocol) => protocol.send(data),
+        }
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Incoming> {
@@ -362,17 +445,51 @@ impl ExtensionHost {
         // Windows has no sleep command: ping waits a second between its 61 echoes.
         let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
         let child = child.unwrap();
-        (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
+        (ExtensionHost { child: Some(child), transport: Transport::Local(writer), incoming, socket_path: PathBuf::new() }, peer)
     }
 }
 
 impl Drop for ExtensionHost {
     fn drop(&mut self) {
         self.terminate();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.socket_path);
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&self.socket_path);
+        }
+        if let Transport::Remote(protocol) = &self.transport {
+            // The Terminate message goes before the Disconnect.
+            std::thread::sleep(Duration::from_millis(50));
+            protocol.close();
+        }
     }
+}
+
+/// `PersistentConnection._runReconnectingLoop` of an extension host connection: the server hands the new socket to the
+/// running host, which replays what this side missed. `None` once the server refuses the token or 3 hours passed.
+fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receiver<remote::protocol::Event>, address: &remote::connection::Address, client: &remote::connection::Client, token: &str, start_params: &serde_json::Value) -> Option<Vec<remote::protocol::Event>> {
+    const WAITS: [u64; 9] = [0, 5, 5, 10, 10, 10, 10, 10, 30];
+    let started = Instant::now();
+    for attempt in 0.. {
+        std::thread::sleep(Duration::from_secs(WAITS[attempt.min(WAITS.len() - 1)]));
+        if protocol.is_closed() {
+            return None;
+        }
+        match remote::connection::reconnect(protocol, events, address, client, token, remote::connection::ConnectionType::ExtensionHost, Some(start_params.clone())) {
+            Ok(buffered) => return Some(buffered),
+            Err(error) if error.permanent => {
+                eprintln!("[remote-connection][ExtensionHost] the server refused the reconnection: {error}");
+                return None;
+            }
+            Err(error) => {
+                eprintln!("[remote-connection][ExtensionHost][reconnect attempt {}] {error}", attempt + 1);
+                if started.elapsed() > Duration::from_secs(3 * 60 * 60) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
 }
 
 fn spawn_reader(mut stream: Stream, writer: Arc<Mutex<WriterState>>, sender: Sender<Incoming>) {

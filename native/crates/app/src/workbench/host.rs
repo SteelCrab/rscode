@@ -283,7 +283,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         Err(error) => return eprintln!("[windows] {error}"),
     };
     let profile = CliProfile::from_args(&args, launched_from_cli);
-    let CommandLine { workspaces, folder_uris, folders_to_add, mut files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
+    let CommandLine { workspaces, mut folder_uris, folders_to_add, mut files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
     // windowsMainService.ts `open` of `--remote` or a `vscode-remote` uri: that authority's window, empty for now
     // (port/notes.md "Remote (proposal)"), in the last active window as a local folder would (`shouldOpenNewWindow`,
@@ -300,7 +300,25 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         _ => !parsed.flag("wait"),
     };
     let mut opened_remote = false;
-    if let Some(authority) = crate::remote_authority::of_command_line(&parsed) {
+    // windowsMainService.ts `doOpen` of a `vscode-remote` folder: its authority's window with the folder, the last
+    // active one as a local folder would.
+    if let Some(index) = folder_uris.iter().position(|uri| uri.scheme == crate::remote_authority::REMOTE_SCHEME && !uri.authority.is_empty()) {
+        let uri = folder_uris.remove(index);
+        let authority = uri.authority.clone();
+        let request = WindowRequest { workspace: Some(Workspace::folder_uri(uri)), profile: profile.clone(), files: std::mem::take(&mut files), remote_authority: Some(authority.clone()), ..WindowRequest::default() };
+        match last_active.filter(|_| !folder_in_new_window(cx)) {
+            Some(handle) => {
+                let config = OpenConfig { remote_authority: Some(authority), profile: profile.clone(), ..OpenConfig::default() };
+                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch_with(ShutdownReason::Load, request.workspace, request.files, &config, window, cx)));
+            }
+            None => open_request(request, cx),
+        }
+        opened_remote = true;
+        if folder_uris.is_empty() && workspaces.is_empty() && folders_to_add.is_empty() && parsed.positional.is_empty() {
+            return;
+        }
+    }
+    if let Some(authority) = crate::remote_authority::of_command_line(&parsed).filter(|_| !opened_remote) {
         let local = !workspaces.is_empty() || !folders_to_add.is_empty() || !files.is_empty() || !folder_uris.is_empty();
         let remote_files = if local { FilesToOpen::default() } else { std::mem::take(&mut files) };
         let new_remote_window = |files: FilesToOpen, cx: &mut App| open_request(WindowRequest { profile: profile.clone(), files, remote_authority: Some(authority.clone()), ..WindowRequest::default() }, cx);

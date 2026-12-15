@@ -36,6 +36,12 @@ impl RemoteError {
     }
 }
 
+/// `RSCODE_REMOTE_TRACE=1` logs every call and answer of the management connection (ipc.ts `IIPCLogger`).
+fn tracing() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("RSCODE_REMOTE_TRACE").is_some())
+}
+
 /// `PersistentConnectionEvent`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConnectionEvent {
@@ -135,6 +141,9 @@ impl Management {
         }
         let id = state.next_id;
         state.next_id += 1;
+        if tracing() {
+            eprintln!("[remote-ipc] -> {id} {channel}.{command}");
+        }
         state.pending.insert(id, Box::new(callback));
         let data = ipc::message(vec![IpcValue::Int(ipc::REQUEST_PROMISE), IpcValue::Int(id), IpcValue::String(channel.into()), IpcValue::String(command.into())], &arg);
         self.send_or_queue(&mut state, data);
@@ -320,6 +329,9 @@ fn receive(inner: &Inner, data: &[u8]) {
         Some(kind @ (ipc::RESPONSE_PROMISE_SUCCESS | ipc::RESPONSE_PROMISE_ERROR | ipc::RESPONSE_PROMISE_ERROR_OBJ)) => {
             let Some(id) = message.int(1) else { return };
             let Some(callback) = inner.state.lock().unwrap().pending.remove(&id) else { return };
+            if tracing() {
+                eprintln!("[remote-ipc] <- {id} {}", if kind == ipc::RESPONSE_PROMISE_SUCCESS { "ok" } else { "error" });
+            }
             let result = match kind {
                 ipc::RESPONSE_PROMISE_SUCCESS => Ok(message.body),
                 ipc::RESPONSE_PROMISE_ERROR => {

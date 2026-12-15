@@ -130,8 +130,14 @@ impl Workbench {
                     // empty until the connection can read the folder (P1), with the forced profile and `noRecentEntry`.
                     super::super::remote_authority::REMOTE_SCHEME if index == 0 => {
                         let reuse = !config.folders_in_new_window(&workbench.setting("window.openFoldersInNewWindow"));
-                        let config = OpenConfig { remote_authority: Some(uri.authority).filter(|authority| !authority.is_empty()), ..config };
-                        return workbench.open_remote_window(&config, reuse, FilesToOpen::default(), window, cx);
+                        let config = OpenConfig { remote_authority: Some(uri.authority.clone()).filter(|authority| !authority.is_empty()), ..config };
+                        let mut request = config.window_request(FilesToOpen::default());
+                        request.workspace = Some(config::workspace::Workspace::folder_uri(uri));
+                        if !reuse {
+                            cx.defer(move |cx| super::host::open_request(request, cx));
+                            return Outcome::done();
+                        }
+                        return workbench.relaunch_with(ShutdownReason::Load, request.workspace, FilesToOpen::default(), &config, window, cx);
                     }
                     // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`;
                     // nativeHostService.ts `doOpenWindow`: on this window's remote authority unless `forceLocalWindow`

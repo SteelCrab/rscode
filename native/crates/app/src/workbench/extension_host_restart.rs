@@ -243,14 +243,14 @@ impl Workbench {
 }
 
 /// Answers the host requests the session forwards to the workbench, each on the window's thread.
-pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: WakingSender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
+pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: WakingSender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
             let req = request.req;
             // A cancellation answers nothing itself; the request it cancels gets its answer. An observed call
             // was answered by the session.
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
-            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) else { break };
+            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,
@@ -272,13 +272,13 @@ pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, re
 }
 
 /// Runs the MainThread* calls the workbench implements (`WorkbenchMainThread`) on the window's thread.
-pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
+pub fn serve_main_thread_requests(start: u32, mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
             let HostRequest { proxy, method, args, reply } = request;
             // A blocking call's answer goes back through `reply`, never by its `req`.
             let request = ForwardedRequest { req: 0, proxy, method, args };
-            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) {
+            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) {
                 Ok(Outcome::Ready(result)) => result,
                 // A save waits on its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
                 Ok(Outcome::Pending(pending)) => pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))),

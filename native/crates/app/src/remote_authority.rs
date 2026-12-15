@@ -43,6 +43,9 @@ fn remote_flag(parsed: &ParsedArgs) -> Option<String> {
 /// windowsMainService.ts `resolveOpenable` of a command line's `--folder-uri`: a `file` folder opens locally
 /// (`doResolveFilePath`), one of another scheme on `--remote` (`doResolveRemoteOpenable`, `options.remoteAuthority`).
 pub fn folder_uri_authority(uri: &Uri, parsed: &ParsedArgs) -> Option<String> {
+    if uri.scheme == REMOTE_SCHEME && !uri.authority.is_empty() {
+        return Some(uri.authority.clone());
+    }
     remote_flag(parsed).filter(|_| uri.scheme != "file")
 }
 

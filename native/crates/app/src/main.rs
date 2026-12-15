@@ -100,6 +100,7 @@ mod policy;
 mod quick_input;
 mod recently_opened;
 mod remote_authority;
+mod remote_extensions;
 mod references_model;
 mod search_editor;
 mod scm;
@@ -728,6 +729,14 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         if activated.await.is_err() {
                             return;
                         }
+                        // A remote window is captured once its connection is up or failed, and its remote host started.
+                        for _ in 0..600 {
+                            let waiting = workbench.update(cx, |workbench, _| workbench.remote_starting()).unwrap_or(false);
+                            if !waiting {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(100)).await;
+                        }
                         // Captured once eager extensions are up, so the frame shows the workbench as the host left it.
                         cx.background_executor().timer(Duration::from_millis(500)).await;
                         if !screenshot_keys.is_empty() {
@@ -739,6 +748,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                             .ok();
                         }
                         for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
+                            // `wait MS`: time for what a step started (a remote read, a provider) to land.
+                            if let Some(millis) = step.trim().strip_prefix("wait ").and_then(|millis| millis.trim().parse::<u64>().ok()) {
+                                cx.background_executor().timer(Duration::from_millis(millis)).await;
+                                continue;
+                            }
                             let input = screenshot_step(step).with_context(|| format!("--screenshot-input step {step:?}"));
                             let dispatched = input.and_then(|input| cx.update(|window, cx| window.dispatch_event(input, cx)));
                             if let Err(error) = dispatched {
@@ -800,7 +814,8 @@ fn parse_keystroke(source: &str) -> Result<Keystroke, gpui::InvalidKeystrokeErro
     Keystroke::parse_with_os(source, host_os())
 }
 
-/// A step of `--screenshot-input`: `right X Y` (a right click), `move X Y` or `key KEYSTROKE`, in window points.
+/// A step of `--screenshot-input`: `right X Y` (a right click), `down X Y` and `up X Y` (the left button), `move X Y` or
+/// `key KEYSTROKE`, in window points; `wait MS` pauses.
 fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     let parts: Vec<&str> = step.split_whitespace().collect();
     let position = || -> anyhow::Result<gpui::Point<gpui::Pixels>> { Ok(point(px(parts.get(1).context("no x")?.parse()?), px(parts.get(2).context("no y")?.parse()?))) };
@@ -808,6 +823,8 @@ fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     Ok(match parts[0] {
         "right" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: position()?, modifiers, click_count: 1, first_mouse: false }),
         "move" => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers }),
+        "down" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: position()?, modifiers, click_count: 1, first_mouse: false }),
+        "up" => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: position()?, modifiers, click_count: 1 }),
         "key" => gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: parse_keystroke(parts.get(1).context("no key")?)?, is_held: false, prefer_character_input: false }),
         other => anyhow::bail!("unknown step {other}"),
     })
@@ -976,6 +993,8 @@ fn beside_remote_uri(mut startup: WindowRequest, parsed: &argv::ParsedArgs) -> (
     let folder_uri = startup.workspace.as_ref().filter(|workspace| workspace.file.is_none()).and_then(|workspace| workspace.folders.first());
     startup.remote_authority = folder_uri.and_then(|folder| remote_authority::folder_uri_authority(folder.uri(), parsed));
     match remote {
+        // A `vscode-remote` folder opens in its authority's own window.
+        Some(remote) if startup.remote_authority.as_deref() == Some(remote.as_str()) && startup.files.is_empty() => (None, startup),
         Some(remote) if startup.workspace.is_some() || !startup.files.is_empty() => {
             let remote = WindowRequest { remote_authority: Some(remote), profile: startup.profile.clone(), ..WindowRequest::default() };
             (Some(remote), startup)

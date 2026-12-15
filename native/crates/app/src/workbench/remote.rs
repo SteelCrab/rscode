@@ -3,13 +3,17 @@
 //! `_resolveExtensions`), the `status.host` entry (remoteIndicator.ts), the label formatters it names the host with
 //! (labelService.ts, mainThreadLabelService.ts), the `remoteName` and `remoteConnectionState` context keys, and the
 //! window commands a resolver extension calls (workspaceCommands.ts `vscode.newWindow`, `vscode.openFolder`;
-//! remoteIndicator.ts `workbench.action.remote.close`). No remote agent connection exists yet (P1): a resolved window
-//! ends `disconnected` with a notification that says so. A local window has no entry, `remoteName` and
-//! `remoteConnectionState` empty, and only in a virtual workspace "Close Remote Connection", as upstream does.
+//! remoteIndicator.ts `workbench.action.remote.close`), then the connection (remoteAgentService.ts): the management
+//! connection, the `vscode-remote` file system the window's sessions serve, and the remote extension host, which
+//! becomes the window's host while the local one keeps running the resolver and the other `ui` extensions. A local
+//! window has no entry, `remoteName` and `remoteConnectionState` empty, and only in a virtual workspace "Close Remote
+//! Connection", as upstream does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
+use futures::StreamExt;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
@@ -37,6 +41,26 @@ pub(crate) struct Remote {
     /// remoteIndicator.ts `updateRemoteStatusIndicator`'s host label, truncated: computed as the authority, the
     /// formatters or the extensions contributing them change (`onDidChangeFormatters`), not on every render.
     host_label: Option<String>,
+    /// The `vscode-remote` file system the window's sessions serve, filled when the connection is up.
+    pub fs_slot: exthost::main_thread_files::RemoteSlot,
+    /// remoteAgentService.ts `IRemoteAgentConnection`, once connected.
+    pub connection: Option<Arc<RemoteConnection>>,
+    /// The local host once the remote host is the window's (`host`): it keeps the resolver and the `ui` extensions.
+    pub local_host: Option<crate::host_sync::HostSync>,
+    /// The start number of that local host, whose requests `handle_host_request_of` answers with `local_host`.
+    pub local_host_start: Option<u32>,
+    /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
+    watcher: Option<Arc<remote::fs::RemoteWatcher>>,
+}
+
+/// remoteAgentService.ts `IRemoteAgentConnection` with what it brought: the management connection, the server's
+/// environment and extensions, and the address the resolver gave.
+pub(crate) struct RemoteConnection {
+    pub management: remote::management::Management,
+    pub environment: remote::environment::Environment,
+    pub address: remote::connection::Address,
+    pub client: remote::connection::Client,
+    pub extensions: Vec<Value>,
 }
 
 /// labelService.ts `storedFormattersMemento`: `Memento('cachedResourceLabelFormatters2')` in StorageScope.PROFILE.
@@ -54,6 +78,8 @@ fn localize(key: &str, english: &str) -> String {
 pub(crate) enum ConnectionState {
     #[default]
     Initializing,
+    Connected,
+    Reconnecting,
     Disconnected,
 }
 
@@ -79,6 +105,15 @@ impl Workbench {
         self.relaunch_with(ShutdownReason::Load, None, files, config, window, cx)
     }
 
+    /// A remote window still resolving or connecting, or whose remote host has not started yet.
+    pub(crate) fn remote_starting(&self) -> bool {
+        self.remote.authority.is_some() && match self.remote.state {
+            ConnectionState::Initializing => true,
+            ConnectionState::Connected => self.remote.local_host_start.is_some_and(|local| self.extension_host_starts == local),
+            ConnectionState::Reconnecting | ConnectionState::Disconnected => false,
+        }
+    }
+
     /// workbench/common/contextkeys.ts `RemoteNameContext` and remoteIndicator.ts `remoteConnectionState`.
     pub(super) fn remote_context(&self, context: &mut HashMap<String, Value>) {
         context.insert("remoteName".into(), json!(self.remote.authority.as_deref().map(remote_name).unwrap_or_default()));
@@ -86,6 +121,8 @@ impl Workbench {
         let state = match (&self.remote.authority, self.remote.state) {
             (None, _) => "",
             (Some(_), ConnectionState::Initializing) => "initializing",
+            (Some(_), ConnectionState::Connected) => "connected",
+            (Some(_), ConnectionState::Reconnecting) => "reconnecting",
             (Some(_), ConnectionState::Disconnected) => "disconnected",
         };
         context.insert("remoteConnectionState".into(), json!(state));
@@ -100,24 +137,171 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let attempt_cx = cx.clone();
             let result = remote_authority::resolve_initial(|attempt| resolve_with_logging(this.clone(), attempt_cx.clone(), authority.clone(), attempt)).await;
-            let _ = this.update(cx, |workbench, cx| workbench.remote_authority_resolved(result, cx));
+            let _ = this.update_in(cx, |workbench, window, cx| workbench.remote_authority_resolved(result, window, cx));
         })
         .detach();
     }
 
-    fn remote_authority_resolved(&mut self, result: Result<ResolvedAuthority, ResolverError>, cx: &mut Context<Self>) {
-        self.remote.state = ConnectionState::Disconnected;
-        // remoteAgentService.ts `RemoteConnectionFailureNotificationContribution`, unless the resolver handled it
-        // (`RemoteAuthorityResolverError.isHandled`: `NotAvailable(message, true)`).
-        let error = match result {
-            Ok(resolved) => Some(format!("Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at {}", resolved.connect_to)),
-            Err(error) if error.handled => None,
-            Err(error) => Some(error.message),
+    fn remote_authority_resolved(&mut self, result: Result<ResolvedAuthority, ResolverError>, window: &mut Window, cx: &mut Context<Self>) {
+        match result {
+            Ok(resolved) => self.connect_remote(resolved, window, cx),
+            Err(error) => {
+                self.remote.state = ConnectionState::Disconnected;
+                // remoteAgentService.ts `RemoteConnectionFailureNotificationContribution`, unless the resolver handled
+                // it (`RemoteAuthorityResolverError.isHandled`: `NotAvailable(message, true)`).
+                if !error.handled {
+                    self.notify_error(connection_error(&error.message));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// remoteAgentService.ts `RemoteAgentConnection._createConnection` and the window's first calls on it
+    /// (`getEnvironment`, remoteExtensionsScanner.ts `scanExtensions`), off the window's thread.
+    fn connect_remote(&mut self, resolved: ResolvedAuthority, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(authority) = self.remote.authority.clone() else { return };
+        let address = match resolved.connect_to {
+            ConnectTo::WebSocket { host, port } => remote::connection::Address { host, port, connection_token: resolved.connection_token },
+            ConnectTo::Managed { .. } => {
+                self.remote.state = ConnectionState::Disconnected;
+                self.notify_error(connection_error("Managed remote connections are not supported"));
+                return cx.notify();
+            }
         };
-        if let Some(error) = error {
-            self.notify_error(connection_error(&error));
+        let client = remote::connection::Client { commit: crate::product::get("commit").as_str().map(String::from), quality: crate::product::quality().map(String::from) };
+        let language = exthost::language_packs::nls().language.clone();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("remote-connect".into())
+            .spawn(move || drop(sender.send(connect_blocking(address, client, &authority, &language))))
+            .expect("spawn the remote connect thread");
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The connection was canceled")));
+            let _ = this.update_in(cx, |workbench, window, cx| workbench.remote_connected(result, window, cx));
+        })
+        .detach();
+    }
+
+    fn remote_connected(&mut self, result: anyhow::Result<RemoteConnection>, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = match result {
+            Ok(connection) => Arc::new(connection),
+            Err(error) => {
+                self.remote.state = ConnectionState::Disconnected;
+                let message = format!("{error:#}");
+                eprintln!("[remote] {message}");
+                self.output.log_window(5, &format!("[remote] {message}"));
+                self.notify_error(connection_error(&message));
+                return cx.notify();
+            }
+        };
+        if connection.environment.is_unsupported_glibc() {
+            self.notify_error("The remote host does not meet the prerequisites for running the server (unsupported glibc)".to_owned());
+        }
+        eprintln!("[remote] connected: {} {} (server pid {})", self.remote.authority.as_deref().unwrap_or_default(), connection.environment.arch(), connection.environment.pid());
+        let case_sensitive = connection.environment.os() == remote::environment::OS_LINUX;
+        let fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), case_sensitive);
+        *self.remote.fs_slot.lock().unwrap() = Some(fs.clone());
+        self.remote.state = ConnectionState::Connected;
+        // remoteAgentService.ts `onDidStateChange`, on the window's thread.
+        let (events, mut received) = futures::channel::mpsc::unbounded();
+        connection.management.on_event(move |event| drop(events.unbounded_send(event.clone())));
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = received.next().await {
+                if this.update_in(cx, |workbench, _, cx| workbench.remote_connection_event(event, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        // fileService.ts `registerProvider` of the `vscode-remote` provider: the Explorer and folder settings read it.
+        self.file_system_providers.insert(remote::fs::SCHEME.to_owned(), false);
+        self.send_readonly_states();
+        self.provider_files_changed(remote::fs::SCHEME, None, cx);
+        self.watch_remote_folders(fs, window, cx);
+        self.remote.connection = Some(connection.clone());
+        self.start_remote_extension_host(&connection, window, cx);
+        cx.notify();
+    }
+
+    /// remoteConnectionHealth / remote.contribution.ts `RemoteAgentConnectionStatusListener`: the status entry follows
+    /// the connection; a permanent failure says so.
+    fn remote_connection_event(&mut self, event: remote::management::ConnectionEvent, cx: &mut Context<Self>) {
+        use remote::management::ConnectionEvent;
+        match event {
+            ConnectionEvent::ConnectionLost { .. } | ConnectionEvent::ReconnectionWait { .. } | ConnectionEvent::ReconnectionRunning { .. } => self.remote.state = ConnectionState::Reconnecting,
+            ConnectionEvent::ConnectionGain { .. } => self.remote.state = ConnectionState::Connected,
+            ConnectionEvent::ReconnectionPermanentFailure { message } => {
+                self.remote.state = ConnectionState::Disconnected;
+                let text = localize("vs/workbench/contrib/remote/browser/remote#reconnectionPermanentFailure", "Cannot reconnect. Please reload the window.");
+                self.notify_error(format!("{text} ({message})"));
+            }
         }
         cx.notify();
+    }
+
+    /// The workbench's watch of the workspace's remote folders: their changes refresh the Explorer and the folder
+    /// settings, as a provider's changes do.
+    fn watch_remote_folders(&mut self, fs: remote::fs::RemoteFileSystem, window: &mut Window, cx: &mut Context<Self>) {
+        let folders: Vec<files::Resource> = self.workspace().map(|workspace| workspace.folders.iter().filter(|folder| folder.uri().scheme == remote::fs::SCHEME).map(|folder| {
+            let uri = folder.uri();
+            files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: uri.path.clone(), query: String::new() }
+        }).collect()).unwrap_or_default();
+        if folders.is_empty() {
+            return;
+        }
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<Vec<(files::Resource, u8)>>();
+        let watcher = remote::fs::RemoteWatcher::new(fs, move |batch| drop(sender.unbounded_send(batch)));
+        let excludes: Vec<String> = self.settings.lock().unwrap().get_value(Some("files.watcherExclude"), &config::configuration::Overrides::default()).and_then(|excludes| excludes.as_object().map(|excludes| excludes.iter().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect())).unwrap_or_default();
+        for folder in &folders {
+            watcher.watch(folder, true, &excludes);
+        }
+        self.remote.watcher = Some(watcher);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(batch) = changes.next().await {
+                let updated = this.update(cx, |workbench, cx| {
+                    for (resource, _) in &batch {
+                        workbench.provider_files_changed(&resource.scheme, Some(&resource.path), cx);
+                    }
+                    workbench.remote_files_changed(&batch, cx);
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// remoteExtensionHost.ts: the window's host from now on runs on the server, with the remote extensions whose kinds
+    /// pick it. The local host goes on beside it (`local_host`) for the resolver, which holds the SSH tunnel.
+    fn start_remote_extension_host(&mut self, connection: &RemoteConnection, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(authority), Some(local_launch)) = (self.remote.authority.clone(), self.host_launch.clone()) else { return };
+        let local_ids: HashSet<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
+        let runs: Vec<Value> = connection.extensions.iter().filter(|extension| crate::remote_extensions::runs_on_remote_host(extension, &local_ids)).cloned().collect();
+        eprintln!("[remote] the remote extension host runs {} of the server's {} extensions", runs.len(), connection.extensions.len());
+        let launch = crate::extension_host_start::HostLaunch {
+            process: crate::extension_host_start::HostProcess::Remote(Arc::new(crate::extension_host_start::RemoteLaunch {
+                authority,
+                address: connection.address.clone(),
+                client: connection.client.clone(),
+                environment: connection.environment.clone(),
+                extensions: crate::remote_extensions::scanned(&runs),
+            })),
+            user_data: local_launch.user_data.clone(),
+        };
+        let (start, mut host) = crate::extension_host_start::HostStart::new(self.theme.kind, &self.languages);
+        host.configuration_scopes = self.host.configuration_scopes;
+        host.untitled_names_from_content = self.host.untitled_names_from_content;
+        host.search_tabs = std::mem::take(&mut self.host.search_tabs);
+        host.terminal_tabs = std::mem::take(&mut self.host.terminal_tabs);
+        let local = std::mem::replace(&mut self.host, host);
+        self.remote.local_host = Some(local);
+        self.remote.local_host_start = Some(self.extension_host_starts);
+        // A restart of the extension host restarts the remote one.
+        self.host_launch = Some(launch.clone());
+        self.send_host_changes();
+        drop(self.spawn_extension_host(start, launch, None, window, cx));
     }
 
     /// remoteIndicator.ts `status.host` of a remote window, leftmost (priority Infinity).
@@ -130,6 +314,8 @@ impl Workbench {
                 let opening = localize(&format!("{NLS}#host.open"), "Opening Remote...");
                 (opening.clone(), Some(opening), true)
             }
+            ConnectionState::Connected => (format!("$(remote) {host_label}"), Some(localize(&format!("{NLS}#host.tooltip"), "Editing on {0}").replace("{0}", host_label)), false),
+            ConnectionState::Reconnecting => (format!("$(sync~spin) {}", localize(&format!("{NLS}#host.reconnecting"), "Reconnecting to {0}...").replace("{0}", host_label)), None, false),
             ConnectionState::Disconnected => (format!("$(alert) {}", localize(&format!("{NLS}#disconnectedFrom"), "Disconnected from {0}").replace("{0}", host_label)), None, false),
         };
         Some(StatusEntry {
@@ -261,6 +447,16 @@ fn connection_error(error: &str) -> String {
     localize("vs/workbench/services/remote/electron-browser/remoteAgentService#connectionError", "Failed to connect to the remote extension host server (Error: {0})").replace("{0}", error)
 }
 
+/// The connection and its first calls: management connection, environment, the server's extensions.
+fn connect_blocking(address: remote::connection::Address, client: remote::connection::Client, authority: &str, language: &str) -> anyhow::Result<RemoteConnection> {
+    let client_id = remote::connection::generate_uuid();
+    let management = remote::management::Management::connect(address.clone(), client.clone(), authority, &client_id)?;
+    let environment = remote::environment::environment_data(&management, authority)?;
+    remote::environment::when_extensions_ready(&management)?;
+    let extensions = remote::environment::scan_extensions(&management, language, &[])?;
+    Ok(RemoteConnection { management, environment, address, client, extensions })
+}
+
 /// abstractExtensionService.ts `_resolveAuthorityWithLogging` over `_resolveAuthority`: an authority without `+` is a
 /// direct `host:port` (nativeExtensionService.ts), any other goes to the local host's `$resolveAuthority`.
 async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowContext, authority: String, attempt: u32) -> Result<ResolvedAuthority, ResolverError> {
@@ -319,3 +515,33 @@ async fn resolve_direct(this: WeakEntity<Workbench>, cx: &mut AsyncWindowContext
 
 #[cfg(test)]
 mod tests;
+
+impl Workbench {
+    /// textFileEditorModelManager.ts `onDidFilesChange` of the remote provider: an open, unchanged remote file reloads
+    /// when it changes on the server.
+    fn remote_files_changed(&mut self, changes: &[(files::Resource, u8)], cx: &mut Context<Self>) {
+        for (resource, kind) in changes {
+            if *kind == remote::fs::CHANGE_DELETED {
+                continue;
+            }
+            // editor.rs: a model of another scheme is keyed by `//authority/path`.
+            let path = std::path::PathBuf::from(format!("//{}{}", resource.authority, resource.path));
+            let Some(model) = self.editors.model(remote::fs::SCHEME, &path) else { continue };
+            if model.is_dirty() {
+                continue;
+            }
+            let encoding = model.document().encoding.clone();
+            let read = self.host.read_file(resource.clone());
+            cx.spawn(async move |workbench, cx| {
+                let Ok(Ok(bytes)) = read.await else { return };
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if workbench.editors.model(remote::fs::SCHEME, &path).is_some_and(|model| !model.is_dirty()) {
+                        workbench.update_model(remote::fs::SCHEME, &path, &files::encoding::decode(&bytes, &encoding), true, cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
