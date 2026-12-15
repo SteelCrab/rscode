@@ -699,6 +699,7 @@ impl Workbench {
 
     /// The extension points the workbench reads, after `_doHandleExtensionPoints` with the running extensions.
     pub(super) fn set_running_extensions(&mut self, running: Vec<ScannedExtension>, cx: &mut Context<Self>) {
+        let running = self.with_remote_extensions(running);
         self.languages = crate::languages::Languages::new(&running);
         self.menus = crate::menus::workbench_menus();
         self.menus.extend(crate::menus::extension_menus(&running));

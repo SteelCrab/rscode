@@ -100,7 +100,7 @@ impl Workbench {
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),
-            extensions: self.extensions.clone(),
+            extensions: self.local_running_extensions().to_vec(),
             settings: self.settings.clone(),
             storage: MainThreadStorage { profile: self.profile_storage.clone(), workspace: self.workspace_storage.clone() },
             workspace_trusted: self.workspace_trust.is_trusted(),

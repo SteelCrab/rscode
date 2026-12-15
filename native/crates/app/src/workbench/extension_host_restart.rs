@@ -178,11 +178,18 @@ impl Workbench {
     }
 
     fn set_running_extensions_after_restart(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
-        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
+        self.set_running_extensions_with_registry(extensions, cx);
+    }
+
+    /// The running extensions with their configuration and static status bar entries.
+    /// In a connected remote window `extensions` are the local ones: the server's join them.
+    pub(super) fn set_running_extensions_with_registry(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
+        let merged = self.with_remote_extensions(extensions.clone());
+        let described: Vec<(&str, &Value)> = merged.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_registry(config::registry::Registry::with_extensions(&described));
         self.observe_relaunch_settings();
-        self.status_entries = crate::main_thread_status_bar::static_entries(&extensions);
+        self.status_entries = crate::main_thread_status_bar::static_entries(&merged);
         self.set_running_extensions(extensions, cx);
         self.configuration_changed(&change, before, cx);
     }

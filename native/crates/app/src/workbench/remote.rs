@@ -69,6 +69,11 @@ pub(crate) struct Remote {
     pub(super) initial_candidates: Option<HashSet<u16>>,
     /// remoteTerminalBackend.ts: the terminals of the window start on the server once connected.
     pub terminal_context: Option<Arc<crate::terminal::remote_pty::RemoteTerminalContext>>,
+    /// The server's extensions whose contributions the workbench reads beside the local ones, once their files are
+    /// readable here.
+    pub contributions: Option<crate::remote_extensions::RemoteContributions>,
+    /// The local running extensions while `contributions` merges the remote ones into `Workbench::extensions`.
+    pub local_extensions: Vec<exthost::scan::ScannedExtension>,
 }
 
 /// remoteAgentService.ts `IRemoteAgentConnection` with what it brought: the management connection, the server's
@@ -400,7 +405,7 @@ impl Workbench {
     /// pick it. The local host goes on beside it (`local_host`) for the resolver, which holds the SSH tunnel.
     fn start_remote_extension_host(&mut self, connection: &RemoteConnection, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(authority), Some(local_launch)) = (self.remote.authority.clone(), self.host_launch.clone()) else { return };
-        let local_ids: HashSet<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
+        let local_ids: HashSet<String> = self.local_running_extensions().iter().map(|extension| extension.id.to_lowercase()).collect();
         let runs: Vec<Value> = connection.extensions.iter().filter(|extension| crate::remote_extensions::runs_on_remote_host(extension, &local_ids)).cloned().collect();
         eprintln!("[remote] the remote extension host runs {} of the server's {} extensions", runs.len(), connection.extensions.len());
         let launch = crate::extension_host_start::HostLaunch {
@@ -413,6 +418,7 @@ impl Workbench {
             })),
             user_data: local_launch.user_data.clone(),
         };
+        self.load_remote_contributions(connection, runs, window, cx);
         let (start, mut host) = crate::extension_host_start::HostStart::new(self.theme.kind, &self.languages);
         host.configuration_scopes = self.host.configuration_scopes;
         host.untitled_names_from_content = self.host.untitled_names_from_content;
@@ -425,6 +431,50 @@ impl Workbench {
         self.host_launch = Some(launch.clone());
         self.send_host_changes();
         drop(self.spawn_extension_host(start, launch, None, window, cx));
+    }
+
+    /// The running extensions of this machine: in a connected remote window `extensions` also holds the server's.
+    pub(crate) fn local_running_extensions(&self) -> &[exthost::scan::ScannedExtension] {
+        match self.remote.contributions {
+            Some(_) => &self.remote.local_extensions,
+            None => &self.extensions,
+        }
+    }
+
+    /// `local` with the remote host's extensions (abstractExtensionService.ts `_doHandleExtensionPoints` over both hosts'
+    /// extensions), keeping `local` for what concerns this machine only.
+    pub(super) fn with_remote_extensions(&mut self, local: Vec<exthost::scan::ScannedExtension>) -> Vec<exthost::scan::ScannedExtension> {
+        let Some(contributions) = &self.remote.contributions else { return local };
+        // A list that is already merged (a caller passing `extensions` back) is taken apart first.
+        let local: Vec<_> = local.into_iter().filter(|extension| !contributions.running.iter().any(|remote| remote.id == extension.id && Arc::ptr_eq(&remote.description, &extension.description))).collect();
+        let merged = crate::remote_extensions::merge(&local, contributions);
+        self.remote.local_extensions = local;
+        merged
+    }
+
+    /// The remote host's extensions become readable here off the window's thread (their files copied from the server
+    /// once per version), then their contributions join the local ones.
+    fn load_remote_contributions(&mut self, connection: &RemoteConnection, running: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(authority), Some(launch)) = (self.remote.authority.clone(), self.host_launch.as_ref()) else { return };
+        let cache = crate::remote_extensions::contributions_cache(&launch.user_data, &authority);
+        let installed = connection.extensions.clone();
+        let local = self.local_running_extensions().to_vec();
+        let mut fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), true);
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("remote-contributions".into())
+            .spawn(move || drop(sender.send(crate::remote_extensions::remote_contributions(&mut fs, &installed, &running, &local, &cache))))
+            .expect("spawn the remote contributions thread");
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(contributions) = receiver.await else { return };
+            let _ = this.update(cx, |workbench, cx| {
+                eprintln!("[remote] the workbench reads the contributions of {} remote extensions", contributions.running.len());
+                let local = workbench.local_running_extensions().to_vec();
+                workbench.remote.contributions = Some(contributions);
+                workbench.set_running_extensions_with_registry(local, cx);
+            });
+        })
+        .detach();
     }
 
     /// remoteIndicator.ts `status.host`, leftmost (priority Infinity): a remote window's host and connection state; a
@@ -866,7 +916,7 @@ impl Workbench {
     fn local_extensions_missing_on_remote(&self) -> Vec<String> {
         let Some(connection) = &self.remote.connection else { return Vec::new() };
         let remote: HashSet<String> = connection.extensions.iter().map(|extension| crate::remote_extensions::identifier(extension).to_lowercase()).collect();
-        self.extensions
+        self.local_running_extensions()
             .iter()
             .filter(|extension| extension.description["isBuiltin"] != true && extension.has_code())
             .filter(|extension| !remote.contains(&extension.id.to_lowercase()))
