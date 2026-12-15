@@ -270,7 +270,7 @@ impl Workbench {
 
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks
     /// update; the merge delay lets the history picks show alone while it runs.
-    fn load_file_query_cache(&self, id: i64, window: &Window, cx: &mut Context<Self>) -> FilePickState {
+    fn load_file_query_cache(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) -> FilePickState {
         let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect();
         let settings = self.settings.clone();
         let query = search::query::file_query(&folders, &serde_json::json!({ "filePattern": "", "sortByScore": true }), &|folder, key| {
@@ -288,10 +288,15 @@ impl Workbench {
         let rg = search::ripgrep::rg_path(&self.app_root);
         let cancellation = Arc::new(Cancellation::default());
         let search_cancellation = cancellation.clone();
+        // searchService.ts `searchWithProviders`: the remote folders are listed by the remote host's file search.
+        let remote = self.remote_file_listing(cx);
         let load = cx.spawn_in(window, async move |workbench, cx| {
             let merge_delay = cx.background_executor().timer(MERGE_DELAY);
             let search = cx.background_spawn(async move {
                 let mut files = extra_files;
+                if let Some(remote) = remote {
+                    files.extend(remote.await);
+                }
                 if !query.folder_queries.is_empty() {
                     let result = search::file_search::search(&query, &rg, &search_cancellation, &mut |folder, relative_path| {
                         files.push(FileEntry { relative_path: relative_path.to_owned(), path: folder.join(relative_path) });
@@ -367,8 +372,10 @@ impl Workbench {
         let enable_preview_from_quick_open = self.setting("workbench.editor.enablePreviewFromQuickOpen").as_bool().unwrap_or(false);
         let pinned = in_background || !enable_preview_from_quick_open || !enable_preview;
         let range = self.quick_access.files.as_ref().and_then(|state| state.last_range);
-        self.open_file(path.clone(), pinned, window, cx);
+        // A file of a remote folder opens through its provider, as the Explorer opens it.
+        self.open_explorer_file(path.clone(), pinned, window, cx);
         if let Some(range) = range {
+            let path = self.document_path(&path);
             self.select_range(&path, range, cx);
         }
         match in_background {

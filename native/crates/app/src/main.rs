@@ -749,9 +749,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         }
                         for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
                             // `command ID`: runs a command, as the palette does.
-                            if let Some(id) = step.trim_start().strip_prefix("command ") {
-                                let id = id.trim().to_owned();
-                                workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, vec![], window, cx))).ok();
+                            if let Some(command) = step.trim_start().strip_prefix("command ") {
+                                // `command ID [ARG]`: the argument as JSON, else as a string.
+                                let (id, arg) = command.trim().split_once(' ').map_or((command.trim(), None), |(id, arg)| (id, Some(arg.trim())));
+                                let args: Vec<serde_json::Value> = arg.map(|arg| serde_json::from_str(arg).unwrap_or_else(|_| serde_json::Value::String(arg.to_owned()))).into_iter().collect();
+                                let id = id.to_owned();
+                                workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, args, window, cx))).ok();
                                 cx.background_executor().timer(Duration::from_millis(300)).await;
                                 continue;
                             }

@@ -36,6 +36,7 @@ pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
 mod remote;
+mod remote_search;
 mod view_containers;
 mod view_visibility;
 mod debug_toolbar;
@@ -397,6 +398,7 @@ pub struct Workbench {
     pub cli_profile: crate::CliProfile,
     /// The remote authority of a remote window and its resolve (workbench/remote.rs).
     pub(crate) remote: remote::Remote,
+    pub(crate) remote_search: remote_search::RemoteSearch,
     /// workbench.ts `setUnexpectedErrorHandler(createUnexpectedErrorHandler(logService))`.
     pub unexpected_errors: crate::output::logger::UnexpectedErrorHandler,
     pub keybindings: keyboard::Keybindings,
@@ -853,6 +855,7 @@ impl Workbench {
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
             remote: Default::default(),
+            remote_search: Default::default(),
             unexpected_errors: Default::default(),
             keybindings: keyboard::Keybindings::default(),
             keybindings_editor: keybindings_editor_view::KeybindingsEditor::new(cx),

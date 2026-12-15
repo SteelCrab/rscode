@@ -412,6 +412,8 @@ impl Workbench {
         self.search_editors.get_mut(&path).expect("checked above").config = config.clone();
         self.remember_search_editor_config(&config);
         let Ok(query) = self.text_query(&config) else { return };
+        // shortcut: a search editor searches the local folders; the remote ones are the search view's.
+        let (query, _) = self.split_remote_folders(query);
         let mut result = SearchResult::default();
         let local = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
         let (cancellation, mut receiver, search) = self.spawn_text_search(query, local, cx);
