@@ -667,12 +667,12 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
         workbench.set_tree_views(std::slice::from_ref(&scanned), cx);
-        let icon = &workbench.tree_views.containers[0].icon;
+        let icon = &workbench.tree_views.containers.iter().find(|container| container.id.ends_with("gradleContainerView")).expect("the contributed container").icon;
         assert!(matches!(icon, ContainerIcon::Raster(path, None) if *path == extension.join("icon.png")), "not read while registering");
     });
     cx.run_until_parked();
     let expected = super::raster_icon_svg(&extension.join("icon.png")).unwrap();
-    workbench.read_with(cx, |workbench, _| match &workbench.tree_views.containers[0].icon {
+    workbench.read_with(cx, |workbench, _| match &workbench.tree_views.containers.iter().find(|container| container.id.ends_with("gradleContainerView")).expect("the contributed container").icon {
         ContainerIcon::Raster(_, Some(svg)) => assert_eq!(svg, &expected),
         _ => panic!("the icon's SVG is kept once read"),
     });
