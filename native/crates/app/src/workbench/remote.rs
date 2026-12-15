@@ -598,3 +598,73 @@ impl Workbench {
         }
     }
 }
+
+impl Workbench {
+    /// simpleFileDialog.ts of a remote window (`files.simpleDialog` is how upstream opens remote files): a quick pick
+    /// over the server's folders, read through the remote file system as it navigates. `folders_only` picks a folder
+    /// to open in this or a new window (`vscode.openFolder`); else a file opens in an editor and a folder can be picked
+    /// too.
+    pub(super) fn pick_remote_and_open(&mut self, folders_only: bool, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        use crate::quick_input::{Entry, Item, Kind, QuickInput};
+        let (Some(authority), Some(connection)) = (self.remote.authority.clone(), self.remote.connection.clone()) else {
+            self.notify_error("The remote connection is not ready yet.");
+            return Outcome::done();
+        };
+        let start = self.remote_terminal_cwd().map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| connection.environment.path("userHome").to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let mut current = if start.is_empty() { "/".to_owned() } else { start };
+            loop {
+                let resource = files::Resource { scheme: remote::fs::SCHEME.into(), authority: authority.clone(), path: current.clone(), query: String::new() };
+                let Ok(read) = this.update(cx, |workbench, _| workbench.host.read_dir(resource)) else { return };
+                let mut entries = match read.await {
+                    Ok(Ok(entries)) => entries,
+                    Ok(Err(error)) => {
+                        let _ = this.update(cx, |workbench, cx| {
+                            workbench.notify_error(format!("Unable to read '{current}': {}", error.message));
+                            cx.notify();
+                        });
+                        Vec::new()
+                    }
+                    Err(_) => return,
+                };
+                entries.retain(|(name, kind)| (kind & files::DIRECTORY != 0 || !folders_only) && !name.starts_with('.'));
+                entries.sort_by(|(a, a_kind), (b, b_kind)| (b_kind & files::DIRECTORY).cmp(&(a_kind & files::DIRECTORY)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
+                let mut items = vec![
+                    Entry::Item(Item { handle: -1, label: format!("$(check) {}", if folders_only { "Open This Folder" } else { "Open This Folder in the Window" }), description: Some(current.clone()), ..Item::default() }),
+                    Entry::Item(Item { handle: -2, label: "$(arrow-up) ..".into(), ..Item::default() }),
+                ];
+                for (index, (name, kind)) in entries.iter().enumerate() {
+                    let icon = if kind & files::DIRECTORY != 0 { "$(folder)" } else { "$(file)" };
+                    items.push(Entry::Item(Item { handle: index as i64, label: format!("{icon} {name}"), ..Item::default() }));
+                }
+                let mut input = QuickInput::new(0, Kind::QuickPick);
+                input.title = Some(if folders_only { "Open Folder (Remote)".into() } else { "Open File (Remote)".into() });
+                input.placeholder = Some(current.clone());
+                input.set_items(items);
+                let Ok(picked) = this.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx)) else { return };
+                let Some(handle) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return };
+                let join = |name: &str| format!("{}/{name}", current.trim_end_matches('/'));
+                match handle {
+                    -2 => current = std::path::Path::new(&current).parent().map(|parent| parent.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
+                    -1 => {
+                        let uri = json!({ "$mid": 1, "scheme": remote::fs::SCHEME, "authority": authority, "path": current });
+                        let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("vscode.openFolder", vec![uri, json!({ "forceNewWindow": force_new_window })], window, cx)));
+                        return;
+                    }
+                    index => {
+                        let Some((name, kind)) = entries.get(index as usize) else { return };
+                        if kind & files::DIRECTORY != 0 {
+                            current = join(name);
+                            continue;
+                        }
+                        let uri = json!({ "$mid": 1, "scheme": remote::fs::SCHEME, "authority": authority, "path": join(name) });
+                        let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&uri, None, json!({ "pinned": true }), window, cx)));
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+        Outcome::done()
+    }
+}

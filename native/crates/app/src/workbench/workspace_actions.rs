@@ -224,6 +224,10 @@ impl Workbench {
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
     /// opens with the options' `forceNewWindow`, `false` from the menus.
     fn pick_and_open(&mut self, pick: Pick, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        // dialogService.ts `getFileDialogService` of a remote window: the dialog shows the server's files.
+        if self.remote.authority.is_some() && pick != Pick::Workspace {
+            return self.pick_remote_and_open(pick == Pick::Folder, force_new_window, window, cx);
+        }
         let picked = self.pick_to_open(pick, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
