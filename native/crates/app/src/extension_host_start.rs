@@ -270,15 +270,9 @@ fn run_extension_host(
     let mut session = Session::new(host);
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
     let watched = workspace_watches(&folders, &settings.lock().unwrap());
-    // The remote host watches the workspace's remote folders on the server, as the renderer's file service does for it.
-    let remote_folders: Vec<(files::Resource, Vec<String>)> = match remote_launch.is_some() {
-        true => folders.iter().filter(|folder| folder.uri().scheme == remote::fs::SCHEME).map(|folder| {
-            let uri = folder.uri();
-            (files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: uri.path.clone(), query: String::new() }, Vec::new())
-        }).collect(),
-        false => Vec::new(),
-    };
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, remote_folders));
+    // The workspace's remote folders are watched once, by the workbench, which sends their changes to the host
+    // (remote.rs `watch_remote_folders`), as the renderer's file service does for it.
+    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, Vec::new()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);

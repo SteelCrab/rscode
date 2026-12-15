@@ -748,6 +748,23 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                             .ok();
                         }
                         for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
+                            // `command ID`: runs a command, as the palette does.
+                            if let Some(id) = step.trim_start().strip_prefix("command ") {
+                                let id = id.trim().to_owned();
+                                workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, vec![], window, cx))).ok();
+                                cx.background_executor().timer(Duration::from_millis(300)).await;
+                                continue;
+                            }
+                            // `type TEXT`: each character as a key with its text, as typing it does.
+                            if let Some(text) = step.trim_start().strip_prefix("type ") {
+                                for char in text.chars() {
+                                    let keystroke = Keystroke { modifiers: gpui::Modifiers::default(), key: char.to_string(), key_char: Some(char.to_string()) };
+                                    let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+                                    cx.update(|window, cx| window.dispatch_event(event, cx)).ok();
+                                }
+                                cx.background_executor().timer(Duration::from_millis(100)).await;
+                                continue;
+                            }
                             // `wait MS`: time for what a step started (a remote read, a provider) to land.
                             if let Some(millis) = step.trim().strip_prefix("wait ").and_then(|millis| millis.trim().parse::<u64>().ok()) {
                                 cx.background_executor().timer(Duration::from_millis(millis)).await;

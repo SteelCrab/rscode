@@ -21,6 +21,7 @@ pub mod sticky_scroll;
 pub mod marks;
 pub mod injection;
 pub mod pty;
+pub mod remote_pty;
 pub mod osc99;
 pub mod search;
 pub mod serialize;
@@ -38,6 +39,58 @@ use ghostty_vt::{Column, Config, DefaultColors, Line, Point, Rgb, Scroll, Select
 use serde_json::json;
 
 use self::pty::{Pty, PtyEvent};
+use self::remote_pty::{RemotePty, RemoteTerminalContext};
+
+/// The process behind a terminal: a pty on this machine, or one on the server of a remote window.
+enum Process {
+    Local(Pty),
+    Remote(RemotePty),
+}
+
+impl Process {
+    fn write(&mut self, data: &[u8]) {
+        match self {
+            Process::Local(pty) => pty.write(data),
+            Process::Remote(pty) => pty.write(data),
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        match self {
+            Process::Local(pty) => pty.resize(cols, rows),
+            Process::Remote(pty) => pty.resize(cols, rows),
+        }
+    }
+
+    fn kill(&self, signal: i32) {
+        match self {
+            Process::Local(pty) => pty.kill(signal),
+            Process::Remote(pty) => pty.kill(signal),
+        }
+    }
+
+    /// A remote process's children and foreground process are not asked for: the window's title polls stay local.
+    fn has_child_processes(&self) -> bool {
+        match self {
+            Process::Local(pty) => pty.has_child_processes(),
+            Process::Remote(_) => false,
+        }
+    }
+
+    fn foreground_process(&self) -> Option<String> {
+        match self {
+            Process::Local(pty) => pty.foreground_process(),
+            Process::Remote(_) => None,
+        }
+    }
+
+    fn cwd(&self) -> Option<String> {
+        match self {
+            Process::Local(pty) => pty.cwd(),
+            Process::Remote(_) => None,
+        }
+    }
+}
 use self::shell_integration::{BufferPoint, ShellEvent, ShellIntegration};
 
 /// What a terminal launches (terminal.ts `IShellLaunchConfig`, resolved).
@@ -67,7 +120,9 @@ pub struct TerminalInstance {
     pub id: u32,
     pub launch: ShellLaunchConfig,
     pub term: Term,
-    pty: Option<Pty>,
+    pty: Option<Process>,
+    /// The remote window's terminal backend: the process starts on the server.
+    pub remote: Option<std::sync::Arc<RemoteTerminalContext>>,
     pub pid: Option<i32>,
     /// When the instance was created; the resize overlay waits a second after it.
     pub started: Instant,
@@ -185,6 +240,11 @@ const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
 
 impl TerminalInstance {
     pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<UnboundedReceiver<PtyEvent>>) {
+        Self::new_on(id, launch, cols, rows, config, None)
+    }
+
+    /// `new` with the process on `remote`'s server when there is one.
+    pub fn new_on(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config, remote: Option<std::sync::Arc<RemoteTerminalContext>>) -> (Self, Option<UnboundedReceiver<PtyEvent>>) {
         let term = Term::new(cols, rows, config);
         // terminalInstance.ts `_updateTitleProperties`: on Windows `path.win32.parse(title).name`, without `.exe`.
         let name = if cfg!(windows) { launch.executable.file_stem() } else { launch.executable.file_name() };
@@ -195,6 +255,7 @@ impl TerminalInstance {
             launch,
             term,
             pty: None,
+            remote: None,
             pid: None,
             user_title: None,
             user_icon: None,
@@ -234,6 +295,7 @@ impl TerminalInstance {
             statuses: Vec::new(),
             cursor_initialized: false,
         };
+        instance.remote = remote;
         let receiver = instance.spawn(cols, rows, false);
         (instance, receiver)
     }
@@ -245,10 +307,14 @@ impl TerminalInstance {
         }
         let (sender, receiver) = unbounded();
         let launch = &self.launch;
+        if let Some(remote) = self.remote.clone() {
+            self.pty = Some(Process::Remote(RemotePty::spawn(remote, launch, cols, rows, sender)));
+            return Some(receiver);
+        }
         match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender) {
             Ok(pty) => {
                 self.pid = Some(pty.pid);
-                self.pty = Some(pty);
+                self.pty = Some(Process::Local(pty));
                 self.shell_type = shell_type(&self.process_title);
                 Some(receiver)
             }
@@ -514,7 +580,7 @@ impl TerminalInstance {
     }
 
     pub fn has_child_processes(&self) -> bool {
-        self.pty.as_ref().is_some_and(Pty::has_child_processes)
+        self.pty.as_ref().is_some_and(Process::has_child_processes)
     }
 
     pub fn exited(&mut self, code: Option<i32>) {

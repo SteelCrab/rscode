@@ -28,6 +28,8 @@ pub use conpty::Pty;
 
 pub enum PtyEvent {
     Data(Vec<u8>),
+    /// A remote process's pid, which the server reports once it started (`onProcessReady`).
+    Ready(i32),
     /// The process exited, with its exit code; `None` when a signal ended it.
     Exit(Option<i32>),
 }

@@ -679,6 +679,7 @@ impl Workbench {
             let location = if split && self.terminal_view.active_instance_id().is_some() { json!({ "splitActiveTerminal": true }) } else { json!(1) };
             return self.create_contributed_terminal(contributed, location, cwd, window, cx);
         }
+        let explicit_profile = profile.as_ref().map(|profile| profile.name.clone());
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
         let parent = self.terminal_view.active_instance_id().filter(|_| split);
         let parent_cwd = match parent {
@@ -686,7 +687,13 @@ impl Workbench {
             _ => None,
         };
         let cwd = cwd.or(parent_cwd.map(PathBuf::from)).unwrap_or_else(|| self.terminal_initial_cwd());
-        let launch = self.shell_launch_config(&profile, cwd);
+        let mut launch = self.shell_launch_config(&profile, cwd);
+        // remoteTerminalBackend.ts: a remote window's default profile is the server's default shell, in the remote folder.
+        if self.remote.terminal_context.is_some() && explicit_profile.is_none() {
+            launch.executable = PathBuf::new();
+            launch.args.clear();
+            launch.cwd = self.remote_terminal_cwd().unwrap_or_default();
+        }
         self.add_terminal(launch, parent, window, cx);
         self.show_terminal_tab(window, cx);
     }
@@ -706,9 +713,14 @@ impl Workbench {
     }
 
     pub(super) fn add_terminal_with_id(&mut self, id: u32, mut launch: ShellLaunchConfig, (cols, rows): (u16, u16), location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_terminal_launch(&mut launch);
+        let remote = self.remote.terminal_context.clone().filter(|_| !launch.extension_pty);
+        match remote.is_some() {
+            // The server's pty host injects shell integration with its own scripts.
+            true => self.prepare_remote_terminal_launch(&mut launch),
+            false => self.prepare_terminal_launch(&mut launch),
+        }
         let hidden = launch.hide_from_user;
-        let (mut instance, receiver) = TerminalInstance::new(id, launch, cols, rows, self.terminal_config());
+        let (mut instance, receiver) = TerminalInstance::new_on(id, launch, cols, rows, self.terminal_config(), remote);
         if let Some(message) = instance.spawn_error.clone() {
             let colors = TerminalColors::new(&self.theme);
             instance.write_message(&message, &colors);
@@ -926,6 +938,13 @@ impl Workbench {
                 PtyEvent::Data(bytes) => {
                     if self.terminal_data(id, &bytes, window, cx) {
                         self.sync_terminal_suggest(id, window, cx);
+                    }
+                }
+                // A remote process's pid comes once the server started it.
+                PtyEvent::Ready(pid) => {
+                    if let Some(instance) = self.terminal_view.instance_mut(id) {
+                        instance.pid = Some(pid);
+                        self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
                     }
                 }
                 PtyEvent::Exit(code) => {

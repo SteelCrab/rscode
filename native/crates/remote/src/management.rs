@@ -330,7 +330,10 @@ fn receive(inner: &Inner, data: &[u8]) {
             let Some(id) = message.int(1) else { return };
             let Some(callback) = inner.state.lock().unwrap().pending.remove(&id) else { return };
             if tracing() {
-                eprintln!("[remote-ipc] <- {id} {}", if kind == ipc::RESPONSE_PROMISE_SUCCESS { "ok" } else { "error" });
+                match kind {
+                    ipc::RESPONSE_PROMISE_SUCCESS => eprintln!("[remote-ipc] <- {id} ok"),
+                    _ => eprintln!("[remote-ipc] <- {id} error {}", message.body.clone().into_json()),
+                }
             }
             let result = match kind {
                 ipc::RESPONSE_PROMISE_SUCCESS => Ok(message.body),

@@ -10,3 +10,4 @@ pub mod connection;
 pub mod environment;
 pub mod fs;
 pub mod management;
+pub mod terminal;

@@ -51,16 +51,25 @@ pub(crate) struct Remote {
     pub local_host_start: Option<u32>,
     /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
     watcher: Option<Arc<remote::fs::RemoteWatcher>>,
+    /// remoteTerminalBackend.ts: the terminals of the window start on the server once connected.
+    pub terminal_context: Option<Arc<crate::terminal::remote_pty::RemoteTerminalContext>>,
 }
 
 /// remoteAgentService.ts `IRemoteAgentConnection` with what it brought: the management connection, the server's
-/// environment and extensions, and the address the resolver gave.
+/// environment and extensions, and the address the resolver gave. The window's end closes it (Disconnect), so the
+/// server lets go of what the window had there.
 pub(crate) struct RemoteConnection {
     pub management: remote::management::Management,
     pub environment: remote::environment::Environment,
     pub address: remote::connection::Address,
     pub client: remote::connection::Client,
     pub extensions: Vec<Value>,
+}
+
+impl Drop for RemoteConnection {
+    fn drop(&mut self) {
+        self.management.close();
+    }
 }
 
 /// labelService.ts `storedFormattersMemento`: `Memento('cachedResourceLabelFormatters2')` in StorageScope.PROFILE.
@@ -103,6 +112,45 @@ impl Workbench {
             return Outcome::done();
         }
         self.relaunch_with(ShutdownReason::Load, None, files, config, window, cx)
+    }
+
+    /// remoteTerminalBackend.ts `createProcess`'s workspace and configuration, as the window has them now.
+    fn remote_terminal_context(&self, connection: &RemoteConnection) -> crate::terminal::remote_pty::RemoteTerminalContext {
+        let folders: Vec<Value> = self.workspace().map(|workspace| workspace.folders.iter().enumerate().filter(|(_, folder)| folder.uri().scheme == remote::fs::SCHEME).map(|(index, folder)| {
+            let uri = folder.uri();
+            json!({ "uri": { "$mid": 1, "scheme": uri.scheme, "authority": uri.authority, "path": uri.path }, "name": folder.name, "index": index })
+        }).collect()).unwrap_or_default();
+        let setting = |key: &str| self.setting(key);
+        let configuration = json!({
+            "terminal.integrated.env.windows": setting("terminal.integrated.env.windows"),
+            "terminal.integrated.env.osx": setting("terminal.integrated.env.osx"),
+            "terminal.integrated.env.linux": setting("terminal.integrated.env.linux"),
+            "terminal.integrated.cwd": setting("terminal.integrated.cwd"),
+            "terminal.integrated.detectLocale": setting("terminal.integrated.detectLocale"),
+        });
+        crate::terminal::remote_pty::RemoteTerminalContext {
+            terminals: remote::terminal::RemoteTerminals::new(connection.management.clone()),
+            os: connection.environment.os(),
+            workspace_id: self.remote.authority.clone().unwrap_or_default(),
+            workspace_name: self.workspace().map(|workspace| workspace.label()).unwrap_or_default(),
+            workspace_folders: folders,
+            configuration,
+            shell_integration: self.setting("terminal.integrated.shellIntegration.enabled") == true,
+        }
+    }
+
+    /// The cwd of a new remote terminal: the first remote folder's path, else the server's home (an empty cwd).
+    pub(super) fn remote_terminal_cwd(&self) -> Option<std::path::PathBuf> {
+        let workspace = self.workspace()?;
+        let folder = workspace.folders.iter().find(|folder| folder.uri().scheme == remote::fs::SCHEME)?;
+        Some(std::path::PathBuf::from(&folder.uri().path))
+    }
+
+    /// `prepare_terminal_launch` of a remote terminal: only the nonce, as the server injects shell integration.
+    pub(super) fn prepare_remote_terminal_launch(&self, launch: &mut crate::terminal::ShellLaunchConfig) {
+        if launch.nonce.is_empty() {
+            launch.nonce = exthost::main_thread_storage::generate_uuid();
+        }
     }
 
     /// A remote window still resolving or connecting, or whose remote host has not started yet.
@@ -219,6 +267,7 @@ impl Workbench {
         self.send_readonly_states();
         self.provider_files_changed(remote::fs::SCHEME, None, cx);
         self.watch_remote_folders(fs, window, cx);
+        self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);
         cx.notify();
@@ -264,6 +313,10 @@ impl Workbench {
                         workbench.provider_files_changed(&resource.scheme, Some(&resource.path), cx);
                     }
                     workbench.remote_files_changed(&batch, cx);
+                    // mainThreadFileSystemEventService.ts: the workspace's changes reach the host as `$onFileEvent`.
+                    let uris = |kind: u8| batch.iter().filter(|(_, change)| *change == kind).map(|(resource, _)| json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path, "query": resource.query })).collect::<Vec<_>>();
+                    let event = json!({ "created": uris(remote::fs::CHANGE_ADDED), "changed": uris(remote::fs::CHANGE_UPDATED), "deleted": uris(remote::fs::CHANGE_DELETED) });
+                    workbench.host.send("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
                 });
                 if updated.is_err() {
                     return;
