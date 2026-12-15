@@ -97,6 +97,7 @@ impl Workbench {
         // remoteIndicator.ts "Close Remote Connection" (`openWindow({ forceReuseWindow: true, remoteAuthority: null })`):
         // this window again, local and empty. Its palette entry is the reference's, shown with `remoteName` or
         // `virtualWorkspace`, so a local virtual workspace closes into an empty local window too.
+        self.register_remote_extension_commands();
         self.commands.register(CLOSE_REMOTE_COMMAND_ID, |workbench, _, window, cx| workbench.open_remote_window(&OpenConfig::default(), true, FilesToOpen::default(), window, cx));
     }
 
@@ -270,6 +271,7 @@ impl Workbench {
         self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);
+        self.offer_local_extensions_for_remote();
         cx.notify();
     }
 
@@ -663,6 +665,127 @@ impl Workbench {
                     }
                 }
             }
+        })
+        .detach();
+        Outcome::done()
+    }
+}
+
+/// The OSS server has no `@vscode/vsce-sign`: without `extensions.verifySignature: false` in its machine settings
+/// every gallery install fails with "Signature verification was not executed" (extensionManagementService.ts
+/// `downloadExtension`), as in VSCodium. The setting goes into the server's settings file unless it is set there.
+fn allow_unsigned_extensions(mut fs: remote::fs::RemoteFileSystem, settings: &files::Resource) {
+    use files::FileSystem;
+    let text = fs.read_file(settings, &|| false).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let mut value: Value = match text.trim() {
+        "" => json!({}),
+        text => match serde_json::from_str(text) {
+            Ok(value) => value,
+            // A settings file with comments stays as it is.
+            Err(_) => return,
+        },
+    };
+    if !value.is_object() || value.get("extensions.verifySignature").is_some() {
+        return;
+    }
+    value["extensions.verifySignature"] = json!(false);
+    let _ = fs.mkdir(&settings.dirname());
+    if let Err(error) = fs.write_file(settings, serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes(), true, true) {
+        eprintln!("[remote] writing the server's machine settings: {error}");
+    }
+}
+
+/// extensionsActions.ts `InstallLocalExtensionsInRemoteAction`.
+const INSTALL_LOCAL_IN_REMOTE: &str = "workbench.extensions.actions.installLocalExtensionsInRemote";
+
+impl Workbench {
+    pub(super) fn register_remote_extension_commands(&mut self) {
+        self.commands.register(INSTALL_LOCAL_IN_REMOTE, |workbench, args, window, cx| workbench.install_local_extensions_in_remote(args.first().cloned(), window, cx));
+    }
+
+    /// The local user extensions whose kinds run them on the server and that the server does not have
+    /// (extensionsActions.ts `InstallLocalExtensionsInRemoteAction.getExtensionsToInstall`).
+    fn local_extensions_missing_on_remote(&self) -> Vec<String> {
+        let Some(connection) = &self.remote.connection else { return Vec::new() };
+        let remote: HashSet<String> = connection.extensions.iter().map(|extension| crate::remote_extensions::identifier(extension).to_lowercase()).collect();
+        self.extensions
+            .iter()
+            .filter(|extension| extension.description["isBuiltin"] != true && extension.has_code())
+            .filter(|extension| !remote.contains(&extension.id.to_lowercase()))
+            .filter(|extension| crate::remote_extensions::pick_running_location(&crate::remote_extensions::extension_kinds(&extension.description), true, true) == crate::remote_extensions::Location::Remote)
+            .map(|extension| extension.id.clone())
+            .collect()
+    }
+
+    /// remoteExtensionsInstaller: once connected, the local extensions that run on the server but are not installed
+    /// there are offered for installation, as the Extensions view's "Install in SSH" does one by one.
+    fn offer_local_extensions_for_remote(&mut self) {
+        let missing = self.local_extensions_missing_on_remote();
+        if missing.is_empty() {
+            return;
+        }
+        let host = self.remote.host_label.clone().unwrap_or_default();
+        let message = format!("{} local extension(s) run on the remote host but are not installed in '{host}': {}.", missing.len(), missing.join(", "));
+        let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Info, message);
+        notification.primary.push(crate::notifications::Action { id: "remote.installLocalExtensions".into(), label: "Install".into(), run: crate::notifications::Run::Command(INSTALL_LOCAL_IN_REMOTE.into(), vec![json!(missing)]) });
+        self.notify(notification);
+    }
+
+    /// Installs local extensions on the server with its CLI (`<server> --install-extension <id>`, from its gallery and
+    /// for its platform), then offers to reload the window so that the remote host runs them.
+    fn install_local_extensions_in_remote(&mut self, ids: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let ids: Vec<String> = ids.and_then(|ids| serde_json::from_value(ids).ok()).unwrap_or_else(|| self.local_extensions_missing_on_remote());
+        let (Some(connection), Some(context)) = (self.remote.connection.clone(), self.remote.terminal_context.clone()) else {
+            self.notify_error("The remote connection is not ready yet.");
+            return Outcome::done();
+        };
+        if ids.is_empty() {
+            self.notify(crate::notifications::Notification::new(crate::notifications::Severity::Info, "All local extensions that run on the remote host are installed there."));
+            return Outcome::done();
+        }
+        let server_name = crate::product::get("serverApplicationName").as_str().unwrap_or("rscode-server").to_owned();
+        let executable = format!("{}/bin/{server_name}", connection.environment.path("appRoot").trim_end_matches('/'));
+        let args: Vec<String> = ids.iter().flat_map(|id| ["--install-extension".to_owned(), id.clone()]).collect();
+        let workspace_id = self.remote.authority.clone().unwrap_or_default();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let terminals = context.terminals.clone();
+        let settings = remote::fs::resource(connection.environment.uri("settingsPath"));
+        let fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), true);
+        std::thread::Builder::new()
+            .name("remote-install".into())
+            .spawn(move || {
+                // The running server reads its machine settings, its CLI (remoteExtensionHostAgentCli.ts) the default
+                // profile's settings beside them.
+                let user_settings = files::Resource { path: settings.path.replace("/Machine/settings.json", "/User/settings.json"), ..settings.clone() };
+                allow_unsigned_extensions(fs.clone(), &settings);
+                allow_unsigned_extensions(fs, &user_settings);
+                drop(sender.send(terminals.run(&executable, &args, None, &workspace_id)));
+            })
+            .expect("spawn the remote install thread");
+        self.notify(crate::notifications::Notification::new(crate::notifications::Severity::Info, format!("Installing {} in the remote host...", ids.join(", "))));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            match &result {
+                Ok(Ok((code, output))) => eprintln!("[remote] install in the remote host: exit {code:?}\n{output}"),
+                Ok(Err(error)) => eprintln!("[remote] install in the remote host failed: {error}"),
+                Err(_) => {}
+            }
+            let _ = this.update(cx, |workbench, cx| {
+                match result {
+                    Ok(Ok((Some(0), _))) => {
+                        let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Info, format!("Installed {} in the remote host. Reload the window to run them there.", ids.join(", ")));
+                        notification.primary.push(crate::notifications::Action { id: "remote.reload".into(), label: "Reload Window".into(), run: crate::notifications::Run::Command("workbench.action.reloadWindow".into(), Vec::new()) });
+                        workbench.notify(notification);
+                    }
+                    Ok(Ok((code, output))) => {
+                        let tail: String = output.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+                        workbench.notify_error(format!("Installing the extensions in the remote host failed ({code:?}): {tail}"));
+                    }
+                    Ok(Err(error)) => workbench.notify_error(format!("Installing the extensions in the remote host failed: {error}")),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
         })
         .detach();
         Outcome::done()

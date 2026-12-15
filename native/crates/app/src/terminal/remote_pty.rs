@@ -70,7 +70,7 @@ impl RemotePty {
                     "configuration": context.configuration,
                     "resolvedVariables": {},
                     "envVariableCollections": [],
-                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "cwd": (!cwd.is_empty()).then_some(cwd), "env": {}, "useShellEnvironment": true },
+                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "env": {}, "useShellEnvironment": true },
                     "workspaceId": context.workspace_id,
                     "workspaceName": context.workspace_name,
                     "workspaceFolders": context.workspace_folders,
@@ -81,6 +81,11 @@ impl RemotePty {
                     "rows": rows,
                     "unicodeVersion": "11",
                 });
+                let mut arguments = arguments;
+                // remoteTerminalChannel.ts revives a cwd that is not a string or undefined: no cwd is left out.
+                if !cwd.is_empty() {
+                    arguments["shellLaunchConfig"]["cwd"] = json!(cwd);
+                }
                 let id = match terminals.create_process(arguments) {
                     Ok(id) => id,
                     Err(error) => return failed(format!("The terminal process failed to launch: {error}")),

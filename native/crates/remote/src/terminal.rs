@@ -140,3 +140,50 @@ impl RemoteTerminals {
         self.call("$getCwd", vec![IpcValue::Int(id as i32)]).ok()?.as_str().map(str::to_owned)
     }
 }
+
+impl RemoteTerminals {
+    /// Runs `executable` with `args` on the server in a pty no one sees, and waits for its exit: its exit code and
+    /// output. remoteTerminalChannel.ts has no exec; a feature terminal is how the workbench runs a command there.
+    pub fn run(self: &Arc<Self>, executable: &str, args: &[String], cwd: Option<&str>, workspace_id: &str) -> Result<(Option<i32>, String), RemoteError> {
+        let arguments = json!({
+            "configuration": {},
+            "resolvedVariables": {},
+            "envVariableCollections": [],
+            "shellLaunchConfig": { "executable": executable, "args": args, "env": {}, "useShellEnvironment": true, "isFeatureTerminal": true, "hideFromUser": true },
+            "workspaceId": workspace_id,
+            "workspaceName": "",
+            "workspaceFolders": [],
+            "activeWorkspaceFolder": null,
+            "shouldPersistTerminal": false,
+            "options": { "shellIntegration": { "enabled": false, "suggestEnabled": false, "nonce": "" }, "windowsEnableConpty": false, "windowsUseConptyDll": false },
+            "cols": 200,
+            "rows": 50,
+            "unicodeVersion": "11",
+        });
+        let mut arguments = arguments;
+        // remoteTerminalChannel.ts revives a cwd that is not a string or undefined: `null` is no cwd only when left out.
+        if let Some(cwd) = cwd {
+            arguments["shellLaunchConfig"]["cwd"] = json!(cwd);
+        }
+        let id = self.create_process(arguments)?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let output = Arc::new(Mutex::new(String::new()));
+        let collected = output.clone();
+        let terminals = self.clone();
+        self.listen(id, move |event| match event {
+            ProcessEvent::Data(data) => {
+                terminals.acknowledge(id, data.encode_utf16().count());
+                collected.lock().unwrap().push_str(&data);
+            }
+            ProcessEvent::Exit(code) => drop(sender.send(code)),
+            ProcessEvent::Ready { .. } => {}
+        });
+        if let Some(message) = self.start(id)? {
+            return Err(RemoteError { name: "Error".into(), message });
+        }
+        let code = receiver.recv().unwrap_or(None);
+        self.listeners.lock().unwrap().remove(&id);
+        let output = output.lock().unwrap().clone();
+        Ok((code, output))
+    }
+}
