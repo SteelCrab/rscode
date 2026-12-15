@@ -16,6 +16,7 @@ files = { path = "../files" }
 flate2 = "1"
 getrandom = "0.4"
 md5 = { package = "md-5", version = "0.11" }
+remote = { path = "../remote" }
 search = { path = "../search" }
 semver = "1"
 serde.workspace = true
