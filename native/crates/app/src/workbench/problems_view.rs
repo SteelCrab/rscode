@@ -263,7 +263,10 @@ pub fn resource_markers(mut markers: Vec<Arc<Marker>>) -> Vec<ResourceMarkers> {
         match resources.iter_mut().find(|resource| resource.resource == marker.resource) {
             Some(resource) => resource.markers.push(marker),
             None => {
-                let path = crate::editor_history::file_path(&marker.resource).unwrap_or_else(|| PathBuf::from(&marker.resource));
+                // A remote file keys by its path on the server, which its remote workspace folder's `fs_path` holds
+                // (`folder_of`), so its row describes it relative to the folder as a local one.
+                let remote = crate::uri::Uri::parse(&marker.resource).ok().filter(|uri| uri.scheme == crate::remote_authority::REMOTE_SCHEME).map(|uri| PathBuf::from(uri.path));
+                let path = crate::editor_history::file_path(&marker.resource).or(remote).unwrap_or_else(|| PathBuf::from(&marker.resource));
                 resources.push(ResourceMarkers { resource: marker.resource.clone(), path, markers: vec![marker] });
             }
         }

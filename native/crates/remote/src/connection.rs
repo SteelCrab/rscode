@@ -40,6 +40,10 @@ pub struct Address {
     pub connection_token: Option<String>,
 }
 
+/// The address every connection of a window reconnects to: a reconnection re-resolves the authority
+/// (abstractExtensionService.ts `_resolveAuthorityAgain`), whose answer replaces it (`IAddressProvider.getAddress`).
+pub type SharedAddress = std::sync::Arc<std::sync::Mutex<Address>>;
+
 /// `ISimpleConnectionOptions` without the address: the client's product identity.
 #[derive(Clone, Debug, Default)]
 pub struct Client {

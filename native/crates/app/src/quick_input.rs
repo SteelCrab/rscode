@@ -958,6 +958,12 @@ fn icon_file(icon: &Value) -> Option<IconPath> {
 /// `labelService.getUriLabel(uri, { relative: true })` for a file: relative to its workspace folder, after the
 /// folder's name when there are several, else the absolute path with the home folder as `~`.
 pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
+    // A remote model's `//authority/path` (editor.rs): the path below the authority, in a remote folder of it.
+    if let Some((authority, rest)) = path.to_str().and_then(|text| text.strip_prefix("//")).and_then(|text| text.find('/').map(|slash| (&text[..slash], &text[slash..])))
+        && let Some(workspace) = workspace.filter(|workspace| workspace.folders.iter().any(|folder| folder.uri().scheme == crate::remote_authority::REMOTE_SCHEME && folder.uri().authority == authority))
+    {
+        return path_label(Path::new(rest), Some(workspace));
+    }
     if let Some(workspace) = workspace
         && let Some(folder) = workspace.folder_of(path)
     {

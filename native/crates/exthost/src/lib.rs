@@ -279,7 +279,8 @@ pub struct ExtensionHost {
 
 /// A remote extension host's connection, from remoteExtensionHost.ts `RemoteExtensionHost.start`.
 pub struct RemoteHostOptions {
-    pub address: remote::connection::Address,
+    /// The window's address, which a new resolve of the authority replaces before a reconnection.
+    pub address: remote::connection::SharedAddress,
     pub client: remote::connection::Client,
     /// `IRemoteExtensionHostStartParams`: `language`, `debugId`, `break`, `port`, `env`.
     pub start_params: serde_json::Value,
@@ -339,7 +340,8 @@ impl ExtensionHost {
     pub fn connect_remote(options: RemoteHostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
         use remote::connection::{self, ConnectionType};
         let RemoteHostOptions { address, client, start_params, inbox } = options;
-        let connected = connection::connect(&address, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
+        let current = address.lock().unwrap().clone();
+        let connected = connection::connect(&current, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
         let protocol = connected.protocol.clone();
         let Inbox { sender, receiver: incoming } = inbox;
         let token = connected.reconnection_token.clone();
@@ -467,7 +469,7 @@ impl Drop for ExtensionHost {
 
 /// `PersistentConnection._runReconnectingLoop` of an extension host connection: the server hands the new socket to the
 /// running host, which replays what this side missed. `None` once the server refuses the token or 3 hours passed.
-fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receiver<remote::protocol::Event>, address: &remote::connection::Address, client: &remote::connection::Client, token: &str, start_params: &serde_json::Value) -> Option<Vec<remote::protocol::Event>> {
+fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receiver<remote::protocol::Event>, address: &remote::connection::SharedAddress, client: &remote::connection::Client, token: &str, start_params: &serde_json::Value) -> Option<Vec<remote::protocol::Event>> {
     const WAITS: [u64; 9] = [0, 5, 5, 10, 10, 10, 10, 10, 30];
     let started = Instant::now();
     for attempt in 0.. {
@@ -475,7 +477,8 @@ fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receive
         if protocol.is_closed() {
             return None;
         }
-        match remote::connection::reconnect(protocol, events, address, client, token, remote::connection::ConnectionType::ExtensionHost, Some(start_params.clone())) {
+        let current = address.lock().unwrap().clone();
+        match remote::connection::reconnect(protocol, events, &current, client, token, remote::connection::ConnectionType::ExtensionHost, Some(start_params.clone())) {
             Ok(buffered) => return Some(buffered),
             Err(error) if error.permanent => {
                 eprintln!("[remote-connection][ExtensionHost] the server refused the reconnection: {error}");

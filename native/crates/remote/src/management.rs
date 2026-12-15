@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::connection::{self, Address, Client, ConnectionType};
+use crate::connection::{self, Address, Client, ConnectionType, SharedAddress};
 use crate::ipc::{self, Incoming, IpcValue};
 use crate::protocol::{Event, Protocol};
 
@@ -77,6 +77,8 @@ struct Inner {
 pub struct Management {
     inner: Arc<Inner>,
     pub reconnection_token: Arc<str>,
+    /// Where it reconnects to, which a new resolve of the authority replaces.
+    pub address: SharedAddress,
 }
 
 /// `PersistentConnection._runReconnectingLoop`'s waits, in seconds, by attempt.
@@ -88,6 +90,7 @@ impl Management {
     /// `connectRemoteAgentManagement`: up to five attempts (`createInitialConnection`).
     pub fn connect(address: Address, client: Client, remote_authority: &str, client_id: &str) -> anyhow::Result<Management> {
         let mut last_error = None;
+        let address: SharedAddress = Arc::new(Mutex::new(address));
         for attempt in 1..=5 {
             match Self::connect_once(&address, &client, remote_authority, client_id) {
                 Ok(management) => return Ok(management),
@@ -100,8 +103,9 @@ impl Management {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no connection")))
     }
 
-    fn connect_once(address: &Address, client: &Client, remote_authority: &str, client_id: &str) -> anyhow::Result<Management> {
-        let connected = connection::connect(address, client, ConnectionType::Management, None)?;
+    fn connect_once(address: &SharedAddress, client: &Client, remote_authority: &str, client_id: &str) -> anyhow::Result<Management> {
+        let current = address.lock().unwrap().clone();
+        let connected = connection::connect(&current, client, ConnectionType::Management, None)?;
         let protocol = connected.protocol;
         // ipc.net.ts `Client`: the context first, then this side's `ChannelServer` says `Initialize`.
         let mut context = Vec::new();
@@ -109,7 +113,7 @@ impl Management {
         protocol.send(context);
         protocol.send(ipc::message(vec![IpcValue::Int(ipc::RESPONSE_INITIALIZE)], &IpcValue::Undefined));
         let inner = Arc::new(Inner { protocol, state: Mutex::new(ClientState::default()), on_event: Mutex::new(Vec::new()) });
-        let management = Management { inner: inner.clone(), reconnection_token: connected.reconnection_token.clone().into() };
+        let management = Management { inner: inner.clone(), reconnection_token: connected.reconnection_token.clone().into(), address: address.clone() };
         let reconnect = Reconnect { address: address.clone(), client: client.clone(), token: connected.reconnection_token };
         let events = connected.events;
         let buffered = connected.buffered;
@@ -222,7 +226,7 @@ impl Drop for Subscription {
 }
 
 struct Reconnect {
-    address: Address,
+    address: SharedAddress,
     client: Client,
     token: String,
 }
@@ -297,7 +301,9 @@ fn reconnecting_loop(inner: &Inner, events: &Receiver<Event>, reconnect: &Reconn
             return Err("Connection closed".into());
         }
         emit(inner, ConnectionEvent::ReconnectionRunning { attempt });
-        match connection::reconnect(&inner.protocol, events, &reconnect.address, &reconnect.client, &reconnect.token, ConnectionType::Management, None) {
+        // A resolve the window started on the lost connection may have changed the address since the last attempt.
+        let address = reconnect.address.lock().unwrap().clone();
+        match connection::reconnect(&inner.protocol, events, &address, &reconnect.client, &reconnect.token, ConnectionType::Management, None) {
             Ok(buffered) => {
                 emit(inner, ConnectionEvent::ConnectionGain { attempt });
                 return Ok(buffered);

@@ -1117,6 +1117,9 @@ impl Workbench {
     /// the home, and whether the first is a root folder.
     pub(super) fn breadcrumb_file_segments(&self, scheme: &str, path: &Path) -> (Vec<String>, bool, bool) {
         let workspace = self.workspace();
+        // A remote model's path is `//authority/path` (editor.rs); its remote folder holds the path below the authority.
+        let remote_path = (scheme == crate::remote_authority::REMOTE_SCHEME).then(|| path.to_string_lossy().strip_prefix("//").and_then(|rest| rest.find('/').map(|slash| PathBuf::from(&rest[slash..])))).flatten();
+        let path = remote_path.as_deref().unwrap_or(path);
         // A folder or the home of another scheme never holds the resource: `vscode-debug-memory:/3/memory.bin` is `3 > memory.bin`.
         let local = crate::editor::on_disk(scheme);
         // `getWorkspaceFolder(uri)`: the nearest folder of the resource's scheme, a `file` one for a local resource.

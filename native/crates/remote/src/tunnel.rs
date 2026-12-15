@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::connection::{self, Address, Client, ConnectionType};
+use crate::connection::{self, Address, Client, ConnectionType, SharedAddress};
 use crate::frame::{Frame, FrameReader, FrameType, encode_frame};
 
 /// The Tunnel handshake on the raw socket, without a `PersistentProtocol`: the server stops speaking it after its
@@ -71,7 +71,7 @@ struct Forward {
 
 /// The forwarded ports of a remote window.
 pub struct PortForwarder {
-    address: Address,
+    address: SharedAddress,
     client: Client,
     forwards: Mutex<Vec<Forward>>,
 }
@@ -92,7 +92,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream) {
 }
 
 impl PortForwarder {
-    pub fn new(address: Address, client: Client) -> Arc<Self> {
+    pub fn new(address: SharedAddress, client: Client) -> Arc<Self> {
         Arc::new(PortForwarder { address, client, forwards: Mutex::new(Vec::new()) })
     }
 
@@ -123,7 +123,7 @@ impl PortForwarder {
                     }
                     Err(_) => break,
                 };
-                let (address, client, host) = (address.clone(), client.clone(), host.clone());
+                let (address, client, host) = (address.lock().unwrap().clone(), client.clone(), host.clone());
                 let _ = std::thread::Builder::new().name("remote-tunnel".into()).spawn(move || {
                     let _ = local.set_nonblocking(false);
                     let _ = local.set_nodelay(true);

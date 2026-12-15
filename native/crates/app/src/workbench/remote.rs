@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt;
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{AppContext, AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -60,12 +60,11 @@ pub(crate) struct Remote {
 }
 
 /// remoteAgentService.ts `IRemoteAgentConnection` with what it brought: the management connection, the server's
-/// environment and extensions, and the address the resolver gave. The window's end closes it (Disconnect), so the
+/// environment and extensions; the management connection holds the address the resolver gave. The window's end closes it (Disconnect), so the
 /// server lets go of what the window had there.
 pub(crate) struct RemoteConnection {
     pub management: remote::management::Management,
     pub environment: remote::environment::Environment,
-    pub address: remote::connection::Address,
     pub client: remote::connection::Client,
     pub extensions: Vec<Value>,
 }
@@ -106,6 +105,14 @@ impl Workbench {
         // `virtualWorkspace`, so a local virtual workspace closes into an empty local window too.
         self.register_remote_extension_commands();
         self.register_remote_port_commands();
+        self.register_download_command();
+        // A lost network for the management connection: its socket drops and the reconnection runs (a check of P6).
+        self.commands.register("_remote.simulateConnectionLoss", |workbench, _, _, _| {
+            if let Some(connection) = &workbench.remote.connection {
+                connection.management.drop_socket_for_test();
+            }
+            Outcome::done()
+        });
         self.commands.register(CLOSE_REMOTE_COMMAND_ID, |workbench, _, window, cx| workbench.open_remote_window(&OpenConfig::default(), true, FilesToOpen::default(), window, cx));
     }
 
@@ -277,7 +284,7 @@ impl Workbench {
         self.provider_files_changed(remote::fs::SCHEME, None, cx);
         self.watch_remote_folders(fs, window, cx);
         self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
-        *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.address.clone(), connection.client.clone()));
+        *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.management.address.clone(), connection.client.clone()));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);
         // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
@@ -291,16 +298,47 @@ impl Workbench {
     /// the connection; a permanent failure says so.
     fn remote_connection_event(&mut self, event: remote::management::ConnectionEvent, cx: &mut Context<Self>) {
         use remote::management::ConnectionEvent;
+        eprintln!("[remote] connection: {event:?}");
         match event {
-            ConnectionEvent::ConnectionLost { .. } | ConnectionEvent::ReconnectionWait { .. } | ConnectionEvent::ReconnectionRunning { .. } => self.remote.state = ConnectionState::Reconnecting,
+            ConnectionEvent::ConnectionLost { .. } => {
+                self.remote.state = ConnectionState::Reconnecting;
+                self.resolve_authority_again(cx);
+            }
+            ConnectionEvent::ReconnectionWait { .. } | ConnectionEvent::ReconnectionRunning { .. } => self.remote.state = ConnectionState::Reconnecting,
             ConnectionEvent::ConnectionGain { .. } => self.remote.state = ConnectionState::Connected,
             ConnectionEvent::ReconnectionPermanentFailure { message } => {
                 self.remote.state = ConnectionState::Disconnected;
+                // remote.contribution.ts `RemoteAgentConnectionStatusListener`: the failure dialog's Reload Window.
                 let text = localize("vs/workbench/contrib/remote/browser/remote#reconnectionPermanentFailure", "Cannot reconnect. Please reload the window.");
-                self.notify_error(format!("{text} ({message})"));
+                let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Error, format!("{text} ({message})"));
+                notification.sticky = true;
+                notification.primary.push(crate::notifications::Action { id: "remote.reload".into(), label: "Reload Window".into(), run: crate::notifications::Run::Command("workbench.action.reloadWindow".into(), Vec::new()) });
+                self.notify(notification);
             }
         }
         cx.notify();
+    }
+
+    /// abstractExtensionService.ts `_resolveAuthorityAgain` on a lost connection: the resolver (on the local host) is
+    /// asked again, and its address is where the next reconnection attempts go; an SSH resolver may have opened a new
+    /// tunnel on another port.
+    fn resolve_authority_again(&mut self, cx: &mut Context<Self>) {
+        let (Some(authority), Some(local), Some(connection)) = (self.remote.authority.clone(), self.remote.local_host.as_ref(), self.remote.connection.clone()) else { return };
+        if !authority.contains('+') {
+            return;
+        }
+        let reply = local.call("ExtHostExtensionService", "$resolveAuthority", vec![json!(authority), json!(1)]);
+        cx.spawn(async move |_, _| {
+            match remote_authority::parse_result(reply.await.unwrap_or_else(|_| Err(json!({ "message": "Canceled" })))) {
+                Ok(ResolvedAuthority { connect_to: ConnectTo::WebSocket { host, port }, connection_token, .. }) => {
+                    eprintln!("[remote] resolveAuthority({}) again: WebSocket({host}:{port})", remote_name(&authority));
+                    *connection.management.address.lock().unwrap() = remote::connection::Address { host, port, connection_token };
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("[remote] resolveAuthority({}) again failed: {}", remote_name(&authority), error.message),
+            }
+        })
+        .detach();
     }
 
     /// The workbench's watch of the workspace's remote folders: their changes refresh the Explorer and the folder
@@ -350,7 +388,7 @@ impl Workbench {
         let launch = crate::extension_host_start::HostLaunch {
             process: crate::extension_host_start::HostProcess::Remote(Arc::new(crate::extension_host_start::RemoteLaunch {
                 authority,
-                address: connection.address.clone(),
+                address: connection.management.address.clone(),
                 client: connection.client.clone(),
                 environment: connection.environment.clone(),
                 extensions: crate::remote_extensions::scanned(&runs),
@@ -517,11 +555,11 @@ fn connection_error(error: &str) -> String {
 /// The connection and its first calls: management connection, environment, the server's extensions.
 fn connect_blocking(address: remote::connection::Address, client: remote::connection::Client, authority: &str, language: &str) -> anyhow::Result<RemoteConnection> {
     let client_id = remote::connection::generate_uuid();
-    let management = remote::management::Management::connect(address.clone(), client.clone(), authority, &client_id)?;
+    let management = remote::management::Management::connect(address, client.clone(), authority, &client_id)?;
     let environment = remote::environment::environment_data(&management, authority)?;
     remote::environment::when_extensions_ready(&management)?;
     let extensions = remote::environment::scan_extensions(&management, language, &[])?;
-    Ok(RemoteConnection { management, environment, address, client, extensions })
+    Ok(RemoteConnection { management, environment, client, extensions })
 }
 
 /// abstractExtensionService.ts `_resolveAuthorityWithLogging` over `_resolveAuthority`: an authority without `+` is a
@@ -801,5 +839,30 @@ impl Workbench {
         })
         .detach();
         Outcome::done()
+    }
+}
+
+impl Workbench {
+    /// downloadService.ts behind `_workbench.downloadResource`: the resource in a new temporary file, whose uri it
+    /// answers. open-remote-ssh downloads the server with it when the host cannot (`remote.SSH.localServerDownload`).
+    pub(super) fn register_download_command(&mut self) {
+        self.commands.register("_workbench.downloadResource", |_, args, _, cx| {
+            let Some(uri) = args.first().and_then(|uri| crate::uri::Uri::from_json(uri).ok()) else { return Outcome::error("A resource to download is needed") };
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let target = std::env::temp_dir().join(format!("rscode-download-{}", remote::connection::generate_uuid()));
+            cx.background_spawn(async move {
+                let downloaded = match uri.scheme.as_str() {
+                    "file" => std::fs::copy(uri.fs_path(), &target).map(drop).map_err(anyhow::Error::from),
+                    _ => exthost::request::download(&uri.to_string(false), &target),
+                };
+                let reply = match downloaded {
+                    Ok(()) => Ok(json!({ "$mid": 1, "scheme": "file", "path": target.to_string_lossy() })),
+                    Err(error) => Err(crate::commands::error_value(&format!("Downloading {} failed: {error:#}", uri.to_string(false)))),
+                };
+                let _ = sender.send(reply);
+            })
+            .detach();
+            Outcome::Pending(receiver)
+        });
     }
 }
