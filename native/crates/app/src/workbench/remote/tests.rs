@@ -20,7 +20,12 @@ fn remote_workbench<'a>(authority: Option<&str>, cx: &'a mut TestAppContext) -> 
     let (sender, host) = std::sync::mpsc::channel();
     let mut host_sync = HostSync::new(sender);
     host_sync.installed_extensions_registered = true;
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), host_sync, cx));
+    // A user folder of its own, so that a test can write a user setting (`window.dialogStyle`).
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let user = std::env::temp_dir().join(format!("rscode-remote-tests-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).join("User");
+    std::fs::create_dir_all(&user).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, host_sync, cx));
     workbench.update(cx, |workbench, _| {
         workbench.remote.authority = authority.map(String::from);
         workbench.update_remote_host_label();
@@ -181,7 +186,7 @@ fn remote_window_resolves_through_the_host_and_reports_that_it_cannot_connect(cx
     assert_eq!(remote_keys(&workbench, cx), (json!("ssh-remote"), json!("disconnected")));
     assert_eq!(
         notifications(&workbench, cx),
-        ["Failed to connect to the remote extension host server (Error: Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket(127.0.0.1:40123))"]
+        ["Failed to connect to the remote extension host server (Error: Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket(127.0.0.1:40123))"]
     );
 
     // Unregistered, the host label is the authority.
@@ -233,7 +238,7 @@ fn the_authority_resolves_once(cx: &mut TestAppContext) {
 /// asking.
 #[gpui::test]
 fn remote_window_of_a_direct_authority_skips_the_resolver(cx: &mut TestAppContext) {
-    for (authority, error) in [("localhost:8000", "Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket(localhost:8000)"), ("LOCALHOST:8000", "Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket(LOCALHOST:8000)"), ("[::1]:8000", "Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket([::1]:8000)")] {
+    for (authority, error) in [("localhost:8000", "Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket(localhost:8000)"), ("LOCALHOST:8000", "Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket(LOCALHOST:8000)"), ("[::1]:8000", "Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket([::1]:8000)")] {
         let (workbench, cx, host) = remote_workbench(Some(authority), cx);
         workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
         cx.run_until_parked();
@@ -247,12 +252,10 @@ fn remote_window_of_a_direct_authority_skips_the_resolver(cx: &mut TestAppContex
 /// the user allows it; refused, the resolve fails as `NotAvailable` (no retry) with upstream's message.
 #[gpui::test]
 fn a_direct_authority_that_is_not_loopback_asks_first(cx: &mut TestAppContext) {
-    for (button, error) in [(1, "Connection to 'example.com:8000' was not allowed."), (0, "Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket(example.com:8000)")] {
+    for (button, error) in [(1, "Connection to 'example.com:8000' was not allowed."), (0, "Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket(example.com:8000)")] {
         let (workbench, cx, host) = remote_workbench(Some("example.com:8000"), cx);
-        workbench.update_in(cx, |workbench, window, cx| {
-            workbench.update_user_setting("window.dialogStyle", "custom".into());
-            workbench.resolve_remote_authority(window, cx);
-        });
+        workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap());
+        workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
         cx.run_until_parked();
         let shown = workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| (shown.dialog.message.clone(), shown.dialog.detail.clone(), shown.dialog.buttons.iter().map(|button| button.label.clone()).collect::<Vec<_>>())).collect::<Vec<_>>());
         let detail = "Code is about to connect to 'example.com:8000' to host a remote extension host. Only continue if you trust this server, as it will be able to run code and access files on your behalf.";
@@ -320,7 +323,7 @@ fn remote_host_label_follows_the_formatters_extensions_and_authority(cx: &mut Te
     // Formatters changed without a formatter event leave the computed label.
     workbench.update(cx, |workbench, _| workbench.remote.formatters.clear());
     assert_eq!(status_text(&workbench, cx).unwrap().0, "$(alert) Disconnected from SSH");
-    let wsl = exthost::scan::ScannedExtension { id: "pub.wsl".into(), location: "/wsl".into(), description: json!({ "contributes": { "resourceLabelFormatters": [formatter("wsl+*", "WSL")] } }) };
+    let wsl = exthost::scan::ScannedExtension { id: "pub.wsl".into(), location: "/wsl".into(), description: std::sync::Arc::new(json!({ "contributes": { "resourceLabelFormatters": [formatter("wsl+*", "WSL")] } })) };
     workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![wsl], cx));
     assert_eq!(status_text(&workbench, cx).unwrap().0, "$(alert) Disconnected from ssh-remote+test");
     workbench.update(cx, |workbench, _| workbench.set_request_identity(None, exthost::extension_development::ExtensionHostDebug::default(), Some("wsl+ubuntu".into())));
@@ -345,7 +348,7 @@ fn remote_indicator_and_failure_message_are_localized() {
         draw(cx);
         let lines = drawn.lines.lock().unwrap().clone();
         assert!(drawn.take_contains("Getrennt von localhost:8000"), "{lines:?}");
-        assert!(lines.iter().any(|line| line.contains("Verbindung fehlgeschlagen (Fehler: Remote connections are not supported yet: RSCode cannot connect to the remote extension host server at WebSocket(localhost:8000))")), "the toast draws the notification: {lines:?}");
+        assert!(lines.iter().any(|line| line.contains("Verbindung fehlgeschlagen (Fehler: Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket(localhost:8000))")), "the toast draws the notification: {lines:?}");
         assert_eq!(entry(&workbench, cx), Some(("Remotehost".into(), None)));
     });
 }

@@ -461,7 +461,7 @@ fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     drop(settings.lock().unwrap().update_value("files.simpleDialog.enable", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let (requests, received) = futures::channel::mpsc::unbounded();
-    workbench.update_in(cx, |_, window, cx| crate::workbench::extension_host_restart::serve_main_thread_requests(received, window, cx));
+    workbench.update_in(cx, |_, window, cx| crate::workbench::extension_host_restart::serve_main_thread_requests(0, received, window, cx));
     let uri = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "hello" })], window, cx)).unwrap();
 
     let (reply, answer) = std::sync::mpsc::channel();

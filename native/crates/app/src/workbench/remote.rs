@@ -233,6 +233,11 @@ impl Workbench {
                 return cx.notify();
             }
         };
+        // A thread of its own would wake the window's task off the test scheduler's thread: tests get no connection.
+        if cfg!(test) {
+            let error = anyhow::anyhow!("Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket({}:{})", address.host, address.port);
+            return self.remote_connected(Err(error), window, cx);
+        }
         let client = remote::connection::Client { commit: crate::product::get("commit").as_str().map(String::from), quality: crate::product::quality().map(String::from) };
         let language = exthost::language_packs::nls().language.clone();
         let (sender, receiver) = futures::channel::oneshot::channel();

@@ -76,6 +76,14 @@ pub fn runs_on_remote_host(extension: &Value, local_ids: &HashSet<String>) -> bo
     pick_running_location(&extension_kinds(extension), local_ids.contains(&id), true) == Location::Remote
 }
 
+/// extensions.ts `isResolverExtension`: the extension resolves `authority`'s remote name, so it runs whatever the
+/// workspace trust, as the window cannot connect without it.
+pub fn is_resolver_for(extension: &ScannedExtension, authority: Option<&str>) -> bool {
+    let Some(authority) = authority else { return false };
+    let event = format!("onResolveRemoteAuthority:{}", crate::remote_authority::remote_name(authority));
+    extension.description["activationEvents"].as_array().into_iter().flatten().any(|activation| activation.as_str() == Some(event.as_str()))
+}
+
 /// `IExtensionDescription.identifier.value`.
 pub fn identifier(description: &Value) -> &str {
     description["identifier"]["value"].as_str().or_else(|| description["identifier"].as_str()).unwrap_or_default()

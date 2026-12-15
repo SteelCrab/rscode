@@ -342,7 +342,7 @@ fn a_second_launch_opens_a_virtual_folder_uri_beside_a_remote_one(cx: &mut TestA
     empty_window(cx);
     launch(&["--folder-uri", "vscode-remote://ssh-remote+a/home/test", "--folder-uri", "memfs:/rscode-beside-remote"], &std::env::temp_dir(), cx);
     let windows = windows_by(cx, |workbench| (workbench.remote.authority.clone(), workbench.workspace().is_some()));
-    assert_eq!(windows, [(None, false), (None, true), (Some("ssh-remote+a".into()), false)]);
+    assert_eq!(windows, [(None, false), (None, true), (Some("ssh-remote+a".into()), true)], "the remote folder opens in its window");
 }
 
 /// windowsMainService.ts `resolveOpenable` of a second launch with `--remote`: a `file` folder uri opens locally and

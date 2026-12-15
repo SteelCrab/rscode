@@ -566,7 +566,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if !workspace_trust.is_trusted() {
         let configured = setting("extensions.supportUntrustedWorkspaces").unwrap_or_default();
         let count = extensions.len();
-        extensions.retain(|extension| !workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
+        extensions.retain(|extension| remote_extensions::is_resolver_for(extension, remote_authority.as_deref()) || !workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
         if extensions.len() != count {
             settings = load_settings(&extensions);
         }
@@ -1011,10 +1011,18 @@ fn a_remote_start_restores_the_last_session_as_a_local_one() {
 fn beside_remote_uri(mut startup: WindowRequest, parsed: &argv::ParsedArgs) -> (Option<WindowRequest>, WindowRequest) {
     let remote = startup.remote_authority.take();
     let folder_uri = startup.workspace.as_ref().filter(|workspace| workspace.file.is_none()).and_then(|workspace| workspace.folders.first());
+    let remote_folder = folder_uri.is_some_and(|folder| folder.uri().scheme == remote_authority::REMOTE_SCHEME);
     startup.remote_authority = folder_uri.and_then(|folder| remote_authority::folder_uri_authority(folder.uri(), parsed));
     match remote {
-        // A `vscode-remote` folder opens in its authority's own window.
-        Some(remote) if startup.remote_authority.as_deref() == Some(remote.as_str()) && startup.files.is_empty() => (None, startup),
+        // A `vscode-remote` folder opens in its authority's own window; local files beside it in a local one.
+        Some(remote) if remote_folder && startup.remote_authority.as_deref() == Some(remote.as_str()) => {
+            if startup.files.is_empty() {
+                return (None, startup);
+            }
+            let remote_window = WindowRequest { workspace: startup.workspace.take(), remote_authority: Some(remote), profile: startup.profile.clone(), ..WindowRequest::default() };
+            startup.remote_authority = None;
+            (Some(remote_window), startup)
+        }
         Some(remote) if startup.workspace.is_some() || !startup.files.is_empty() => {
             let remote = WindowRequest { remote_authority: Some(remote), profile: startup.profile.clone(), ..WindowRequest::default() };
             (Some(remote), startup)
@@ -1040,8 +1048,8 @@ fn a_local_file_beside_a_remote_uri_opens_in_a_local_window() {
     };
     let (remote, local) = startup(&["--folder-uri", "vscode-remote://ssh-remote+test/home/test", "a.txt"]);
     let remote = remote.expect("the remote uri's window");
-    assert_eq!((remote.remote_authority.as_deref(), remote.files.is_empty()), (Some("ssh-remote+test"), true));
-    assert_eq!((local.remote_authority, local.files.open.len()), (None, 1));
+    assert_eq!((remote.remote_authority.as_deref(), remote.files.is_empty(), remote.workspace.is_some()), (Some("ssh-remote+test"), true, true), "the remote folder opens in its window");
+    assert_eq!((local.remote_authority, local.files.open.len(), local.workspace.is_none()), (None, 1, true));
     let (remote, alone) = startup(&["--remote", "ssh-remote+test", "a.txt"]);
     assert!(remote.is_none(), "`--remote` makes the paths remote: one window");
     assert_eq!((alone.remote_authority.as_deref(), alone.files.is_empty()), (Some("ssh-remote+test"), true));

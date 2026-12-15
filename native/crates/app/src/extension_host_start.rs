@@ -219,6 +219,12 @@ fn run_extension_host(
     // nativeExtensionService.ts: in a remote window the local host runs the extensions whose kinds put them on the
     // user's machine (the resolver among them), the remote host the remote installation's workspace ones.
     let extensions: Vec<ScannedExtension> = match (&remote_launch, &remote_authority) {
+        // Restricted Mode applies to the remote host's extensions as to local ones (extensionEnablementService.ts
+        // `_isDisabledByWorkspaceTrust`); a trust granted later restarts the host with them.
+        (Some(remote), _) if !workspace_trusted => {
+            let configured = settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default();
+            remote.extensions.iter().filter(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured)).cloned().collect()
+        }
         (Some(remote), _) => remote.extensions.clone(),
         (None, Some(_)) => extensions.iter().filter(|extension| crate::remote_extensions::runs_on_local_host(extension)).cloned().collect(),
         (None, None) => extensions,

@@ -171,7 +171,8 @@ impl Workbench {
         if !self.workspace_trust.is_trusted() {
             let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default();
             let workspace = self.workspace().cloned();
-            installed.retain(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
+            let authority = self.remote.authority.clone();
+            installed.retain(|extension| crate::remote_extensions::is_resolver_for(extension, authority.as_deref()) || !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
         }
         installed
     }
