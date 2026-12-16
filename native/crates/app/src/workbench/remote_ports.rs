@@ -83,8 +83,11 @@ impl Workbench {
             return;
         }
         let Some(forwarder) = self.port_forwarder() else { return };
-        let already: HashSet<u16> = forwarder.tunnels().iter().map(|tunnel| tunnel.remote_port).collect();
-        for (host, port, detail) in new.into_iter().filter(|(_, port, _)| !already.contains(port)) {
+        let tunnels = forwarder.tunnels();
+        let already: HashSet<u16> = tunnels.iter().map(|tunnel| tunnel.remote_port).collect();
+        // `forwardCandidates`: a port without its process, or one of this app's own local ports (a remote that is this
+        // machine sees them), is not forwarded.
+        for (host, port, detail) in new.into_iter().filter(|(host, port, detail)| !detail.is_empty() && !already.contains(port) && !is_tunnel_local_endpoint(host, *port, &tunnels) && !is_local_extension_host(detail)) {
             let host = if host == "0.0.0.0" || host == "::" || host.is_empty() { "localhost".to_owned() } else { host };
             match forwarder.forward(&host, port, None) {
                 Ok(tunnel) => self.notify_forwarded(&tunnel, &detail),
@@ -205,5 +208,50 @@ impl Workbench {
             secondary: 0,
             show_progress: false,
         })
+    }
+}
+
+/// remoteExplorer.ts `isCandidateRemappedTunnelLocalEndpoint`: a candidate on the remote's loopback that is the local
+/// port of a tunnel to another remote port is this window's own listener, seen by a remote on this same machine.
+fn is_tunnel_local_endpoint(host: &str, port: u16, tunnels: &[remote::tunnel::Tunnel]) -> bool {
+    // tunnel.ts `isLocalhost` and `isAllInterfaces`.
+    let host = host.to_ascii_lowercase();
+    let loopback = host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.strip_prefix("127.").is_some_and(|rest| rest.split('.').count() == 3 && rest.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
+    let all_interfaces = host == "0.0.0.0" || host == "::" || host == "0:0:0:0:0:0:0:0";
+    (loopback || all_interfaces) && tunnels.iter().any(|tunnel| tunnel.local_port == port && tunnel.remote_port != port)
+}
+
+/// extHostTunnelService.ts `knownExcludeCmdline` leaves out VS Code's own processes (`_productName=VSCode`), which
+/// RSCode's local extension host does not carry: its ports (an SSH resolver's tunnel) are left out here.
+fn is_local_extension_host(detail: &str) -> bool {
+    detail.contains("out-exthost/bootstrap-exthost.js")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_local_extension_hosts_ports_are_not_candidates() {
+        assert!(is_local_extension_host("/opt/RSCode/bun --conditions=module-sync /opt/RSCode/resources/app/out-exthost/bootstrap-exthost.js --skipWorkspaceStorageLock"));
+        assert!(!is_local_extension_host("python3 -m http.server 8765"));
+    }
+
+    fn tunnel(remote_port: u16, local_port: u16) -> remote::tunnel::Tunnel {
+        remote::tunnel::Tunnel { remote_host: "localhost".into(), remote_port, local_port }
+    }
+
+    /// A remote on this machine sees the local port of each tunnel as a new port: forwarding it would forward its
+    /// forward, on and on.
+    #[test]
+    fn the_local_port_of_a_tunnel_is_not_a_candidate() {
+        let tunnels = [tunnel(8765, 41665)];
+        assert!(is_tunnel_local_endpoint("127.0.0.1", 41665, &tunnels));
+        assert!(is_tunnel_local_endpoint("0.0.0.0", 41665, &tunnels));
+        assert!(is_tunnel_local_endpoint("localhost", 41665, &tunnels));
+        assert!(!is_tunnel_local_endpoint("127.0.0.1", 8765, &tunnels), "the remote port itself");
+        assert!(!is_tunnel_local_endpoint("192.168.1.2", 41665, &tunnels), "not on the remote's loopback");
+        assert!(!is_tunnel_local_endpoint("127.0.0.1", 41666, &tunnels));
+        assert!(!is_tunnel_local_endpoint("127.0.0.1", 8080, &[tunnel(8080, 8080)]), "a tunnel on the same port");
     }
 }
