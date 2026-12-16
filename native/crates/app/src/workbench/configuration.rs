@@ -250,6 +250,10 @@ impl Workbench {
             self.send_readonly_states();
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
+        // terminalProfileService.ts: the profile settings of the server's OS detect its profiles again.
+        if self.remote.terminal_context.is_some() && ["profiles", "defaultProfile", "automationProfile"].iter().any(|name| affects(change, &self.terminal_profile_setting(name))) {
+            self.refresh_remote_terminal_profiles(cx);
+        }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
         }

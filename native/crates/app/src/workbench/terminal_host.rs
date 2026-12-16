@@ -42,6 +42,11 @@ impl Workbench {
             self.host.send("ExtHostTerminalService", "$initEnvironmentVariableCollections", vec![collections.serialized()]);
         }
         self.terminal_view.host.environment_collections = collections;
+        self.send_default_terminal_profile();
+    }
+
+    /// `$acceptDefaultProfile`: the default and automation profiles, as the host's `vscode.window` terminals use them.
+    pub(super) fn send_default_terminal_profile(&self) {
         let profile = self.default_terminal_profile();
         let dto = json!({
             "profileName": profile.name,
@@ -54,7 +59,7 @@ impl Workbench {
             "color": profile.color,
         });
         // `allowAutomationShell` resolves `terminal.integrated.automationProfile.osx`, else the same default.
-        let automation = self.setting(&crate::terminal::profiles::setting("automationProfile"));
+        let automation = self.setting(&self.terminal_profile_setting("automationProfile"));
         let automation = if automation.is_object() { json!({ "profileName": "automationProfile", "path": automation["path"], "args": automation["args"], "isDefault": true }) } else { dto.clone() };
         self.host.send("ExtHostTerminalService", "$acceptDefaultProfile", vec![dto, automation]);
     }
@@ -190,7 +195,10 @@ impl Workbench {
             Value::Object(uri) => uri.get("path").and_then(Value::as_str).map(PathBuf::from),
             _ => None,
         };
-        let cwd = cwd.unwrap_or_else(|| self.terminal_cwd_without_setting());
+        let cwd = cwd.unwrap_or_else(|| match self.remote.terminal_context.is_some() {
+            true => self.remote_terminal_cwd().unwrap_or_default(),
+            false => self.terminal_cwd_without_setting(),
+        });
         let env = if config["strictEnv"] == true {
             launch_env.iter().filter_map(|(key, value)| Some((key.clone(), value.clone()?))).collect()
         } else {
@@ -212,6 +220,7 @@ impl Workbench {
             extension_pty,
             is_feature_terminal: config["isFeatureTerminal"] == true,
             nonce: config["shellIntegrationNonce"].as_str().unwrap_or_default().to_owned(),
+            remote_arguments: Value::Null,
         }
     }
 

@@ -72,6 +72,12 @@ impl EnvironmentCollections {
         Value::Array(self.collections.iter().map(|(id, collection)| json!([id, serialize_pairs(&collection.entries)])).collect())
     }
 
+    /// `ITerminalEnvironmentVariableCollections` of `ICreateTerminalProcessArguments`: each extension's serialized
+    /// collection and description map, which the server applies (remoteTerminalChannel.ts `createProcess`).
+    pub fn serialized_with_descriptions(&self) -> Value {
+        Value::Array(self.collections.iter().map(|(id, collection)| json!([id, serialize_pairs(&collection.entries), if collection.description.is_null() { json!([]) } else { collection.description.clone() }])).collect())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.collections.is_empty()
     }
@@ -225,6 +231,20 @@ mod tests {
 
     fn mutator(variable: &str, value: &str, kind: u64) -> Value {
         json!([variable, { "variable": variable, "value": value, "type": kind }])
+    }
+
+    /// remoteTerminalChannel.ts `createProcess`: each extension's collection with its description map, which the
+    /// server deserializes (`deserializeEnvironmentVariableCollection`, `deserializeEnvironmentDescriptionMap`).
+    #[test]
+    fn a_remote_terminal_gets_every_collection_with_its_descriptions() {
+        let mut collections = EnvironmentCollections::default();
+        let description = json!([["", { "description": "Adds tools" }]]);
+        collections.set("pub.a", false, Some(&json!([mutator("PATH", "/bin:", PREPEND)])), &description);
+        collections.set("pub.b", true, Some(&json!([mutator("B", "y", REPLACE)])), &Value::Null);
+        assert_eq!(
+            collections.serialized_with_descriptions(),
+            json!([["pub.a", [mutator("PATH", "/bin:", PREPEND)], description], ["pub.b", [mutator("B", "y", REPLACE)], []]])
+        );
     }
 
     /// environmentVariableCollection.test.ts 'applyToProcessEnvironment' and the api-tests expectations.

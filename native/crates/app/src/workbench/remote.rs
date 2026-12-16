@@ -74,6 +74,35 @@ pub(crate) struct Remote {
     pub contributions: Option<crate::remote_extensions::RemoteContributions>,
     /// The local running extensions while `contributions` merges the remote ones into `Workbench::extensions`.
     pub local_extensions: Vec<exthost::scan::ScannedExtension>,
+    /// terminalProfileService.ts `availableProfiles` of a remote window: the server's, with its default shell.
+    pub terminal_profiles: Option<RemoteTerminalProfiles>,
+}
+
+/// The server's terminal profiles (`$getProfiles`) and default shell (`$getDefaultSystemShell`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RemoteTerminalProfiles {
+    pub profiles: Vec<crate::terminal::profiles::Profile>,
+    pub system_shell: String,
+}
+
+/// An `ITerminalProfile` the server detected.
+fn remote_profile(profile: &Value) -> Option<crate::terminal::profiles::Profile> {
+    let args = match &profile["args"] {
+        Value::Array(args) => args.iter().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
+        Value::String(arg) => vec![arg.clone()],
+        _ => Vec::new(),
+    };
+    Some(crate::terminal::profiles::Profile {
+        name: profile["profileName"].as_str()?.to_owned(),
+        path: std::path::PathBuf::from(profile["path"].as_str()?),
+        args,
+        env: profile["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect(),
+        icon: profile["icon"]["id"].as_str().or_else(|| profile["icon"].as_str()).map(str::to_owned),
+        color: profile["color"].as_str().map(str::to_owned),
+        override_name: profile["overrideName"] == true,
+        auto_detected: profile["isAutoDetected"] == true,
+        is_from_path: profile["isFromPath"] == true,
+    })
 }
 
 /// remoteAgentService.ts `IRemoteAgentConnection` with what it brought: the management connection, the server's
@@ -148,20 +177,67 @@ impl Workbench {
         self.relaunch_with(ShutdownReason::Load, None, files, config, window, cx)
     }
 
+    /// `ICompleteTerminalConfiguration` of `createProcess`, as the settings are now.
+    fn remote_terminal_configuration(&self) -> Value {
+        let setting = |key: &str| self.setting(key);
+        json!({
+            "terminal.integrated.env.windows": setting("terminal.integrated.env.windows"),
+            "terminal.integrated.env.osx": setting("terminal.integrated.env.osx"),
+            "terminal.integrated.env.linux": setting("terminal.integrated.env.linux"),
+            "terminal.integrated.cwd": setting("terminal.integrated.cwd"),
+            "terminal.integrated.detectLocale": setting("terminal.integrated.detectLocale"),
+        })
+    }
+
+    /// terminalProfileService.ts `getPlatformKey`: the server's OS in a connected remote window, else this machine's.
+    pub(super) fn terminal_profile_setting(&self, name: &str) -> String {
+        let os = self.remote.terminal_context.as_ref().map(|context| context.os);
+        let key = match os {
+            Some(remote::environment::OS_WINDOWS) => "windows",
+            Some(remote::environment::OS_MACINTOSH) => "osx",
+            Some(_) => "linux",
+            None => return crate::terminal::profiles::setting(name),
+        };
+        format!("terminal.integrated.{name}.{key}")
+    }
+
+    /// terminalProfileService.ts `_refreshAvailableProfilesNow` of a remote window: the server detects the profiles
+    /// over `terminal.integrated.profiles.<server os>`, off the window's thread; the remote host hears of the default.
+    pub(super) fn refresh_remote_terminal_profiles(&mut self, cx: &mut Context<Self>) {
+        let Some(context) = self.remote.terminal_context.clone() else { return };
+        let profiles = self.setting(&self.terminal_profile_setting("profiles"));
+        let default_profile = self.setting(&self.terminal_profile_setting("defaultProfile"));
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("remote-terminal-profiles".into())
+            .spawn(move || {
+                let detected = context.terminals.profiles(&context.workspace_id, &profiles, &default_profile, true);
+                let shell = context.terminals.default_system_shell(context.os);
+                drop(sender.send(detected.and_then(|detected| Ok((detected, shell?)))));
+            })
+            .expect("spawn the remote terminal profiles thread");
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = receiver.await else { return };
+            let _ = this.update(cx, |workbench, cx| match result {
+                Ok((detected, system_shell)) => {
+                    let profiles = detected.iter().filter_map(remote_profile).collect();
+                    workbench.remote.terminal_profiles = Some(RemoteTerminalProfiles { profiles, system_shell });
+                    workbench.send_default_terminal_profile();
+                    cx.notify();
+                }
+                Err(error) => eprintln!("[remote] terminal profiles: {error}"),
+            });
+        })
+        .detach();
+    }
+
     /// remoteTerminalBackend.ts `createProcess`'s workspace and configuration, as the window has them now.
     fn remote_terminal_context(&self, connection: &RemoteConnection) -> crate::terminal::remote_pty::RemoteTerminalContext {
         let folders: Vec<Value> = self.workspace().map(|workspace| workspace.folders.iter().enumerate().filter(|(_, folder)| folder.uri().scheme == remote::fs::SCHEME).map(|(index, folder)| {
             let uri = folder.uri();
             json!({ "uri": { "$mid": 1, "scheme": uri.scheme, "authority": uri.authority, "path": uri.path }, "name": folder.name, "index": index })
         }).collect()).unwrap_or_default();
-        let setting = |key: &str| self.setting(key);
-        let configuration = json!({
-            "terminal.integrated.env.windows": setting("terminal.integrated.env.windows"),
-            "terminal.integrated.env.osx": setting("terminal.integrated.env.osx"),
-            "terminal.integrated.env.linux": setting("terminal.integrated.env.linux"),
-            "terminal.integrated.cwd": setting("terminal.integrated.cwd"),
-            "terminal.integrated.detectLocale": setting("terminal.integrated.detectLocale"),
-        });
+        let configuration = self.remote_terminal_configuration();
         crate::terminal::remote_pty::RemoteTerminalContext {
             terminals: remote::terminal::RemoteTerminals::new(connection.management.clone()),
             os: connection.environment.os(),
@@ -180,11 +256,23 @@ impl Workbench {
         Some(std::path::PathBuf::from(&folder.uri().path))
     }
 
-    /// `prepare_terminal_launch` of a remote terminal: only the nonce, as the server injects shell integration.
+    /// `prepare_terminal_launch` of a remote terminal: the nonce, the settings as they are now and the extensions'
+    /// environment variable collections, which the server applies with shell integration (remoteTerminalChannel.ts
+    /// `createProcess`).
     pub(super) fn prepare_remote_terminal_launch(&self, launch: &mut crate::terminal::ShellLaunchConfig) {
         if launch.nonce.is_empty() {
             launch.nonce = exthost::main_thread_storage::generate_uuid();
         }
+        launch.remote_arguments = json!({
+            "configuration": self.remote_terminal_configuration(),
+            "envVariableCollections": self.terminal_view.host.environment_collections.serialized_with_descriptions(),
+        });
+    }
+
+    /// A remote terminal's environment: the launch's own variables; the server adds its environment and
+    /// `terminal.integrated.env.<server os>` (remoteTerminalChannel.ts `_createProcess`).
+    pub(super) fn remote_terminal_environment(launch_env: &HashMap<String, Option<String>>) -> HashMap<String, String> {
+        launch_env.iter().filter_map(|(key, value)| Some((key.clone(), value.clone()?))).collect()
     }
 
     /// A remote window still resolving or connecting, or whose remote host has not started yet.
@@ -307,6 +395,7 @@ impl Workbench {
         self.provider_files_changed(remote::fs::SCHEME, None, cx);
         self.watch_remote_folders(fs, window, cx);
         self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
+        self.refresh_remote_terminal_profiles(cx);
         *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.management.address.clone(), connection.client.clone()));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);

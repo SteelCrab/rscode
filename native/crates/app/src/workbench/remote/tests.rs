@@ -3,7 +3,7 @@ use std::path::Path;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
-use super::{ConnectionState, truncate};
+use super::{ConnectionState, remote_profile, truncate};
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -690,4 +690,17 @@ fn truncate_counts_utf16_units() {
     assert_eq!(truncate("😀😀x", 2), "😀…");
     assert_eq!(truncate("abc", 3), "abc");
     assert_eq!(truncate("abcd", 3), "abc…");
+}
+
+/// terminalProfiles.ts `ITerminalProfile` of the server: its name, path, arguments (a string on Windows),
+/// environment with unset variables, icon and flags.
+#[test]
+fn the_servers_terminal_profiles_become_the_windows() {
+    let profile = remote_profile(&json!({ "profileName": "bash", "path": "/usr/bin/bash", "args": ["-l"], "env": { "A": "1", "B": null }, "icon": { "id": "terminal-bash" }, "isAutoDetected": true, "isDefault": true })).unwrap();
+    assert_eq!((profile.name.as_str(), profile.path.to_str().unwrap(), profile.args.as_slice()), ("bash", "/usr/bin/bash", ["-l".to_owned()].as_slice()));
+    assert_eq!((profile.env.get("A"), profile.env.get("B")), (Some(&Some("1".to_owned())), Some(&None)));
+    assert_eq!(profile.icon.as_deref(), Some("terminal-bash"));
+    assert!(profile.auto_detected && !profile.override_name);
+    assert_eq!(remote_profile(&json!({ "profileName": "cmd", "path": "C:\\cmd.exe", "args": "/k" })).unwrap().args, ["/k"]);
+    assert!(remote_profile(&json!({ "path": "/bin/sh" })).is_none());
 }

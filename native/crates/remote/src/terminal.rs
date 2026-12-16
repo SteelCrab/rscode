@@ -91,6 +91,14 @@ impl RemoteTerminals {
         Ok(self.call("$getDefaultSystemShell", vec![IpcValue::Int(os as i32)])?.as_str().unwrap_or("/bin/sh").to_owned())
     }
 
+    /// `$getProfiles(workspaceId, profiles, defaultProfile, includeDetectedProfiles)`: terminalProfiles.ts
+    /// `detectAvailableProfiles` on the server, over the window's `terminal.integrated.profiles.<server os>`.
+    pub fn profiles(&self, workspace_id: &str, profiles: &Value, default_profile: &Value, include_detected: bool) -> Result<Vec<Value>, RemoteError> {
+        let optional = |value: &Value| if value.is_null() { IpcValue::Undefined } else { IpcValue::Json(value.clone()) };
+        let args = vec![IpcValue::String(workspace_id.to_owned()), optional(profiles), optional(default_profile), IpcValue::Json(Value::Bool(include_detected))];
+        Ok(self.call("$getProfiles", args)?.as_array().cloned().unwrap_or_default())
+    }
+
     /// `$createProcess(ICreateTerminalProcessArguments)`: the persistent id of a process that has not started yet.
     pub fn create_process(&self, arguments: Value) -> Result<i64, RemoteError> {
         // remoteTerminalChannel.ts passes the arguments object itself, where the other calls take an array.

@@ -50,6 +50,8 @@ impl RemotePty {
         let cwd = launch.cwd.to_string_lossy().into_owned();
         let name = launch.name.clone();
         let nonce = launch.nonce.clone();
+        let env = launch.env.clone();
+        let launch_arguments = launch.remote_arguments.clone();
         std::thread::Builder::new()
             .name("remote-pty".into())
             .spawn(move || {
@@ -67,10 +69,10 @@ impl RemotePty {
                 };
                 let active = context.workspace_folders.first().cloned().unwrap_or(Value::Null);
                 let arguments = json!({
-                    "configuration": context.configuration,
+                    "configuration": if launch_arguments["configuration"].is_object() { &launch_arguments["configuration"] } else { &context.configuration },
                     "resolvedVariables": {},
-                    "envVariableCollections": [],
-                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "env": {}, "useShellEnvironment": true },
+                    "envVariableCollections": if launch_arguments["envVariableCollections"].is_array() { launch_arguments["envVariableCollections"].clone() } else { json!([]) },
+                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "env": env, "useShellEnvironment": true },
                     "workspaceId": context.workspace_id,
                     "workspaceName": context.workspace_name,
                     "workspaceFolders": context.workspace_folders,

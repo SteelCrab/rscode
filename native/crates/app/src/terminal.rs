@@ -113,6 +113,9 @@ pub struct ShellLaunchConfig {
     pub is_feature_terminal: bool,
     /// `shellIntegrationNonce`.
     pub nonce: String,
+    /// In a remote window, what the window resolves of `ICreateTerminalProcessArguments` at the launch:
+    /// `configuration` and `envVariableCollections`; null for a local process.
+    pub remote_arguments: serde_json::Value,
 }
 
 pub struct TerminalInstance {
