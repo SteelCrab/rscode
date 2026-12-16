@@ -102,6 +102,9 @@ pub struct CustomTree {
     pub description: Option<String>,
     pub badge: Option<Value>,
     pub has_provider: bool,
+    /// mainThreadTreeViews.ts is one per extension host: a remote window's local host (an SSH resolver's targets)
+    /// registered this provider, and the tree's calls go to it, not to the window's remote host.
+    pub local_host_provider: bool,
     pub can_select_many: bool,
     pub show_collapse_all: bool,
     /// `$hasResolve`: the host resolves an item's tooltip and command on demand.

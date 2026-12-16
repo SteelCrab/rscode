@@ -402,3 +402,28 @@ fn a_refresh_that_arrives_while_the_tree_is_hidden_is_fetched_when_it_shows(cx: 
     assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
     assert!(workbench.read_with(cx, |workbench, _| workbench.tree_views.trees[VIEW].has_roots), "the tree has items, so the welcome content gives way");
 }
+
+/// mainThreadTreeViews.ts is one per extension host: in a remote window the local host's tree (an SSH resolver's
+/// targets in the Remote Explorer) asks the local host for its children, not the window's remote host, which has no
+/// such tree (`NoTreeViewError`).
+#[gpui::test]
+fn a_remote_windows_local_host_tree_asks_the_local_host(cx: &mut TestAppContext) {
+    let (workbench, cx, local) = workbench_with("local-host", cx);
+    let (sender, remote) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        let local_host = std::mem::replace(&mut workbench.host, HostSync::new(sender));
+        workbench.remote.local_host = Some(local_host);
+        workbench.remote.local_host_start = Some(7);
+    });
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadTreeViews", method: "$registerTreeViewDataProvider".into(), args: vec![json!(VIEW), json!({})] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(7, register, window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    let messages = sent(&local, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.contains(&format!("$hasResolve([\"{VIEW}\"])")), "{messages:?}");
+    assert!(messages.contains(&format!("$setVisible([\"{VIEW}\",true])")), "{messages:?}");
+    assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "{messages:?}");
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
+    let to_remote: Vec<&str> = remote.try_iter().map(|message| message.method).filter(|method| ["$hasResolve", "$setVisible", "$getChildren"].contains(method)).collect();
+    assert!(to_remote.is_empty(), "{to_remote:?}");
+}
