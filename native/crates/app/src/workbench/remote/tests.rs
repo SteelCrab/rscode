@@ -14,6 +14,11 @@ use crate::workbench::view_containers::REMOTE_EXPLORER;
 
 /// A workbench whose host requests arrive on the receiver, in a window opened for `authority`.
 fn remote_workbench<'a>(authority: Option<&str>, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
+    remote_workbench_on(authority, None, cx)
+}
+
+/// `remote_workbench` with a workspace.
+fn remote_workbench_on<'a>(authority: Option<&str>, workspace: Option<config::workspace::Workspace>, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -25,7 +30,7 @@ fn remote_workbench<'a>(authority: Option<&str>, cx: &'a mut TestAppContext) -> 
     let user = std::env::temp_dir().join(format!("rscode-remote-tests-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).join("User");
     std::fs::create_dir_all(&user).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, host_sync, cx));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, host_sync, cx));
     workbench.update(cx, |workbench, _| {
         workbench.remote.authority = authority.map(String::from);
         workbench.update_remote_host_label();
@@ -703,4 +708,30 @@ fn the_servers_terminal_profiles_become_the_windows() {
     assert!(profile.auto_detected && !profile.override_name);
     assert_eq!(remote_profile(&json!({ "profileName": "cmd", "path": "C:\\cmd.exe", "args": "/k" })).unwrap().args, ["/k"]);
     assert!(remote_profile(&json!({ "path": "/bin/sh" })).is_none());
+}
+
+/// searchService.ts `searchWithProviders` from a search editor: its remote folder is the remote host's text search
+/// (`$provideTextSearchResults` over the folder's `vscode-remote` uri), whose matches fill the editor.
+#[gpui::test]
+fn a_search_editor_searches_the_remote_folders_through_the_remote_host(cx: &mut TestAppContext) {
+    let folder = config::uri::Uri::parse("vscode-remote://ssh-remote+h/home/a/p").unwrap();
+    let (workbench, cx, host) = remote_workbench_on(Some("ssh-remote+h"), Some(config::workspace::Workspace::folder_uri(folder)), cx);
+    workbench.update(cx, |workbench, _| drop(workbench.handle_search_request("$registerTextSearchProvider", &[json!(7), json!("vscode-remote")])));
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("search.action.openNewEditor", vec![json!({ "query": "needle", "contextLines": 0, "triggerSearch": true })], window, cx));
+    cx.run_until_parked();
+    let request = host.try_iter().find(|message| message.method == "$provideTextSearchResults").expect("the remote host searches");
+    assert_eq!(request.args[0], json!(7));
+    assert_eq!(request.args[2]["folderQueries"][0]["folder"], json!({ "$mid": 1, "scheme": "vscode-remote", "authority": "ssh-remote+h", "path": "/home/a/p" }));
+    assert_eq!(request.args[2]["contentPattern"]["pattern"], json!("needle"));
+    let session = request.args[1].clone();
+    let range = |start: u64, end: u64| json!({ "startLineNumber": 0, "startColumn": start, "endLineNumber": 0, "endColumn": end });
+    let found = json!({ "resource": { "scheme": "vscode-remote", "authority": "ssh-remote+h", "path": "/home/a/p/src/x.rs" }, "results": [{ "previewText": "let needle = 1;", "rangeLocations": [{ "preview": range(4, 10), "source": range(4, 10) }] }] });
+    workbench.update(cx, |workbench, _| drop(workbench.handle_search_request("$handleTextMatch", &[json!(7), session, json!([found])])));
+    request.reply.unwrap().send(Ok(json!({ "limitHit": false }))).unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
+    assert!(text.starts_with("1 result - 1 file"), "{text}");
+    assert!(text.contains("x.rs:") && text.contains("  1: let needle = 1;"), "{text}");
 }
