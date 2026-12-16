@@ -28,12 +28,24 @@ pub enum ProcessEvent {
 
 type Listener = Box<dyn Fn(ProcessEvent) + Send>;
 
+/// `IRequestResolveVariablesEvent`: the server's pty host asks the windows to resolve the variables of terminal
+/// profile paths (terminalProfiles.ts `getValidatedProfile`, `RequestStore` with a 15 s timeout).
+#[derive(Debug, PartialEq)]
+pub struct ResolveVariablesRequest {
+    pub id: i64,
+    pub workspace_id: String,
+    pub texts: Vec<String>,
+}
+
+type Resolver = Box<dyn Fn(ResolveVariablesRequest) + Send>;
+
 /// The window's terminal backend on the server: its event listens, shared by every remote terminal.
 pub struct RemoteTerminals {
     management: Management,
     listeners: Arc<Mutex<HashMap<i64, Listener>>>,
     /// Events of processes whose listener is not registered yet (created a moment ago).
     early: Arc<Mutex<HashMap<i64, Vec<ProcessEvent>>>>,
+    resolver: Arc<Mutex<Option<Resolver>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,6 +55,14 @@ fn dispatch(listeners: &Mutex<HashMap<i64, Listener>>, early: &Mutex<HashMap<i64
         Some(listener) => listener(event),
         None => early.lock().unwrap().entry(id).or_default().push(event),
     }
+}
+
+fn accept_resolved_variables(management: &Management, id: i64, resolved: Vec<String>) {
+    management.call_with(CHANNEL, "$acceptPtyHostResolvedVariables", IpcValue::Array(vec![IpcValue::Int(id as i32), IpcValue::Json(Value::from(resolved))]), |result| {
+        if let Err(error) = result {
+            eprintln!("[remote terminal] {error}");
+        }
+    });
 }
 
 impl RemoteTerminals {
@@ -59,7 +79,24 @@ impl RemoteTerminals {
                 }
             })
         };
+        // baseTerminalBackend.ts `onPtyHostRequestResolveVariables`: the window answers; without one yet, the texts as
+        // they are, rather than leave the profiles waiting for the timeout.
+        let resolver: Arc<Mutex<Option<Resolver>>> = Arc::default();
+        let resolve = {
+            let (resolver, answering) = (resolver.clone(), management.clone());
+            management.listen(CHANNEL, "$onPtyHostRequestResolveVariablesEvent", IpcValue::Undefined, move |value| {
+                let value = value.into_json();
+                let Some(id) = value["requestId"].as_i64() else { return };
+                let texts: Vec<String> = value["originalText"].as_array().into_iter().flatten().map(|text| text.as_str().unwrap_or_default().to_owned()).collect();
+                let request = ResolveVariablesRequest { id, workspace_id: value["workspaceId"].as_str().unwrap_or_default().to_owned(), texts };
+                match resolver.lock().unwrap().as_ref() {
+                    Some(resolver) => resolver(request),
+                    None => accept_resolved_variables(&answering, request.id, request.texts),
+                }
+            })
+        };
         let subscriptions = vec![
+            resolve,
             listen("$onProcessDataEvent", |event| {
                 let data = event.as_str().or_else(|| event["data"].as_str())?;
                 Some(ProcessEvent::Data(data.to_owned()))
@@ -71,7 +108,17 @@ impl RemoteTerminals {
                 Some(ProcessEvent::Data(data))
             }),
         ];
-        Arc::new(RemoteTerminals { management, listeners, early, _subscriptions: subscriptions })
+        Arc::new(RemoteTerminals { management, listeners, early, resolver, _subscriptions: subscriptions })
+    }
+
+    /// The window's answer to the pty host's variable requests; it calls `accept_resolved_variables`.
+    pub fn on_resolve_variables(&self, resolver: impl Fn(ResolveVariablesRequest) + Send + 'static) {
+        *self.resolver.lock().unwrap() = Some(Box::new(resolver));
+    }
+
+    /// `$acceptPtyHostResolvedVariables(requestId, resolved)`.
+    pub fn accept_resolved_variables(&self, id: i64, resolved: Vec<String>) {
+        accept_resolved_variables(&self.management, id, resolved);
     }
 
     fn call(&self, command: &str, args: Vec<IpcValue>) -> Result<Value, RemoteError> {
@@ -193,5 +240,100 @@ impl RemoteTerminals {
         self.listeners.lock().unwrap().remove(&id);
         let output = output.lock().unwrap().clone();
         Ok((code, output))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::{Address, Client};
+    use crate::ipc::{self, Incoming};
+    use crate::protocol::{Event, Protocol};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    /// A server's side of a management connection: the handshake, then its `ChannelServer`'s `Initialize`.
+    fn accept(listener: &TcpListener) -> (Protocol, Receiver<Event>) {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).unwrap();
+            request.extend_from_slice(&chunk[..n]);
+        }
+        socket.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n").unwrap();
+        let (protocol, events) = Protocol::new(socket, &[]).unwrap();
+        let Event::Control(_) = events.recv().unwrap() else { panic!("auth") };
+        protocol.send_control(json!({ "type": "sign", "data": "to-sign", "signedData": "x" }).to_string().into_bytes());
+        let Event::Control(_) = events.recv().unwrap() else { panic!("connectionType") };
+        protocol.send_control(json!({ "type": "ok" }).to_string().into_bytes());
+        protocol.send(ipc::message(vec![IpcValue::Int(ipc::RESPONSE_INITIALIZE)], &IpcValue::Undefined));
+        (protocol, events)
+    }
+
+    /// The next IPC message of the window that `matches`.
+    fn next(events: &Receiver<Event>, matches: impl Fn(&Incoming) -> bool) -> Incoming {
+        loop {
+            let Event::Message(data) = events.recv_timeout(Duration::from_secs(5)).expect("a message from the window") else { continue };
+            match Incoming::parse(&data) {
+                Ok(message) if matches(&message) => return message,
+                _ => {}
+            }
+        }
+    }
+
+    /// The pty host asks for the variables of profile paths, and reads the window's answer.
+    fn ask_to_resolve(answer_after: Receiver<()>) -> (std::thread::JoinHandle<(String, Value)>, Address) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), connection_token: None };
+        let server = std::thread::spawn(move || {
+            let (protocol, events) = accept(&listener);
+            let listen = next(&events, |message| message.int(0) == Some(ipc::REQUEST_EVENT_LISTEN) && message.string(3) == Some("$onPtyHostRequestResolveVariablesEvent"));
+            assert_eq!(listen.string(2), Some(CHANNEL));
+            answer_after.recv().unwrap();
+            let request = json!({ "requestId": 7, "workspaceId": "ssh-remote+host", "originalText": ["${env:HOME}/bin/fish", "bash"] });
+            protocol.send(ipc::message(vec![IpcValue::Int(ipc::RESPONSE_EVENT_FIRE), IpcValue::Int(listen.int(1).unwrap())], &IpcValue::Json(request)));
+            let accept = next(&events, |message| message.int(0) == Some(ipc::REQUEST_PROMISE));
+            (accept.string(3).unwrap_or_default().to_owned(), accept.body.into_json())
+        });
+        (server, address)
+    }
+
+    /// baseTerminalBackend.ts `onPtyHostRequestResolveVariables`: the window resolves what the pty host asks and
+    /// answers with `$acceptPtyHostResolvedVariables`, so `$getProfiles` does not wait for the 15 s timeout.
+    #[test]
+    fn the_window_answers_the_pty_hosts_variable_requests() {
+        let (go, answer_after) = channel();
+        let (server, address) = ask_to_resolve(answer_after);
+        let management = Management::connect(address, Client::default(), "ssh-remote+host", "client").unwrap();
+        let terminals = RemoteTerminals::new(management);
+        let (asked, requests) = channel();
+        let answering = terminals.clone();
+        terminals.on_resolve_variables(move |request| {
+            let resolved = request.texts.iter().map(|text| text.replace("${env:HOME}", "/home/me")).collect();
+            answering.accept_resolved_variables(request.id, resolved);
+            drop(asked.send(request));
+        });
+        go.send(()).unwrap();
+        let (command, args) = server.join().unwrap();
+        assert_eq!(command, "$acceptPtyHostResolvedVariables");
+        assert_eq!(args, json!([7, ["/home/me/bin/fish", "bash"]]));
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(request, ResolveVariablesRequest { id: 7, workspace_id: "ssh-remote+host".into(), texts: vec!["${env:HOME}/bin/fish".into(), "bash".into()] });
+    }
+
+    /// Before the window listens, the texts go back as they are.
+    #[test]
+    fn without_a_window_the_variables_go_back_unresolved() {
+        let (go, answer_after) = channel();
+        let (server, address) = ask_to_resolve(answer_after);
+        let management = Management::connect(address, Client::default(), "ssh-remote+host", "client").unwrap();
+        let _terminals = RemoteTerminals::new(management);
+        go.send(()).unwrap();
+        let (command, args) = server.join().unwrap();
+        assert_eq!(command, "$acceptPtyHostResolvedVariables");
+        assert_eq!(args, json!([7, ["${env:HOME}/bin/fish", "bash"]]));
     }
 }

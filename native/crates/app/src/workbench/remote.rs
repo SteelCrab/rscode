@@ -231,6 +231,33 @@ impl Workbench {
         .detach();
     }
 
+    /// baseTerminalBackend.ts `onPtyHostRequestResolveVariables`: the server's pty host asks for the variables of the
+    /// profile paths it detects; this window answers those of its workspace, with `resolveAsync` and no folder (the
+    /// last active `file` root, which a remote window has not).
+    fn answer_remote_variable_requests(&mut self, cx: &mut Context<Self>) {
+        let Some(context) = self.remote.terminal_context.clone() else { return };
+        let (requests, mut requested) = futures::channel::mpsc::unbounded();
+        context.terminals.on_resolve_variables(move |request| drop(requests.unbounded_send(request)));
+        cx.spawn(async move |this, cx| {
+            while let Some(request) = requested.next().await {
+                let answered = this.update(cx, |workbench, _| {
+                    if request.workspace_id != context.workspace_id {
+                        return;
+                    }
+                    let resolved = request.texts.iter().map(|text| match workbench.resolve_variables(&Value::String(text.clone()), None) {
+                        Ok(Value::String(resolved)) => resolved,
+                        _ => text.clone(),
+                    });
+                    context.terminals.accept_resolved_variables(request.id, resolved.collect());
+                });
+                if answered.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// remoteTerminalBackend.ts `createProcess`'s workspace and configuration, as the window has them now.
     fn remote_terminal_context(&self, connection: &RemoteConnection) -> crate::terminal::remote_pty::RemoteTerminalContext {
         let folders: Vec<Value> = self.workspace().map(|workspace| workspace.folders.iter().enumerate().filter(|(_, folder)| folder.uri().scheme == remote::fs::SCHEME).map(|(index, folder)| {
@@ -407,6 +434,7 @@ impl Workbench {
         self.provider_files_changed(remote::fs::SCHEME, None, cx);
         self.watch_remote_folders(fs, window, cx);
         self.remote.terminal_context = Some(Arc::new(self.remote_terminal_context(&connection)));
+        self.answer_remote_variable_requests(cx);
         self.refresh_remote_terminal_profiles(cx);
         *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.management.address.clone(), connection.client.clone()));
         self.remote.connection = Some(connection.clone());
