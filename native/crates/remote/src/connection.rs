@@ -40,9 +40,91 @@ pub struct Address {
     pub connection_token: Option<String>,
 }
 
-/// The address every connection of a window reconnects to: a reconnection re-resolves the authority
-/// (abstractExtensionService.ts `_resolveAuthorityAgain`), whose answer replaces it (`IAddressProvider.getAddress`).
-pub type SharedAddress = std::sync::Arc<std::sync::Mutex<Address>>;
+/// The address every connection of a window (re)connects to (`IAddressProvider`), shared by its connections.
+pub type SharedAddress = std::sync::Arc<AddressProvider>;
+
+/// remoteAgentService.ts `addressProvider`: the first connection takes the resolved address; each reconnection
+/// attempt's `getAddress` asks the window to resolve the authority again (`onReconnecting`, abstractExtensionService.ts
+/// `_resolveAuthorityAgain`) and waits for its answer, since the resolver may have moved its tunnel (a new SSH session
+/// listens on another port, while the old one still accepts and never answers).
+pub struct AddressProvider {
+    state: std::sync::Mutex<AddressState>,
+    changed: std::sync::Condvar,
+    on_reconnecting: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+struct AddressState {
+    address: Address,
+    /// Counts the window's answers, so a waiter sees one that came after its request.
+    generation: u64,
+    /// A resolve was asked for and has not answered: the attempts of the other connections wait for the same one.
+    resolving: bool,
+}
+
+impl AddressProvider {
+    pub fn new(address: Address) -> SharedAddress {
+        std::sync::Arc::new(AddressProvider { state: std::sync::Mutex::new(AddressState { address, generation: 0, resolving: false }), changed: std::sync::Condvar::new(), on_reconnecting: std::sync::Mutex::new(None) })
+    }
+
+    /// The last resolved address.
+    pub fn current(&self) -> Address {
+        self.state.lock().unwrap().address.clone()
+    }
+
+    /// The window's way to resolve again: called on a connection's thread, it only starts the resolve.
+    pub fn on_reconnecting(&self, listener: impl Fn() + Send + 'static) {
+        *self.on_reconnecting.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// The window's resolve answered with `address`.
+    pub fn set(&self, address: Address) {
+        let mut state = self.state.lock().unwrap();
+        state.address = address;
+        state.generation += 1;
+        state.resolving = false;
+        self.changed.notify_all();
+    }
+
+    /// The window's resolve failed: the waiting attempts go on with the last address.
+    pub fn resolve_failed(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.generation += 1;
+        state.resolving = false;
+        self.changed.notify_all();
+    }
+
+    /// `getAddress` of a reconnection attempt: the address of a resolve started now (or the one already running), or
+    /// after `timeout` without an answer, or when no window listens, the last one.
+    pub fn get_address_again(&self, timeout: Duration) -> Address {
+        let (generation, request) = {
+            let mut state = self.state.lock().unwrap();
+            let request = !state.resolving;
+            state.resolving = true;
+            (state.generation, request)
+        };
+        // Called without the state's lock: a listener may answer at once.
+        if request {
+            let listener = self.on_reconnecting.lock().unwrap();
+            let Some(listener) = listener.as_ref() else {
+                let mut state = self.state.lock().unwrap();
+                state.resolving = false;
+                return state.address.clone();
+            };
+            listener();
+        }
+        let mut state = self.state.lock().unwrap();
+        let deadline = Instant::now() + timeout;
+        while state.generation == generation {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.resolving = false;
+                break;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap().0;
+        }
+        state.address.clone()
+    }
+}
 
 /// `ISimpleConnectionOptions` without the address: the client's product identity.
 #[derive(Clone, Debug, Default)]
@@ -51,8 +133,9 @@ pub struct Client {
     pub quality: Option<String>,
 }
 
-/// remoteAgentConnection.ts `createSocket`'s time limit for the initial connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// remoteAgentConnection.ts `createSocket`'s time limit for the initial connection, and `RECONNECT_TIMEOUT`'s for
+/// the resolve of a reconnection attempt.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `readOneControlMessage`'s `createTimeoutCancellation(10000)`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -216,6 +299,57 @@ pub fn reconnect(protocol: &Protocol, events: &Receiver<Event>, address: &Addres
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    fn address(port: u16) -> Address {
+        Address { host: "127.0.0.1".into(), port, connection_token: None }
+    }
+
+    /// A reconnection attempt takes the address the window resolves after it asked, not the lost one; the attempts of
+    /// the window's other connections wait for that same resolve instead of starting another.
+    #[test]
+    fn a_reconnection_attempt_waits_for_the_window_to_resolve_again() {
+        let provider = AddressProvider::new(address(1000));
+        let (asked, requests) = std::sync::mpsc::channel();
+        provider.on_reconnecting(move || drop(asked.send(())));
+        let window = {
+            let provider = provider.clone();
+            std::thread::spawn(move || {
+                requests.recv().unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                provider.set(address(2000));
+                requests
+            })
+        };
+        let other = {
+            let provider = provider.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                provider.get_address_again(Duration::from_secs(5))
+            })
+        };
+        assert_eq!(provider.get_address_again(Duration::from_secs(5)).port, 2000);
+        assert_eq!(other.join().unwrap().port, 2000);
+        let requests = window.join().unwrap();
+        assert!(requests.try_recv().is_err(), "one resolve for both connections");
+        assert_eq!(provider.current().port, 2000);
+    }
+
+    /// No answer in time, a failed resolve, or no window: the attempt goes on with the last address.
+    #[test]
+    fn a_reconnection_attempt_without_an_answer_takes_the_last_address() {
+        let provider = AddressProvider::new(address(1000));
+        assert_eq!(provider.get_address_again(Duration::from_secs(5)).port, 1000, "no window listens");
+        provider.on_reconnecting(|| {});
+        let started = Instant::now();
+        assert_eq!(provider.get_address_again(Duration::from_millis(50)).port, 1000);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        let failing = provider.clone();
+        provider.on_reconnecting(move || {
+            let failing = failing.clone();
+            std::thread::spawn(move || failing.resolve_failed());
+        });
+        assert_eq!(provider.get_address_again(Duration::from_secs(5)).port, 1000);
+    }
 
     #[test]
     fn uuids_are_version_4() {

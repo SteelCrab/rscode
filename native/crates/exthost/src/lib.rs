@@ -340,7 +340,7 @@ impl ExtensionHost {
     pub fn connect_remote(options: RemoteHostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
         use remote::connection::{self, ConnectionType};
         let RemoteHostOptions { address, client, start_params, inbox } = options;
-        let current = address.lock().unwrap().clone();
+        let current = address.current();
         let connected = connection::connect(&current, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
         let protocol = connected.protocol.clone();
         let Inbox { sender, receiver: incoming } = inbox;
@@ -477,7 +477,8 @@ fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receive
         if protocol.is_closed() {
             return None;
         }
-        let current = address.lock().unwrap().clone();
+        // `getAddress`: the window resolves the authority again for each attempt.
+        let current = address.get_address_again(remote::connection::CONNECT_TIMEOUT);
         match remote::connection::reconnect(protocol, events, &current, client, token, remote::connection::ConnectionType::ExtensionHost, Some(start_params.clone())) {
             Ok(buffered) => return Some(buffered),
             Err(error) if error.permanent => {

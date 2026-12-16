@@ -90,7 +90,7 @@ impl Management {
     /// `connectRemoteAgentManagement`: up to five attempts (`createInitialConnection`).
     pub fn connect(address: Address, client: Client, remote_authority: &str, client_id: &str) -> anyhow::Result<Management> {
         let mut last_error = None;
-        let address: SharedAddress = Arc::new(Mutex::new(address));
+        let address = connection::AddressProvider::new(address);
         for attempt in 1..=5 {
             match Self::connect_once(&address, &client, remote_authority, client_id) {
                 Ok(management) => return Ok(management),
@@ -104,7 +104,7 @@ impl Management {
     }
 
     fn connect_once(address: &SharedAddress, client: &Client, remote_authority: &str, client_id: &str) -> anyhow::Result<Management> {
-        let current = address.lock().unwrap().clone();
+        let current = address.current();
         let connected = connection::connect(&current, client, ConnectionType::Management, None)?;
         let protocol = connected.protocol;
         // ipc.net.ts `Client`: the context first, then this side's `ChannelServer` says `Initialize`.
@@ -301,8 +301,8 @@ fn reconnecting_loop(inner: &Inner, events: &Receiver<Event>, reconnect: &Reconn
             return Err("Connection closed".into());
         }
         emit(inner, ConnectionEvent::ReconnectionRunning { attempt });
-        // A resolve the window started on the lost connection may have changed the address since the last attempt.
-        let address = reconnect.address.lock().unwrap().clone();
+        // `getAddress`: the window resolves the authority again for each attempt.
+        let address = reconnect.address.get_address_again(connection::CONNECT_TIMEOUT);
         match connection::reconnect(&inner.protocol, events, &address, &reconnect.client, &reconnect.token, ConnectionType::Management, None) {
             Ok(buffered) => {
                 emit(inner, ConnectionEvent::ConnectionGain { attempt });

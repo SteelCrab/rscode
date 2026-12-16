@@ -389,6 +389,18 @@ impl Workbench {
             }
         })
         .detach();
+        // remoteAgentService.ts `addressProvider.getAddress` fires `onReconnecting` on the attempts of every
+        // connection of the window; the resolve runs on the window's thread.
+        let (requests, mut requested) = futures::channel::mpsc::unbounded();
+        connection.management.address.on_reconnecting(move || drop(requests.unbounded_send(())));
+        cx.spawn_in(window, async move |this, cx| {
+            while requested.next().await.is_some() {
+                if this.update(cx, |workbench, cx| workbench.resolve_authority_again(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // fileService.ts `registerProvider` of the `vscode-remote` provider: the Explorer and folder settings read it.
         self.file_system_providers.insert(remote::fs::SCHEME.to_owned(), false);
         self.send_readonly_states();
@@ -412,10 +424,8 @@ impl Workbench {
         use remote::management::ConnectionEvent;
         eprintln!("[remote] connection: {event:?}");
         match event {
-            ConnectionEvent::ConnectionLost { .. } => {
-                self.remote.state = ConnectionState::Reconnecting;
-                self.resolve_authority_again(cx);
-            }
+            // Each reconnection attempt asks for a resolve of its own (`on_reconnecting`).
+            ConnectionEvent::ConnectionLost { .. } => self.remote.state = ConnectionState::Reconnecting,
             ConnectionEvent::ReconnectionWait { .. } | ConnectionEvent::ReconnectionRunning { .. } => self.remote.state = ConnectionState::Reconnecting,
             ConnectionEvent::ConnectionGain { .. } => self.remote.state = ConnectionState::Connected,
             ConnectionEvent::ReconnectionPermanentFailure { message } => {
@@ -431,23 +441,26 @@ impl Workbench {
         cx.notify();
     }
 
-    /// abstractExtensionService.ts `_resolveAuthorityAgain` on a lost connection: the resolver (on the local host) is
-    /// asked again, and its address is where the next reconnection attempts go; an SSH resolver may have opened a new
-    /// tunnel on another port.
+    /// abstractExtensionService.ts `_resolveAuthorityAgain`, on a reconnection attempt's `getAddress`: the resolver (on
+    /// the local host) is asked again, and its address is where the attempt goes; an SSH resolver may have opened a new
+    /// tunnel on another port. Without a resolve the attempt goes on with the last address.
     fn resolve_authority_again(&mut self, cx: &mut Context<Self>) {
-        let (Some(authority), Some(local), Some(connection)) = (self.remote.authority.clone(), self.remote.local_host.as_ref(), self.remote.connection.clone()) else { return };
-        if !authority.contains('+') {
-            return;
-        }
+        let Some(connection) = self.remote.connection.clone() else { return };
+        let (Some(authority), Some(local)) = (self.remote.authority.clone().filter(|authority| authority.contains('+')), self.remote.local_host.as_ref()) else {
+            return connection.management.address.resolve_failed();
+        };
         let reply = local.call("ExtHostExtensionService", "$resolveAuthority", vec![json!(authority), json!(1)]);
         cx.spawn(async move |_, _| {
             match remote_authority::parse_result(reply.await.unwrap_or_else(|_| Err(json!({ "message": "Canceled" })))) {
                 Ok(ResolvedAuthority { connect_to: ConnectTo::WebSocket { host, port }, connection_token, .. }) => {
                     eprintln!("[remote] resolveAuthority({}) again: WebSocket({host}:{port})", remote_name(&authority));
-                    *connection.management.address.lock().unwrap() = remote::connection::Address { host, port, connection_token };
+                    connection.management.address.set(remote::connection::Address { host, port, connection_token });
                 }
-                Ok(_) => {}
-                Err(error) => eprintln!("[remote] resolveAuthority({}) again failed: {}", remote_name(&authority), error.message),
+                Ok(_) => connection.management.address.resolve_failed(),
+                Err(error) => {
+                    eprintln!("[remote] resolveAuthority({}) again failed: {}", remote_name(&authority), error.message);
+                    connection.management.address.resolve_failed();
+                }
             }
         })
         .detach();

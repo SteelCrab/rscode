@@ -240,7 +240,7 @@ fn run_extension_host(
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
     init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
     if let Some(remote) = &remote_launch {
-        crate::remote_extensions::remote_init_data(&mut init, &remote.environment, &remote.authority, &remote.address.lock().unwrap().clone());
+        crate::remote_extensions::remote_init_data(&mut init, &remote.environment, &remote.authority, &remote.address.current());
     }
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");

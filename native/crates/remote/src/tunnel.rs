@@ -123,7 +123,7 @@ impl PortForwarder {
                     }
                     Err(_) => break,
                 };
-                let (address, client, host) = (address.lock().unwrap().clone(), client.clone(), host.clone());
+                let (address, client, host) = (address.current(), client.clone(), host.clone());
                 let _ = std::thread::Builder::new().name("remote-tunnel".into()).spawn(move || {
                     let _ = local.set_nonblocking(false);
                     let _ = local.set_nodelay(true);
