@@ -93,6 +93,9 @@ pub struct TerminalView {
     pub(super) zoom_remainder: f32,
     /// Set once a terminal was created: `terminalHasBeenCreated`.
     has_been_created: bool,
+    /// terminalService.ts `createTerminal` awaits the window's backend: the panel terminals asked for in a remote
+    /// window before its connection (profile, split, cwd), created once connected.
+    pending_creates: Vec<(Option<Profile>, bool, Option<PathBuf>)>,
     pub(super) find: super::terminal_find::TerminalFind,
     /// What the extension host was told (mainThreadTerminalService.ts): the active terminal and the events it asked for.
     pub(super) host: HostTerminals,
@@ -227,6 +230,7 @@ impl TerminalView {
             zoom_remainder: 0.,
             find: super::terminal_find::TerminalFind::new(cx),
             has_been_created: false,
+            pending_creates: Vec::new(),
             host: HostTerminals::default(),
             suggest: Default::default(),
             history: Default::default(),
@@ -577,8 +581,9 @@ impl Workbench {
             title: "Terminal",
             open: |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx)),
             render: |workbench, window, cx| {
-                // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one.
-                if workbench.terminal_view.groups.is_empty() {
+                // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one, once
+                // the terminal service is connected (a remote window's revived terminals come first).
+                if workbench.terminal_view.groups.is_empty() && workbench.terminal_backend_connected() && workbench.terminal_view.pending_creates.is_empty() {
                     workbench.create_terminal(None, false, window, cx);
                 }
                 workbench.terminal_body(window, cx).into_any_element()
@@ -614,6 +619,19 @@ impl Workbench {
     /// (`terminal.integrated.splitCwd` inherited).
     pub(super) fn create_terminal(&mut self, profile: Option<Profile>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.create_terminal_with_cwd(profile, split, None, window, cx);
+    }
+
+    /// terminalService.ts `connectionState` `Connected`: a remote window's terminal backend is the server's pty host,
+    /// there once the window is connected; a local window's is always there.
+    pub(super) fn terminal_backend_connected(&self) -> bool {
+        self.remote.authority.is_none() || self.remote.terminal_context.is_some()
+    }
+
+    /// The terminals asked for before the remote connection, on the server now, with its default profile.
+    pub(super) fn create_pending_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (profile, split, cwd) in std::mem::take(&mut self.terminal_view.pending_creates) {
+            self.create_terminal_with_cwd(profile, split, cwd, window, cx);
+        }
     }
 
     /// `createTerminal({ config: { cwd } })` of externalTerminal.contribution.ts `openInIntegratedTerminal`.
@@ -672,6 +690,10 @@ impl Workbench {
     }
 
     fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_backend_connected() {
+            self.terminal_view.pending_creates.push((profile, split, cwd));
+            return;
+        }
         if profile.is_none()
             && let Some(contributed) = self.contributed_default_profile()
         {

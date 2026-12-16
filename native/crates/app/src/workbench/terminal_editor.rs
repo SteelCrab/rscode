@@ -365,7 +365,15 @@ impl Workbench {
     /// localTerminalBackend.ts `getTerminalLayoutInfo` with terminalService.ts `_reconnectToLocalTerminals`: the
     /// panel's stored groups and the restored editors' shells start, each after its replayed buffer, and the stored
     /// buffers and layout are dropped.
+    /// terminalService.ts `_reconnectToRemoteTerminals`: a remote window has no terminal backend before its
+    /// connection, so its terminals come back once connected (`remote_connected`), on the server's pty host; until
+    /// then, and after a failed connection, the stored buffers and the restored editors' revives wait.
+    /// shortcut: a revived remote terminal is a new process of the pty host after its replayed buffer
+    /// (`$reviveTerminalProcesses` without `$attachToProcess`), so a reload does not keep the shells that ran.
     pub fn revive_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote.authority.is_some() && self.remote.terminal_context.is_none() {
+            return;
+        }
         let editor_revives = std::mem::take(&mut self.terminal_view.revives);
         let Some(stored) = self.stored_buffer_state() else { return };
         let layout = self.workspace_storage.lock().unwrap().get(LAYOUT_INFO_KEY).and_then(|layout| serde_json::from_str::<Value>(layout).ok());

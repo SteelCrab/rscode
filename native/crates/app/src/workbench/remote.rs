@@ -411,6 +411,10 @@ impl Workbench {
         *self.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(connection.management.address.clone(), connection.client.clone()));
         self.remote.connection = Some(connection.clone());
         self.start_remote_extension_host(&connection, window, cx);
+        // terminalService.ts `_reconnectToRemoteTerminals`: the stored terminals start on the server, seen by the
+        // remote host; then the terminals asked for while connecting.
+        self.revive_terminals(window, cx);
+        self.create_pending_terminals(window, cx);
         // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
         // (`remote.autoForwardPortsSource` `process`).
         self.host.send("ExtHostTunnelService", "$registerCandidateFinder", vec![json!(self.setting("remote.autoForwardPorts") != false)]);

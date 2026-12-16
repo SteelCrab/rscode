@@ -882,6 +882,45 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
     });
 }
 
+/// terminalService.ts `_reconnectToRemoteTerminals`: a remote window revives nothing before its connection, whose
+/// terminal backend is the server's (a local shell would get the server's cwd and executable), and keeps the stored
+/// buffers and layout for it.
+#[gpui::test]
+fn a_remote_window_revives_its_terminals_only_once_connected(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-remote-revive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        workbench.persist_terminal_state();
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.remote.authority = Some("ssh-remote+test-host".to_owned());
+        workbench.revive_terminals(window, cx);
+        assert!(workbench.terminal_view.instances.is_empty(), "no terminal starts before the connection");
+        // terminalService.ts `createTerminal` awaits the remote backend: no local shell meanwhile.
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        assert!(workbench.terminal_view.instances.is_empty(), "a new terminal waits for the connection");
+        let storage = workbench.workspace_storage.lock().unwrap();
+        assert!(storage.get("terminal.integrated.bufferState").is_some() && storage.get("terminal.integrated.layoutInfo").is_some(), "the stored terminals wait for the connection");
+    });
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {
