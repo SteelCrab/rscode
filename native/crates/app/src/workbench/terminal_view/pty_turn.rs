@@ -40,7 +40,7 @@ pub(super) fn ready<'a>(
         let event = first.take().or_else(&mut receive)?;
         let size = match &event {
             PtyEvent::Data(data) => data.len(),
-            PtyEvent::Exit(_) => 0,
+            PtyEvent::Ready(_) | PtyEvent::Exit(_) => 0,
         };
         // Always make progress, including a single large read or a lone echoed key.
         if packets != 0 && (packets == MAX_PACKETS || bytes + size > MAX_BYTES || start.elapsed() >= MAX_TIME) {
