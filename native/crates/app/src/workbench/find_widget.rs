@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::hover::{HoverContent, HoverOptions};
 use super::editor_view::selected_columns;
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
@@ -247,12 +248,12 @@ impl Workbench {
     fn show_go_to_match(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let matches_count = self.find.controller.state.matches_count;
         if matches_count < 1 {
-            self.notify_warning("No matches. Try searching for something else.");
+            self.notify_warning(crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findController#findMatchAction.noResults"), "No matches. Try searching for something else."));
             cx.notify();
             return Outcome::done();
         }
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.placeholder = Some(format!("Type a number to go to a specific match (between 1 and {matches_count})"));
+        input.placeholder = Some(crate::nls::localize_args("vs/editor/contrib/find/browser/findController#findMatchAction.inputPlaceHolder", "Type a number to go to a specific match (between 1 and {0})", &[&matches_count.to_string()]));
         let id = self.quick_inputs.add(input, Owner::GoToMatch);
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -261,7 +262,7 @@ impl Workbench {
 
     pub(crate) fn go_to_match_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let matches_count = self.find.controller.state.matches_count;
-        let invalid = format!("Please type a number between 1 and {matches_count}");
+        let invalid = crate::nls::localize_args("vs/editor/contrib/find/browser/findController#findMatchAction.inputValidationMessage", "Please type a number between 1 and {0}", &[&matches_count.to_string()]);
         match event {
             Event::ChangeValue(value) => {
                 let index = find_match_index(&value, matches_count);
@@ -299,6 +300,10 @@ impl Workbench {
         let top_whitespace = self.editors.viewport.top_whitespace;
         let viewport = self.editors.viewport;
         let match_mode = self.selected_text_match_mode();
+        let before = self.is_screen_reader_optimized().then(|| {
+            let state = &self.find.controller.state;
+            (state.matches_position, state.matches_count, state.search_string.clone())
+        });
         let Some(editor) = self.editors.active_mut() else { return };
         let find = &mut self.find;
         let (selections, scroll, revealed) = (editor.selections.clone(), editor.scroll, find.controller.state.is_revealed);
@@ -356,6 +361,13 @@ impl Workbench {
             FocusAction::NoFocusChange => {}
             FocusAction::FocusFindInput => self.focus_find_input(InputId::Find, window, cx),
             FocusAction::FocusReplaceInput => self.focus_find_input(InputId::Replace, window, cx),
+        }
+        let state = &self.find.controller.state;
+        if state.is_revealed && before.is_some_and(|(position, count, search)| {
+            !revealed || position != state.matches_position || count != state.matches_count || search != state.search_string
+        }) {
+            let message = find_announcement(state, self.editors.active());
+            self.aria_alert(&message);
         }
         self.highlight_find_options(options, cx);
         self.save_query_state(query);
@@ -855,14 +867,7 @@ impl Workbench {
         let next_enabled = searching && has_matches && state.can_navigate_forward();
         let selection_checked = state.search_scope.is_some();
 
-        let matches_label = match state.matches_count {
-            0 => "No results".to_string(),
-            count => {
-                let position = if state.matches_position == 0 { "?".to_string() } else { state.matches_position.to_string() };
-                let plus = if count >= MATCHES_LIMIT { "+" } else { "" };
-                format!("{position} of {count}{plus}")
-            }
-        };
+        let matches_label = matches_label(state.matches_position, state.matches_count);
         let matches_color = if searching && !has_matches { self.color("errorForeground") } else { foreground };
 
         let find_part = div()
@@ -872,7 +877,7 @@ impl Workbench {
             .h(px(find_height + 2.))
             .flex()
             .child(
-                self.find_input_box(InputId::Find, input_width, "Find", window, cx)
+                self.find_input_box(InputId::Find, input_width, &crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#placeholder.find"), "Find"), window, cx)
                     .when(!collapsed, |input| {
                         input.child(
                             div()
@@ -905,6 +910,10 @@ impl Workbench {
                                 .line_height(px(23.))
                                 .text_color(matches_color)
                                 .whitespace_nowrap()
+                                .when(state.matches_count >= MATCHES_LIMIT, |count| {
+                                    let title = crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#title.matchesCountLimit", "Only the first {0} results are highlighted, but all find operations work on the entire text.", &[&MATCHES_LIMIT.to_string()]);
+                                    count.child(self.hover_target("find-count-limit", HoverContent::Text(title), HoverOptions::mouse()))
+                                })
                                 .child(matches_label),
                         )
                     })
@@ -934,7 +943,7 @@ impl Workbench {
                 .h(px(replace_height + 2.))
                 .flex()
                 .child(
-                    self.find_input_box(InputId::Replace, input_width, "Replace", window, cx).child(div().absolute().top(px(2.)).right(px(1.)).flex().child(self.option_toggle(
+                    self.find_input_box(InputId::Replace, input_width, &crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#placeholder.replace"), "Replace"), window, cx).child(div().absolute().top(px(2.)).right(px(1.)).flex().child(self.option_toggle(
                         "preserve-case",
                         state.preserve_case,
                         |state| NewFindState { preserve_case: Some(!state.preserve_case), ..Default::default() },
@@ -1038,7 +1047,7 @@ impl Workbench {
         };
         // HistoryInputBox `addSuffix`: a focused input with a history names the Up and Down keys.
         let placeholder = match focused && !history.elements().is_empty() {
-            true => format!("{placeholder} (\u{21C5} for history)"),
+            true => format!("{placeholder}{}", crate::nls::localize_args("vs/base/browser/ui/inputbox/inputBox#history.inputbox.hint.suffix.inparens", " ({0} for history)", &["⇅"])),
             false => placeholder.to_string(),
         };
         div()
@@ -1062,6 +1071,7 @@ impl Workbench {
         let input = if icon == "preserve-case" { InputId::Replace } else { InputId::Find };
         self.icon(icon, 20., 16., color)
             .id(icon)
+            .child(self.find_control_hover(icon))
             .ml(px(2.))
             .rounded(px(3.))
             .border_1()
@@ -1142,6 +1152,7 @@ impl Workbench {
     fn focusable_button(&self, button: Stateful<Div>, id: &'static str, enabled: bool, cx: &mut Context<Self>, trigger: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)) -> Stateful<Div> {
         let focus_border = self.color("focusBorder");
         button
+            .child(self.find_control_hover(id))
             .when(!self.editor_groups.drawing_inactive, |button| button.track_focus(&self.find.button_focus[id]))
             .focus(move |button| button.border_color(focus_border))
             .when(enabled, |button| {
@@ -1155,6 +1166,26 @@ impl Workbench {
                         }
                     }))
             })
+    }
+
+    /// findWidget.ts button labels and findInputToggles.ts descriptions, with the current shortcut.
+    fn find_control_hover(&self, id: &'static str) -> impl IntoElement {
+        let (label, command) = match id {
+            "find-previous" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.previousMatchButton"), "Previous Match"), "editor.action.previousMatchFindAction"),
+            "find-next" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.nextMatchButton"), "Next Match"), "editor.action.nextMatchFindAction"),
+            "find-close" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.closeButton"), "Close"), "closeFindWidget"),
+            "find-selection" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.toggleSelectionFind"), "Find in Selection"), "toggleFindInSelection"),
+            "replace" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.replaceButton"), "Replace"), "editor.action.replaceOne"),
+            "replace-all" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.replaceAllButton"), "Replace All"), "editor.action.replaceAll"),
+            "find-replace-toggle" => (crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.toggleReplaceButton"), "Toggle Replace"), ""),
+            "case-sensitive" => (crate::nls::localize_key(Some("vs/base/browser/ui/findinput/findInputToggles#caseDescription"), "Match Case"), "toggleFindCaseSensitive"),
+            "whole-word" => (crate::nls::localize_key(Some("vs/base/browser/ui/findinput/findInputToggles#wordsDescription"), "Match Whole Word"), "toggleFindWholeWord"),
+            "regex" => (crate::nls::localize_key(Some("vs/base/browser/ui/findinput/findInputToggles#regexDescription"), "Use Regular Expression"), "toggleFindRegex"),
+            "preserve-case" => (crate::nls::localize_key(Some("vs/base/browser/ui/findinput/replaceInput#label.preserveCaseToggle"), "Preserve Case"), "togglePreserveCase"),
+            _ => unreachable!("find widget button or input toggle"),
+        };
+        let title = if command.is_empty() { label.into_owned() } else { self.keybindings.resolver.append_keybinding(&label, command, &self.context_keys) };
+        self.hover_target(id, HoverContent::Text(title), HoverOptions::mouse())
     }
 
     /// The chevron at the left edge that shows and hides the replace input.
@@ -1326,3 +1357,53 @@ pub(super) fn textarea_value(text: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// findWidget.ts `_getAriaLabel`. Preserve the query and the matching line, including literal placeholders.
+fn find_announcement(state: &crate::editor::find::state::FindState, editor: Option<&OpenEditor>) -> String {
+    let label = matches_label(state.matches_position, state.matches_count);
+    let query = &state.search_string;
+    if state.matches_count == 0 {
+        return if query.is_empty() {
+            crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#ariaSearchNoResultEmpty", "{0} found", &[&label])
+        } else {
+            crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#ariaSearchNoResult", "{0} found for '{1}'", &[&label, query])
+        };
+    }
+    if let (Some(range), Some(editor)) = (&state.current_match, editor) {
+        let document = editor.document();
+        if let Some(line) = document.lines.get(range.start.line) {
+            let location = format!("{}:{}", range.start.line + 1, crate::editor::utf16_column(line, range.start.column) + 1);
+            let announcement = crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#ariaSearchNoResultWithLineNum", "{0} found for '{1}', at {2}", &[&label, query, &location]);
+            return format!("{line}, {announcement}");
+        }
+    }
+    crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#ariaSearchNoResultWithLineNumNoCurrentMatch", "{0} found for '{1}'", &[&label, query])
+}
+
+/// findWidget.ts `_updateMatchesCount` keeps the limit marker with the total.
+fn matches_label(position: usize, count: usize) -> String {
+    if count == 0 {
+        return crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.noResults"), "No results").into_owned();
+    }
+    let position = if position == 0 { "?".to_owned() } else { position.to_string() };
+    let total = if count >= MATCHES_LIMIT { format!("{count}+") } else { count.to_string() };
+    crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#label.matchesLocation", "{0} of {1}", &[&position, &total])
+}
+
+#[test]
+fn editor_localization_find_counts() {
+    assert_eq!(matches_label(0, 0), "No results");
+    assert_eq!(matches_label(1, 2), "1 of 2");
+    {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/editor/contrib/find/browser/findWidget": {"label.noResults": "Brak wyników", "label.matchesLocation": "Z {1} wyników: {0}", "ariaSearchNoResult": "{1} — {0}"}
+        }));
+        assert_eq!(matches_label(0, 0), "Brak wyników");
+        let mut state = crate::editor::find::state::FindState::default();
+        state.search_string = "query {0}".into();
+        assert_eq!(find_announcement(&state, None), "query {0} — Brak wyników");
+        assert_eq!(matches_label(1, 2), "Z 2 wyników: 1");
+        assert_eq!(matches_label(0, MATCHES_LIMIT), format!("Z {MATCHES_LIMIT}+ wyników: ?"));
+    }
+    assert_eq!(matches_label(1, 2), "1 of 2");
+}

@@ -85,9 +85,9 @@ impl EnvironmentCollections {
     /// terminal.environmentChanges.contribution.ts `describeEnvironmentChanges`: the Markdown Show Environment
     /// Contributions opens, each extension with its descriptions and mutators for the folder `scope`.
     pub fn describe(&self, scope: Option<u64>) -> String {
-        let mut content = "# Terminal Environment Changes".to_owned();
+        let mut content = format!("# {}", crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/environmentChanges/browser/terminal.environmentChanges.contribution#envChanges"), "Terminal Environment Changes"));
         for (extension_id, collection) in &self.collections {
-            content += &format!("\n\n## Extension: {extension_id}\n");
+            content += &format!("\n\n## {}\n", crate::nls::localize_args("vs/workbench/contrib/terminalContrib/environmentChanges/browser/terminal.environmentChanges.contribution#extension", "Extension: {0}", &[extension_id]));
             // `getDescriptionMap` keeps an extension's last description in scope; strictly, unscoped ones only without a scope.
             let description = |scope: Option<u64>| {
                 let entries = collection.description.as_array().into_iter().flatten();
@@ -102,7 +102,7 @@ impl EnvironmentCollections {
                 content += &format!("\n{global}\n");
             }
             if let Some(workspace) = description(scope) {
-                let suffix = if global.is_some() { " (workspace)" } else { "" };
+                let suffix = if global.is_some() { format!(" ({})", crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/environmentChanges/browser/terminal.environmentChanges.contribution#ScopedEnvironmentContributionInfo"), "workspace")) } else { String::new() };
                 content += &format!("\n{workspace}{suffix}\n");
             }
             for (_, mutator) in collection.entries.iter().filter(|(_, mutator)| in_scope(mutator, scope)) {

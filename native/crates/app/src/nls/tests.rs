@@ -3,6 +3,11 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn index_accepts_a_translator_comment_before_the_key() {
+    assert!(INDEX.lines().any(|line| line == "vs/workbench/contrib/debug/browser/repl\tdebugFocusConsole\tFocus on Debug Console View"));
+}
+
+#[test]
 fn index_maps_english_messages_to_the_pack() {
     let index = "vs/a\tinstalled\tInstalled\nvs/b\tinstalled\tInstalled\nvs/c\tquote\tSay \\\"hi\\\"\\n\n";
     let contents = json!({ "vs/b": { "installed": "Installé" }, "vs/c": { "quote": "Dis « salut »" } });
@@ -117,4 +122,19 @@ fn argv_locale_is_written_and_cleared() {
 fn the_windows_ui_language_is_the_os_locale() {
     let locale = os_locale();
     assert!(locale.len() >= 2 && locale.chars().all(|char| char.is_ascii_alphanumeric() || char == '-'), "{locale}");
+}
+
+#[test]
+fn localize_args_reorders_and_repeats_without_interpreting_user_text() {
+    let key = "vs/example#move";
+    let english = "Move {0} to {1}";
+    let args = ["file {1}", "dir"];
+    {
+        let _pack = test_pack::set(json!({ "vs/example": { "move": "Do {1}: {0} ({0})", "empty": "" } }));
+        assert_eq!(localize_args(key, english, &args), "Do dir: file {1} (file {1})");
+        for missing in ["vs/example#empty", "vs/example#missing"] {
+            assert_eq!(localize_args(missing, english, &args), "Move file {1} to dir");
+        }
+    }
+    assert_eq!(localize_args(key, english, &args), "Move file {1} to dir");
 }

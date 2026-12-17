@@ -33,27 +33,37 @@ const TOGGLE: &str = "workbench.action.files.toggleActiveEditorReadonlyInSession
 impl Readonly {
     /// The `readOnlyMessage` markdown, its `command:` links as parts.
     pub fn message(self) -> Vec<MessagePart> {
-        match self {
-            Readonly::Provider => vec![MessagePart::text("Editor is read-only because the file system of the file is read-only.")],
-            Readonly::Session => vec![
-                MessagePart::text("Editor is read-only because the file was set read-only in this session. "),
-                MessagePart::link("Click here", SET_WRITEABLE, vec![]),
-                MessagePart::text(" to set writeable."),
-            ],
-            Readonly::Configured => vec![
-                MessagePart::text("Editor is read-only because the file was set read-only via settings. "),
-                MessagePart::link("Click here", "workbench.action.openSettings", vec![json!("files.readonly")]),
-                MessagePart::text(" to configure or "),
-                MessagePart::link("toggle for this session", TOGGLE, vec![]),
-                MessagePart::text("."),
-            ],
-            Readonly::Locked => vec![
-                MessagePart::text("Editor is read-only because of file permissions. "),
-                MessagePart::link("Click here", SET_WRITEABLE, vec![]),
-                MessagePart::text(" to set writeable anyway."),
-            ],
-            Readonly::Editor => vec![MessagePart::text("Cannot edit in read-only editor")],
-        }
+        use crate::notifications::{Node, parse_linked_text};
+
+        let message = match self {
+            Readonly::Provider => return vec![MessagePart::text(crate::nls::localize_key(Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#providerReadonly"), "Editor is read-only because the file system of the file is read-only."))],
+            Readonly::Editor => return vec![MessagePart::text(crate::nls::localize_key(Some("vs/editor/contrib/readOnlyMessage/browser/contribution#editor.readonly"), "Cannot edit in read-only editor"))],
+            Readonly::Session => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#sessionReadonly"),
+                "Editor is read-only because the file was set read-only in this session. [Click here](command:{0}) to set writeable.",
+            ),
+            Readonly::Configured => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#configuredReadonly"),
+                "Editor is read-only because the file was set read-only via settings. [Click here](command:{0}) to configure or [toggle for this session](command:{1}).",
+            ),
+            Readonly::Locked => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#fileLocked"),
+                "Editor is read-only because of file permissions. [Click here](command:{0}) to set writeable anyway.",
+            ),
+        };
+        // The pack may reorder links. Only the original command placeholders carry actions.
+        parse_linked_text(&message)
+            .into_iter()
+            .map(|node| match node {
+                Node::Text(text) => MessagePart::text(text),
+                Node::Link { label, href, .. } => match (self, href.as_str()) {
+                    (Readonly::Session | Readonly::Locked, "command:{0}") => MessagePart::link(label, SET_WRITEABLE, vec![]),
+                    (Readonly::Configured, "command:{0}") => MessagePart::link(label, "workbench.action.openSettings", vec![json!("files.readonly")]),
+                    (Readonly::Configured, "command:{1}") => MessagePart::link(label, TOGGLE, vec![]),
+                    _ => MessagePart::text(label),
+                },
+            })
+            .collect()
     }
 }
 

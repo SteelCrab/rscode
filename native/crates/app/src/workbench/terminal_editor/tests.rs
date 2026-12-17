@@ -975,6 +975,42 @@ fn closing_the_only_window_stores_its_terminals_to_revive(cx: &mut TestAppContex
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// terminalService.ts `_onWillShutdown`: a reload keeps the terminals under `enablePersistentSessions`, whatever
+/// `persistentSessionReviveProcess` says (rscode#897).
+#[gpui::test]
+fn a_reload_stores_the_terminals_to_revive(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-reload-{}", std::process::id()));
+    let cases = [
+        (serde_json::json!({}), true),
+        (serde_json::json!({ "terminal.integrated.persistentSessionReviveProcess": "never" }), true),
+        (serde_json::json!({ "terminal.integrated.enablePersistentSessions": false }), false),
+    ];
+    for (user_settings, kept) in cases {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(vcx, |workbench, window, cx| {
+            workbench.skip_dialogs = true;
+            workbench.auxiliary_windows.main_window = Some(window.window_handle());
+            workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+            let id = workbench.terminal_view.group_instances()[0][0];
+            let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+            workbench.terminal_view.instance_mut(id).unwrap().process(b"before-the-reload\r\n", &colors);
+            workbench.shutdown(crate::workbench::lifecycle::ShutdownReason::Reload, window, cx, |_, _, _| {});
+        });
+        vcx.run_until_parked();
+        let storage = workbench.update(vcx, |workbench, _| workbench.workspace_storage.clone());
+        let storage = storage.lock().unwrap();
+        assert_eq!(storage.get("terminal.integrated.bufferState").is_some_and(|buffers| buffers.contains("before-the-reload")), kept, "{user_settings}");
+        assert_eq!(storage.get("terminal.integrated.layoutInfo").is_some(), kept, "{user_settings}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// terminalProfileQuickpick.ts's contributed section and terminalService.ts `createContributedTerminalProfile`: the
 /// pick activates the extension, asks its registered provider, and the terminal it creates opens where it was asked.
 #[gpui::test]

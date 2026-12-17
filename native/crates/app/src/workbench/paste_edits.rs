@@ -2,7 +2,6 @@
 //! `DocumentPasteEditProvider`s prepare data on copy and turn a paste into edits; the first edit applies and, with
 //! more than one, the post-paste widget switches to another (Cmd+. or its button). Paste As picks one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use exthost::main_thread::serialized_error;
@@ -31,7 +30,14 @@ const URI_LIST: &str = "text/uri-list";
 /// `DefaultTextPasteOrDropEditProvider`.
 const TEXT_PROVIDER_ID: &str = "text";
 const TEXT_KIND: &str = "text.plain";
-const CONFIGURE_LABEL: &str = "Configure preferred paste action...";
+
+fn configure_label(drop: bool) -> String {
+    if drop {
+        crate::nls::localize_key(Some("vs/workbench/contrib/dropOrPasteInto/browser/commands#configureDefaultDrop.label"), "Configure preferred drop action...").into_owned()
+    } else {
+        crate::nls::localize_key(Some("vs/workbench/contrib/dropOrPasteInto/browser/commands#configureDefaultPaste.label"), "Configure preferred paste action...").into_owned()
+    }
+}
 
 /// commands.ts `configurePreferredPasteAction`, `configurePreferredDropAction`: user settings JSON at `key`.
 fn configure_args(key: &str) -> Value {
@@ -128,7 +134,7 @@ impl Workbench {
     }
 
     /// `pasteWidgetVisible` and `dropWidgetVisible`.
-    pub(super) fn paste_edits_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn paste_edits_context(&self, context: &mut crate::contextkey::KeyContext) {
         let drop = self.paste_edits.widget.as_ref().is_some_and(|widget| widget.drop);
         context.insert("pasteWidgetVisible".into(), json!(self.paste_widget_valid() && !drop));
         context.insert("dropWidgetVisible".into(), json!(self.paste_widget_valid() && drop));
@@ -265,7 +271,7 @@ impl Workbench {
         self.paste_edits.operation = Some(operation);
         // Paste As reports its progress in the window (`ProgressLocation.Window`), not inline.
         if !paste_as {
-            self.show_inline_progress(model_id, end, "Running paste handlers. Click to cancel and do basic paste".into(), cx);
+            self.show_inline_progress(model_id, end, crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/copyPasteController#pasteIntoEditorProgress"), "Running paste handlers. Click to cancel and do basic paste").into_owned(), cx);
         }
         true
     }
@@ -282,12 +288,12 @@ impl Workbench {
             let Some(edit) = edits.into_iter().next() else {
                 let kind = match preference {
                     Preference::Only(kind) => kind.clone(),
-                    Preference::Preferences(kinds) if kinds.is_empty() => "empty".into(),
+                    Preference::Preferences(kinds) if kinds.is_empty() => crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/copyPasteController#noPreferences"), "empty").into_owned(),
                     Preference::Preferences(kinds) => kinds.join(", "),
                     Preference::Provider(id) => (*id).to_owned(),
                     Preference::Any => return,
                 };
-                self.show_editor_message(vec![super::editor_message::MessagePart::text(format!("No paste edits for '{kind}' found"))], cx);
+                self.show_editor_message(vec![super::editor_message::MessagePart::text(crate::nls::localize_args("vs/editor/contrib/dropOrPasteInto/browser/copyPasteController#pasteAsError", "No paste edits for '{0}' found", &[&kind]))], cx);
                 return;
             };
             return self.apply_paste_edit(edit, &ranges, cx);
@@ -321,10 +327,10 @@ impl Workbench {
         }
         rows.push((Entry::Separator(None), StatusPick::Nothing));
         let configure = configure_args("editor.pasteAs.preferences");
-        rows.push((Entry::Item(super::editor_status::label_item(CONFIGURE_LABEL)), StatusPick::ExtensionCommand("workbench.action.openSettingsJson".into(), vec![configure])));
+        rows.push((Entry::Item(super::editor_status::label_item(&configure_label(false))), StatusPick::ExtensionCommand("workbench.action.openSettingsJson".into(), vec![configure])));
         self.paste_edits.pick = Some((edits, ranges));
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Paste Action".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/copyPasteController#pasteAsPickerPlaceholder"), "Select Paste Action").into_owned());
         self.show_status_picker(input, rows, window, cx);
     }
 
@@ -374,7 +380,7 @@ impl Workbench {
         let length_before = document_length(&editor.document().lines);
         let edits = combined_workspace_edit(editor, ranges, edit);
         if let Err(error) = self.apply_workspace_text_edits(&Value::Array(edits), &Value::Null, files::operations::new_undo_group(), None, cx) {
-            self.notify_error(format!("Error applying edit '{}':\n{}", edit.title, error["message"].as_str().unwrap_or_default()));
+            self.notify_error(crate::nls::localize_args("vs/editor/contrib/dropOrPasteInto/browser/postEditWidget#applyError", "Error applying edit '{0}':\n{1}", &[&edit.title, error["message"].as_str().unwrap_or_default()]));
         }
         if let Some(widget) = self.paste_edits.widget.as_mut()
             && let Some(editor) = self.editors.active()
@@ -411,9 +417,10 @@ impl Workbench {
             looks.push(RowLook { icon: if index == widget.active { "check" } else { "blank" }, color: None, keybinding: None });
         }
         let anchor = Anchor::Position(Position::new(widget.position.line + 1, widget.position.column + 1));
-        let (label, key) = if widget.drop { ("Configure preferred drop action...", "editor.dropIntoEditor.preferences") } else { (CONFIGURE_LABEL, "editor.pasteAs.preferences") };
+        let label = configure_label(widget.drop);
+        let key = if widget.drop { "editor.dropIntoEditor.preferences" } else { "editor.pasteAs.preferences" };
         let configure = json!({ "id": "workbench.action.openSettingsJson", "arguments": [configure_args(key)] });
-        self.show_action_widget(items, looks, anchor, vec![(label.into(), Some(configure))], Owner::PasteEdits, cx);
+        self.show_action_widget(items, looks, anchor, vec![(label, Some(configure))], Owner::PasteEdits, cx);
     }
 
     /// `onSelectNewEdit`: the applied edit is undone and the picked one applies with the widget kept.
@@ -506,6 +513,12 @@ impl Workbench {
         let segment = editor.segment(view_line);
         let left = editor.segment_pixel_left(segment, widget.position.column, char_width) - editor.scroll.left + content_left;
         let top = editor.line_top(view_line, viewport) - editor.scroll.top + viewport.line_height;
+        let (label, command) = if widget.drop {
+            (crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/dropIntoEditorController#postDropWidgetTitle"), "Show drop options..."), "editor.changeDropType")
+        } else {
+            (crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/copyPasteController#postPasteWidgetTitle"), "Show paste options..."), "editor.changePasteType")
+        };
+        let tooltip = self.keybindings.resolver.append_keybinding(&label, command, &self.context_keys);
         let button = self
             .icon("insert", 22., 16., self.color("button.foreground"))
             .id("post-edit-widget")
@@ -516,7 +529,7 @@ impl Workbench {
             .bg(self.color("button.background"))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("button.hoverBackground")))
-            .child(self.hover_target("post-edit-widget-hover", super::hover::HoverContent::Text(if widget.drop { "Show drop options... (\u{2318}.)" } else { "Show paste options... (\u{2318}.)" }.into()), super::hover::HoverOptions::mouse()))
+            .child(self.hover_target("post-edit-widget-hover", super::hover::HoverContent::Text(tooltip), super::hover::HoverOptions::mouse()))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
                 cx.stop_propagation();
                 workbench.show_paste_selector(cx);
@@ -557,6 +570,8 @@ fn file_transfer_items(paths: &[PathBuf]) -> (Vec<Value>, Vec<(String, PathBuf)>
             "application/unknown" => "",
             mime => mime,
         };
+        // dataTransfer.ts `createFileDataTransferItemFromFile`: `URI.file(path)`, a native path, not `URI.parse`
+        // (a `?`, `#` or drive letter in the path would be a URI part).
         let file_data = json!({ "name": name, "uri": crate::editor::uri_value("file", path), "id": id });
         items.push(json!([mime, { "id": id, "asString": "", "fileData": file_data }]));
         files.push((id, path.clone()));
@@ -651,7 +666,7 @@ fn paste_edit(handle: Option<u64>, dto: &Value) -> PasteEdit {
 fn default_text_edit(text: &str) -> PasteEdit {
     PasteEdit {
         handle: None,
-        title: "Insert Plain Text".into(),
+        title: crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#text.label"), "Insert Plain Text").into_owned(),
         kind: Some(TEXT_KIND.into()),
         insert_text: json!(text),
         additional_edit: Value::Null,

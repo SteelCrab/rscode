@@ -30,12 +30,19 @@ pub struct CommandPick {
     pub label: String,
     pub category: Option<String>,
     /// `metadata.description`, which the TF-IDF match reads with the label.
-    pub description: Option<String>,
+    pub description: Option<CommandDescription>,
+}
+
+/// commandsQuickAccess.ts shows the translated description and indexes both languages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandDescription {
+    value: std::borrow::Cow<'static, str>,
+    original: &'static str,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum PaletteEntry {
-    Separator(&'static str),
+    Separator(String),
     Pick(Pick),
 }
 
@@ -48,7 +55,6 @@ pub struct Pick {
     pub label_highlights: Matches,
     pub recently_used: bool,
     /// commandsQuickAccess.ts `toCommandPick`: `commandDescription.value` as the row's hover.
-    // shortcut: a localized description's tooltip also shows its English original, split MenuItem.description when a language pack ships one.
     pub tooltip: Option<String>,
 }
 
@@ -156,7 +162,8 @@ pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsH
             }
         }
     }
-    candidates.sort_by(|a, b| compare(a, b, history));
+    let developer = crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#developer"), "Developer");
+    candidates.sort_by(|a, b| compare(a, b, history, &developer));
 
     let mut entries = Vec::new();
     let mut add_other_separator = false;
@@ -164,15 +171,15 @@ pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsH
     for (index, candidate) in candidates.iter().enumerate() {
         let recently_used = history.peek(&candidate.command.id).is_some();
         if index == 0 && recently_used {
-            entries.push(PaletteEntry::Separator("recently used"));
+            entries.push(PaletteEntry::Separator(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#recentlyUsed"), "recently used").into_owned()));
             add_other_separator = true;
         }
         if add_suggested_separator && candidate.tf_idf_score.is_some() {
-            entries.push(PaletteEntry::Separator("similar commands"));
+            entries.push(PaletteEntry::Separator(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#suggested"), "similar commands").into_owned()));
             add_suggested_separator = false;
         }
         if add_other_separator && candidate.tf_idf_score.is_none() && !recently_used {
-            entries.push(PaletteEntry::Separator("other commands"));
+            entries.push(PaletteEntry::Separator(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#morecCommands"), "other commands").into_owned()));
             add_other_separator = false;
         }
         let label = &candidate.command.label;
@@ -183,7 +190,7 @@ pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsH
             description: duplicate.then(|| candidate.command.id.clone()),
             label_highlights: candidate.label_highlights.clone(),
             recently_used,
-            tooltip: candidate.command.description.clone(),
+            tooltip: candidate.command.description.as_ref().map(|description| description.value.to_string()),
         }));
     }
     entries
@@ -195,8 +202,8 @@ pub struct MenuItem {
     pub id: String,
     pub title: String,
     pub category: Option<String>,
-    /// `metadata.description`: the localized value, then the English one when it differs.
-    pub description: Option<String>,
+    /// `metadata.description`: the localized value and its English original for TF-IDF.
+    pub description: Option<CommandDescription>,
     pub when: Option<Expr>,
     pub precondition: Option<Expr>,
     /// The extension that contributed the command (`ICommandAction.source`).
@@ -204,7 +211,7 @@ pub struct MenuItem {
 }
 
 /// The reference's command titles and `MenuId.CommandPalette` items without the extensions' ones, dumped from
-/// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
+/// 1.147.0 by port/tools/reference/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
 /// The dump's `productService.nameShort` (the update commands' category) and `applicationName` (the Shell Command
 /// titles) become the port's.
 pub(crate) static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
@@ -217,7 +224,7 @@ impl MenuItem {
     /// "Category: Title"; upstream tests the category for truthiness, so emmet's `"category": ""` shows the title alone.
     pub fn label(&self) -> String {
         match &self.category {
-            Some(category) if !category.is_empty() => format!("{category}: {}", self.title),
+            Some(category) if !category.is_empty() => crate::nls::localize_args("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#commandWithCategory", "{0}: {1}", &[category, &self.title]),
             _ => self.title.clone(),
         }
     }
@@ -238,6 +245,32 @@ pub fn has_args_metadata(id: &str) -> bool {
     REFERENCE["commandsWithArgs"].as_array().expect("an array").iter().any(|with_args| with_args == id)
 }
 
+/// viewsService.ts registerFocusViewAction formats the translated view name. The
+/// reference dump may have only the already formatted title and no template key.
+fn palette_text<'a>(id: &str, key: Option<&str>, english: &'a str) -> std::borrow::Cow<'a, str> {
+    const FOCUS: &str = "vs/workbench/services/views/browser/viewsService#focus view";
+    let view = if let Some(view) = id.strip_suffix(".focus")
+        && key.is_none_or(|key| key == FOCUS)
+        && let Some(name) = english.strip_prefix("Focus on ").and_then(|title| title.strip_suffix(" View"))
+    {
+        Some((view, name, FOCUS, "Focus on {0} View"))
+    } else if key.is_none() && let Some(name) = english.strip_prefix("Show ") && REFERENCE["nlsKeys"][id][name].is_string() {
+        Some((id, name, "vs/workbench/services/views/browser/viewsService#show view", "Show {0}"))
+    } else if key.is_none() && let Some(name) = english.strip_prefix("Toggle ") && REFERENCE["nlsKeys"][id][name].is_string() {
+        Some((id, name, "vs/workbench/services/views/browser/viewsService#toggle view", "Toggle {0}"))
+    } else {
+        None
+    };
+    if let Some((view, name, template_key, default)) = view {
+        let template = crate::nls::localize_key(Some(template_key), default);
+        if template.contains("{0}") {
+            return std::borrow::Cow::Owned(template.replace("{0}", &crate::nls::localize_in(view, name)));
+        }
+        return std::borrow::Cow::Borrowed(english);
+    }
+    crate::nls::localize_formatted(key, english)
+}
+
 /// `MenuRegistry.getMenuItems(MenuId.CommandPalette)`: the workbench's items, the extensions'
 /// `contributes.menus.commandPalette` entries, then every other contributed command (`_appendImplicitItems`).
 /// The workbench's items are the reference's; `enabled_commands` leaves out those the port does not register.
@@ -249,11 +282,11 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         .iter()
         .map(|item| MenuItem {
             id: text(&item["id"]).expect("an id"),
-            title: text(&item["title"]).map(|title| crate::nls::localize_formatted(item["titleKey"].as_str(), &title).into_owned()).unwrap_or_default(),
+            title: item["title"].as_str().map(|title| palette_text(item["id"].as_str().unwrap_or_default(), item["titleKey"].as_str(), title).into_owned()).unwrap_or_default(),
             category: text(&item["category"]).map(|category| crate::nls::localize_key(item["categoryKey"].as_str(), &category).into_owned()),
-            description: text(&item["description"]).map(|original| match crate::nls::localize_key(item["descriptionKey"].as_str(), &original) {
-                value if value == original => original,
-                value => format!("{value} ({original})"),
+            description: item["description"].as_str().map(|original| CommandDescription {
+                value: palette_text(item["id"].as_str().unwrap_or_default(), item["descriptionKey"].as_str(), original),
+                original,
             }),
             when: item["when"].as_str().and_then(Expr::deserialize),
             precondition: item["precondition"].as_str().and_then(Expr::deserialize),
@@ -263,9 +296,9 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     // update.contribution.ts `ShowReleaseNotesAction` (f1), registered only with product.json `releaseNotesUrl`, which the reference has not.
     if crate::product::get("releaseNotesUrl").is_string() {
         let category = Some(crate::product::name_short().to_owned());
-        items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
+        items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
-    items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some("Extensions".into()), description: None, when: None, precondition: None, source: None });
+    items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";
@@ -285,8 +318,8 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             // menusExtensionPoint.ts `handleCommand`: an id `MenuRegistry.getCommand` already knows.
             let owner = commands.iter().rev().find(|known| known.id == command.id).and_then(|known| known.source.as_ref()).and_then(|source| extensions.iter().find(|owner| owner.id == source.id));
             let message = match owner {
-                Some(owner) => Some(format!("Command `{}` already registered by {} ({})", command.id, owner.description["displayName"].as_str().or(owner.description["name"].as_str()).unwrap_or_default(), owner.id)),
-                None if REFERENCE["menuCommands"].as_array().expect("an array").iter().any(|id| *id == command.id) => Some(format!("Command `{}` already registered", command.id)),
+                Some(owner) => Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#dup1", "Command `{0}` already registered by {1} ({2})", &[&command.id, owner.description["displayName"].as_str().or(owner.description["name"].as_str()).unwrap_or_default(), &owner.id])),
+                None if REFERENCE["menuCommands"].as_array().expect("an array").iter().any(|id| *id == command.id) => Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#dup0", "Command `{0}` already registered", &[&command.id])),
                 None => None,
             };
             if let Some(message) = message {
@@ -349,31 +382,31 @@ fn validate_command(command: &Value) -> Result<(), String> {
         _ => true,
     };
     let localized_string = |value: &Value, property: &str| match value {
-        Value::Null => Err(format!("property `{property}` is mandatory and must be of type `string` or `object`")),
-        Value::String(_) if falsy_or_whitespace(value) => Err(format!("property `{property}` is mandatory and must be of type `string`")),
+        Value::Null => Err(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requireStringOrObject", "property `{0}` is mandatory and must be of type `string` or `object`", &[property])),
+        Value::String(_) if falsy_or_whitespace(value) => Err(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[property])),
         Value::String(_) => Ok(()),
-        _ if falsy_or_whitespace(&value["original"]) || falsy_or_whitespace(&value["value"]) => Err(format!("properties `{property}.value` and `{property}.original` are mandatory and must be of type `string`")),
+        _ if falsy_or_whitespace(&value["original"]) || falsy_or_whitespace(&value["value"]) => Err(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestrings", "properties `{0}` and `{1}` are mandatory and must be of type `string`", &[&format!("{property}.value"), &format!("{property}.original")])),
         _ => Ok(()),
     };
     if !truthy(command) {
-        return Err("expected non-empty value.".into());
+        return Err(crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#nonempty"), "expected non-empty value.").into_owned());
     }
     if falsy_or_whitespace(&command["command"]) {
-        return Err("property `command` is mandatory and must be of type `string`".into());
+        return Err(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &["command"]));
     }
     localized_string(&command["title"], "title")?;
     if truthy(&command["shortTitle"]) {
         localized_string(&command["shortTitle"], "shortTitle")?;
     }
     if truthy(&command["enablement"]) && !command["enablement"].is_string() {
-        return Err("property `precondition` can be omitted or must be of type `string`".into());
+        return Err(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#optstring", "property `{0}` can be omitted or must be of type `string`", &["precondition"]));
     }
     if truthy(&command["category"]) {
         localized_string(&command["category"], "category")?;
     }
     let icon = &command["icon"];
     if !icon.is_null() && !icon.is_string() && !(icon["dark"].is_string() && icon["light"].is_string()) {
-        return Err("property `icon` can be omitted or must be either a string or a literal like `{dark, light}`".into());
+        return Err(crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#opticon"), "property `icon` can be omitted or must be either a string or a literal like `{dark, light}`").into_owned());
     }
     Ok(())
 }
@@ -392,152 +425,153 @@ pub fn enabled_commands(menu: &[MenuItem], context: &dyn Context, commands: &Com
     picks
 }
 
-/// The `EditorAction`s of the active editor this port runs, by id, label and precondition (findController.ts,
+/// The `EditorAction`s of the active editor this port runs, by id, label, upstream localization key and precondition (findController.ts,
 /// folding.ts, multicursor.ts, linesOperations.ts, indentation.ts, comment.ts).
-pub const EDITOR_ACTIONS: &[(&str, &str, Option<&str>)] = &[
-    ("editor.unfold", "Unfold", Some("foldingEnabled")),
-    ("editor.unfoldRecursively", "Unfold Recursively", Some("foldingEnabled")),
-    ("editor.fold", "Fold", Some("foldingEnabled")),
-    ("editor.toggleFold", "Toggle Fold", Some("foldingEnabled")),
-    ("editor.foldRecursively", "Fold Recursively", Some("foldingEnabled")),
-    ("editor.toggleFoldRecursively", "Toggle Fold Recursively", Some("foldingEnabled")),
-    ("editor.foldAllBlockComments", "Fold All Block Comments", Some("foldingEnabled")),
-    ("editor.foldAllMarkerRegions", "Fold All Regions", Some("foldingEnabled")),
-    ("editor.unfoldAllMarkerRegions", "Unfold All Regions", Some("foldingEnabled")),
-    ("editor.foldAllExcept", "Fold All Except Selected", Some("foldingEnabled")),
-    ("editor.unfoldAllExcept", "Unfold All Except Selected", Some("foldingEnabled")),
-    ("editor.foldAll", "Fold All", Some("foldingEnabled")),
-    ("editor.unfoldAll", "Unfold All", Some("foldingEnabled")),
-    ("editor.gotoParentFold", "Go to Parent Fold", Some("foldingEnabled")),
-    ("editor.gotoPreviousFold", "Go to Previous Folding Range", Some("foldingEnabled")),
-    ("editor.gotoNextFold", "Go to Next Folding Range", Some("foldingEnabled")),
-    ("editor.createFoldingRangeFromSelection", "Create Folding Range from Selection", Some("foldingEnabled")),
-    ("editor.removeManualFoldingRanges", "Remove Manual Folding Ranges", Some("foldingEnabled")),
-    ("editor.toggleImportFold", "Toggle Import Fold", Some("foldingEnabled")),
-    ("editor.foldLevel1", "Fold Level 1", Some("foldingEnabled")),
-    ("editor.foldLevel2", "Fold Level 2", Some("foldingEnabled")),
-    ("editor.foldLevel3", "Fold Level 3", Some("foldingEnabled")),
-    ("editor.foldLevel4", "Fold Level 4", Some("foldingEnabled")),
-    ("editor.foldLevel5", "Fold Level 5", Some("foldingEnabled")),
-    ("editor.foldLevel6", "Fold Level 6", Some("foldingEnabled")),
-    ("editor.foldLevel7", "Fold Level 7", Some("foldingEnabled")),
-    ("editor.action.insertCursorAbove", "Add Cursor Above", None),
-    ("editor.action.insertCursorBelow", "Add Cursor Below", None),
-    ("editor.action.insertCursorAtEndOfEachLineSelected", "Add Cursors to Line Ends", None),
-    ("editor.action.addCursorsToBottom", "Add Cursors to Bottom", None),
-    ("editor.action.addCursorsToTop", "Add Cursors to Top", None),
-    ("editor.action.focusNextCursor", "Focus Next Cursor", None),
-    ("editor.action.focusPreviousCursor", "Focus Previous Cursor", None),
-    ("editor.action.addSelectionToNextFindMatch", "Add Selection to Next Find Match", None),
-    ("editor.action.addSelectionToPreviousFindMatch", "Add Selection to Previous Find Match", None),
-    ("editor.action.moveSelectionToNextFindMatch", "Move Last Selection to Next Find Match", None),
-    ("editor.action.moveSelectionToPreviousFindMatch", "Move Last Selection to Previous Find Match", None),
-    ("editor.action.selectHighlights", "Select All Occurrences of Find Match", None),
-    ("editor.action.resetSuggestSize", "Reset Suggest Widget Size", None),
-    ("editor.action.changeAll", "Change All Occurrences", Some("!editorReadonly && editorTextFocus")),
-    ("editor.action.rename", "Rename Symbol", Some("!editorReadonly && editorHasRenameProvider")),
-    ("editor.action.linkedEditing", "Start Linked Editing", Some("!editorReadonly && editorHasRenameProvider")),
-    ("editor.inlayHints.Reset", "Reset Language Status Interaction Counter", None),
-    ("editor.action.formatDocument", "Format Document", Some("!inCompositeEditor && !editorReadonly && editorHasDocumentFormattingProvider")),
-    ("editor.action.formatSelection", "Format Selection", Some("!editorReadonly && editorHasDocumentSelectionFormattingProvider")),
-    ("editor.action.formatDocument.multiple", "Format Document With...", Some("!editorReadonly && editorHasMultipleDocumentFormattingProvider")),
-    ("editor.action.formatSelection.multiple", "Format Selection With...", Some("!editorReadonly && editorHasMultipleDocumentSelectionFormattingProvider")),
-    ("editor.action.formatDocument.none", "Format Document", Some("!editorReadonly && !editorHasDocumentFormattingProvider")),
-    ("editor.action.formatChanges", "Format Modified Lines", Some("!editorReadonly && editorHasDocumentSelectionFormattingProvider")),
-    ("editor.action.indentationToSpaces", "Convert Indentation to Spaces", Some("!editorReadonly")),
-    ("editor.action.indentationToTabs", "Convert Indentation to Tabs", Some("!editorReadonly")),
-    ("editor.action.indentUsingTabs", "Indent Using Tabs", None),
-    ("editor.action.indentUsingSpaces", "Indent Using Spaces", None),
-    ("editor.action.changeTabDisplaySize", "Change Tab Display Size", None),
-    ("editor.action.detectIndentation", "Detect Indentation from Content", None),
-    ("editor.action.reindentlines", "Reindent Lines", Some("!editorReadonly")),
-    ("editor.action.smartSelect.expand", "Expand Selection", None),
-    ("editor.action.smartSelect.shrink", "Shrink Selection", None),
+pub const EDITOR_ACTIONS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("editor.unfold", "Unfold", "vs/editor/contrib/folding/browser/folding#unfoldAction.label", Some("foldingEnabled")),
+    ("editor.unfoldRecursively", "Unfold Recursively", "vs/editor/contrib/folding/browser/folding#unFoldRecursivelyAction.label", Some("foldingEnabled")),
+    ("editor.fold", "Fold", "vs/editor/contrib/folding/browser/folding#foldAction.label", Some("foldingEnabled")),
+    ("editor.toggleFold", "Toggle Fold", "vs/editor/contrib/folding/browser/folding#toggleFoldAction.label", Some("foldingEnabled")),
+    ("editor.foldRecursively", "Fold Recursively", "vs/editor/contrib/folding/browser/folding#foldRecursivelyAction.label", Some("foldingEnabled")),
+    ("editor.toggleFoldRecursively", "Toggle Fold Recursively", "vs/editor/contrib/folding/browser/folding#toggleFoldRecursivelyAction.label", Some("foldingEnabled")),
+    ("editor.foldAllBlockComments", "Fold All Block Comments", "vs/editor/contrib/folding/browser/folding#foldAllBlockComments.label", Some("foldingEnabled")),
+    ("editor.foldAllMarkerRegions", "Fold All Regions", "vs/editor/contrib/folding/browser/folding#foldAllMarkerRegions.label", Some("foldingEnabled")),
+    ("editor.unfoldAllMarkerRegions", "Unfold All Regions", "vs/editor/contrib/folding/browser/folding#unfoldAllMarkerRegions.label", Some("foldingEnabled")),
+    ("editor.foldAllExcept", "Fold All Except Selected", "vs/editor/contrib/folding/browser/folding#foldAllExcept.label", Some("foldingEnabled")),
+    ("editor.unfoldAllExcept", "Unfold All Except Selected", "vs/editor/contrib/folding/browser/folding#unfoldAllExcept.label", Some("foldingEnabled")),
+    ("editor.foldAll", "Fold All", "vs/editor/contrib/folding/browser/folding#foldAllAction.label", Some("foldingEnabled")),
+    ("editor.unfoldAll", "Unfold All", "vs/editor/contrib/folding/browser/folding#unfoldAllAction.label", Some("foldingEnabled")),
+    ("editor.gotoParentFold", "Go to Parent Fold", "vs/editor/contrib/folding/browser/folding#gotoParentFold.label", Some("foldingEnabled")),
+    ("editor.gotoPreviousFold", "Go to Previous Folding Range", "vs/editor/contrib/folding/browser/folding#gotoPreviousFold.label", Some("foldingEnabled")),
+    ("editor.gotoNextFold", "Go to Next Folding Range", "vs/editor/contrib/folding/browser/folding#gotoNextFold.label", Some("foldingEnabled")),
+    ("editor.createFoldingRangeFromSelection", "Create Folding Range from Selection", "vs/editor/contrib/folding/browser/folding#createManualFoldRange.label", Some("foldingEnabled")),
+    ("editor.removeManualFoldingRanges", "Remove Manual Folding Ranges", "vs/editor/contrib/folding/browser/folding#removeManualFoldingRanges.label", Some("foldingEnabled")),
+    ("editor.toggleImportFold", "Toggle Import Fold", "vs/editor/contrib/folding/browser/folding#toggleImportFold.label", Some("foldingEnabled")),
+    ("editor.foldLevel1", "Fold Level 1", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel2", "Fold Level 2", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel3", "Fold Level 3", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel4", "Fold Level 4", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel5", "Fold Level 5", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel6", "Fold Level 6", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.foldLevel7", "Fold Level 7", "vs/editor/contrib/folding/browser/folding#foldLevelAction.label", Some("foldingEnabled")),
+    ("editor.action.insertCursorAbove", "Add Cursor Above", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.insertAbove", None),
+    ("editor.action.insertCursorBelow", "Add Cursor Below", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.insertBelow", None),
+    ("editor.action.insertCursorAtEndOfEachLineSelected", "Add Cursors to Line Ends", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.insertAtEndOfEachLineSelected", None),
+    ("editor.action.addCursorsToBottom", "Add Cursors to Bottom", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.addCursorsToBottom", None),
+    ("editor.action.addCursorsToTop", "Add Cursors to Top", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.addCursorsToTop", None),
+    ("editor.action.focusNextCursor", "Focus Next Cursor", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.focusNextCursor", None),
+    ("editor.action.focusPreviousCursor", "Focus Previous Cursor", "vs/editor/contrib/multicursor/browser/multicursor#mutlicursor.focusPreviousCursor", None),
+    ("editor.action.addSelectionToNextFindMatch", "Add Selection to Next Find Match", "vs/editor/contrib/multicursor/browser/multicursor#addSelectionToNextFindMatch", None),
+    ("editor.action.addSelectionToPreviousFindMatch", "Add Selection to Previous Find Match", "vs/editor/contrib/multicursor/browser/multicursor#addSelectionToPreviousFindMatch", None),
+    ("editor.action.moveSelectionToNextFindMatch", "Move Last Selection to Next Find Match", "vs/editor/contrib/multicursor/browser/multicursor#moveSelectionToNextFindMatch", None),
+    ("editor.action.moveSelectionToPreviousFindMatch", "Move Last Selection to Previous Find Match", "vs/editor/contrib/multicursor/browser/multicursor#moveSelectionToPreviousFindMatch", None),
+    ("editor.action.selectHighlights", "Select All Occurrences of Find Match", "vs/editor/contrib/multicursor/browser/multicursor#selectAllOccurrencesOfFindMatch", None),
+    ("editor.action.resetSuggestSize", "Reset Suggest Widget Size", "vs/editor/contrib/suggest/browser/suggestController#suggest.reset.label", None),
+    ("editor.action.changeAll", "Change All Occurrences", "vs/editor/contrib/multicursor/browser/multicursor#changeAll.label", Some("!editorReadonly && editorTextFocus")),
+    ("editor.action.rename", "Rename Symbol", "vs/editor/contrib/rename/browser/rename#rename.label", Some("!editorReadonly && editorHasRenameProvider")),
+    ("editor.action.linkedEditing", "Start Linked Editing", "vs/editor/contrib/linkedEditing/browser/linkedEditing#linkedEditing.label", Some("!editorReadonly && editorHasRenameProvider")),
+    ("editor.inlayHints.Reset", "Reset Language Status Interaction Counter", "vs/workbench/contrib/languageStatus/browser/languageStatus#reset", None),
+    ("editor.action.formatDocument", "Format Document", "vs/editor/contrib/format/browser/formatActions#formatDocument.label", Some("!inCompositeEditor && !editorReadonly && editorHasDocumentFormattingProvider")),
+    ("editor.action.formatSelection", "Format Selection", "vs/editor/contrib/format/browser/formatActions#formatSelection.label", Some("!editorReadonly && editorHasDocumentSelectionFormattingProvider")),
+    ("editor.action.formatDocument.multiple", "Format Document With...", "vs/workbench/contrib/format/browser/formatActionsMultiple#formatDocument.label.multiple", Some("!editorReadonly && editorHasMultipleDocumentFormattingProvider")),
+    ("editor.action.formatSelection.multiple", "Format Selection With...", "vs/workbench/contrib/format/browser/formatActionsMultiple#formatSelection.label.multiple", Some("!editorReadonly && editorHasMultipleDocumentSelectionFormattingProvider")),
+    ("editor.action.formatDocument.none", "Format Document", "vs/workbench/contrib/format/browser/formatActionsNone#formatDocument.label.multiple", Some("!editorReadonly && !editorHasDocumentFormattingProvider")),
+    ("editor.action.formatChanges", "Format Modified Lines", "vs/workbench/contrib/format/browser/formatModified#formatChanges", Some("!editorReadonly && editorHasDocumentSelectionFormattingProvider")),
+    ("editor.action.indentationToSpaces", "Convert Indentation to Spaces", "vs/editor/contrib/indentation/browser/indentation#indentationToSpaces", Some("!editorReadonly")),
+    ("editor.action.indentationToTabs", "Convert Indentation to Tabs", "vs/editor/contrib/indentation/browser/indentation#indentationToTabs", Some("!editorReadonly")),
+    ("editor.action.indentUsingTabs", "Indent Using Tabs", "vs/editor/contrib/indentation/browser/indentation#indentUsingTabs", None),
+    ("editor.action.indentUsingSpaces", "Indent Using Spaces", "vs/editor/contrib/indentation/browser/indentation#indentUsingSpaces", None),
+    ("editor.action.changeTabDisplaySize", "Change Tab Display Size", "vs/editor/contrib/indentation/browser/indentation#changeTabDisplaySize", None),
+    ("editor.action.detectIndentation", "Detect Indentation from Content", "vs/editor/contrib/indentation/browser/indentation#detectIndentation", None),
+    ("editor.action.reindentlines", "Reindent Lines", "vs/editor/contrib/indentation/browser/indentation#editor.reindentlines", Some("!editorReadonly")),
+    ("editor.action.smartSelect.expand", "Expand Selection", "vs/editor/contrib/smartSelect/browser/smartSelect#smartSelect.expand", None),
+    ("editor.action.smartSelect.shrink", "Shrink Selection", "vs/editor/contrib/smartSelect/browser/smartSelect#smartSelect.shrink", None),
     // copyPasteContribution.ts
-    ("editor.action.pasteAs", "Paste As...", Some("!editorReadonly")),
-    ("editor.action.pasteAsText", "Paste as Text", Some("!editorReadonly")),
-    ("cursorUndo", "Cursor Undo", None),
-    ("cursorRedo", "Cursor Redo", None),
-    ("editor.action.reindentselectedlines", "Reindent Selected Lines", Some("!editorReadonly")),
-    ("editor.action.trimTrailingWhitespace", "Trim Trailing Whitespace", Some("!editorReadonly")),
-    ("editor.action.insertFinalNewLine", "Insert Final New Line", Some("!editorReadonly")),
-    ("deleteAllLeft", "Delete All Left", Some("!editorReadonly")),
-    ("deleteAllRight", "Delete All Right", Some("!editorReadonly")),
-    ("editor.action.copyLinesUpAction", "Copy Line Up", Some("!editorReadonly")),
-    ("editor.action.copyLinesDownAction", "Copy Line Down", Some("!editorReadonly")),
-    ("editor.action.duplicateSelection", "Duplicate Selection", Some("!editorReadonly")),
-    ("editor.action.moveLinesUpAction", "Move Line Up", Some("!editorReadonly")),
-    ("editor.action.moveLinesDownAction", "Move Line Down", Some("!editorReadonly")),
-    ("editor.action.sortLinesAscending", "Sort Lines Ascending", Some("!editorReadonly")),
-    ("editor.action.sortLinesDescending", "Sort Lines Descending", Some("!editorReadonly")),
-    ("editor.action.removeDuplicateLines", "Delete Duplicate Lines", Some("!editorReadonly")),
-    ("editor.action.reverseLines", "Reverse lines", Some("!editorReadonly")),
-    ("editor.action.deleteLines", "Delete Line", Some("!editorReadonly")),
-    ("editor.action.indentLines", "Indent Line", Some("!editorReadonly")),
-    ("editor.action.outdentLines", "Outdent Line", Some("!editorReadonly")),
-    ("editor.action.insertLineBefore", "Insert Line Above", Some("!editorReadonly")),
-    ("editor.action.insertLineAfter", "Insert Line Below", Some("!editorReadonly")),
-    ("editor.action.joinLines", "Join Lines", Some("!editorReadonly")),
-    ("editor.action.transpose", "Transpose Characters around the Cursor", Some("!editorReadonly")),
-    ("expandLineSelection", "Expand Line Selection", None),
-    ("editor.action.inPlaceReplace.up", "Replace with Previous Value", Some("!editorReadonly")),
-    ("editor.action.inPlaceReplace.down", "Replace with Next Value", Some("!editorReadonly")),
-    ("editor.action.moveCarretLeftAction", "Move Selected Text Left", Some("!editorReadonly")),
-    ("editor.action.moveCarretRightAction", "Move Selected Text Right", Some("!editorReadonly")),
-    ("editor.action.transposeLetters", "Transpose Letters", Some("!editorReadonly")),
-    ("editor.action.setSelectionAnchor", "Set Selection Anchor", None),
-    ("editor.action.goToSelectionAnchor", "Go to Selection Anchor", Some("selectionAnchorSet")),
-    ("editor.action.selectFromAnchorToCursor", "Select from Anchor to Cursor", Some("selectionAnchorSet")),
-    ("editor.action.cancelSelectionAnchor", "Cancel Selection Anchor", Some("selectionAnchorSet")),
-    ("editor.action.fontZoomIn", "Increase Editor Font Size", None),
-    ("editor.action.toggleTabFocusMode", "Toggle Tab Key Moves Focus", None),
-    ("editor.action.fontZoomOut", "Decrease Editor Font Size", None),
-    ("editor.action.fontZoomReset", "Reset Editor Font Size", None),
-    ("editor.action.transformToUppercase", "Transform to Uppercase", Some("!editorReadonly")),
-    ("editor.action.transformToLowercase", "Transform to Lowercase", Some("!editorReadonly")),
-    ("editor.action.transformToTitlecase", "Transform to Title Case", Some("!editorReadonly")),
-    ("editor.action.transformToSnakecase", "Transform to Snake Case", Some("!editorReadonly")),
-    ("editor.action.transformToCamelcase", "Transform to Camel Case", Some("!editorReadonly")),
-    ("editor.action.transformToPascalcase", "Transform to Pascal Case", Some("!editorReadonly")),
-    ("editor.action.transformToKebabcase", "Transform to Kebab Case", Some("!editorReadonly")),
-    ("actions.find", "Find", Some("editorFocus || editorIsOpen")),
-    ("editor.actions.findWithArgs", "Find with Arguments", None),
-    ("actions.findWithSelection", "Find with Selection", None),
-    ("editor.action.nextMatchFindAction", "Find Next", None),
-    ("editor.action.previousMatchFindAction", "Find Previous", None),
-    ("editor.action.goToMatchFindAction", "Go to Match...", Some("findWidgetVisible")),
-    ("editor.action.nextSelectionMatchFindAction", "Find Next Selection", None),
-    ("editor.action.previousSelectionMatchFindAction", "Find Previous Selection", None),
-    ("editor.action.startFindReplaceAction", "Replace", Some("editorFocus || editorIsOpen")),
-    ("editor.action.commentLine", "Toggle Line Comment", Some("!editorReadonly")),
-    ("editor.action.addCommentLine", "Add Line Comment", Some("!editorReadonly")),
-    ("editor.action.removeCommentLine", "Remove Line Comment", Some("!editorReadonly")),
-    ("editor.action.blockComment", "Toggle Block Comment", Some("!editorReadonly")),
-    ("editor.action.revealDefinition", "Go to Definition", Some("editorHasDefinitionProvider")),
-    ("editor.action.revealDefinitionAside", "Open Definition to the Side", Some("editorHasDefinitionProvider && !isInEmbeddedEditor")),
-    ("editor.action.peekDefinition", "Peek Definition", Some("editorHasDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.revealDeclaration", "Go to Declaration", Some("editorHasDeclarationProvider && !isInEmbeddedEditor")),
-    ("editor.action.peekDeclaration", "Peek Declaration", Some("editorHasDeclarationProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.goToTypeDefinition", "Go to Type Definition", Some("editorHasTypeDefinitionProvider")),
-    ("editor.action.peekTypeDefinition", "Peek Type Definition", Some("editorHasTypeDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.goToImplementation", "Go to Implementations", Some("editorHasImplementationProvider")),
-    ("editor.action.peekImplementation", "Peek Implementations", Some("editorHasImplementationProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.goToReferences", "Go to References", Some("editorHasReferenceProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.referenceSearch.trigger", "Peek References", Some("editorHasReferenceProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
-    ("editor.action.showDefinitionPreviewHover", "Show Definition Preview Hover", None),
-    ("editor.action.marker.next", "Go to Next Problem (Error, Warning, Info)", None),
-    ("editor.action.marker.prev", "Go to Previous Problem (Error, Warning, Info)", None),
-    ("editor.action.marker.nextInFiles", "Go to Next Problem in Files (Error, Warning, Info)", None),
-    ("editor.action.marker.prevInFiles", "Go to Previous Problem in Files (Error, Warning, Info)", None),
-    ("editor.action.inspectTMScopes", "Developer: Inspect Editor Tokens and Scopes", None),
+    ("editor.action.pasteAs", "Paste As...", "vs/editor/contrib/dropOrPasteInto/browser/copyPasteContribution#pasteAs", Some("!editorReadonly")),
+    ("editor.action.pasteAsText", "Paste as Text", "vs/editor/contrib/dropOrPasteInto/browser/copyPasteContribution#pasteAsText", Some("!editorReadonly")),
+    ("cursorUndo", "Cursor Undo", "vs/editor/contrib/cursorUndo/browser/cursorUndo#cursor.undo", None),
+    ("cursorRedo", "Cursor Redo", "vs/editor/contrib/cursorUndo/browser/cursorUndo#cursor.redo", None),
+    ("editor.action.reindentselectedlines", "Reindent Selected Lines", "vs/editor/contrib/indentation/browser/indentation#editor.reindentselectedlines", Some("!editorReadonly")),
+    ("editor.action.trimTrailingWhitespace", "Trim Trailing Whitespace", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.trimTrailingWhitespace", Some("!editorReadonly")),
+    ("editor.action.insertFinalNewLine", "Insert Final New Line", "vs/editor/contrib/insertFinalNewLine/browser/insertFinalNewLine#insertFinalNewLine", Some("!editorReadonly")),
+    ("deleteAllLeft", "Delete All Left", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.deleteAllLeft", Some("!editorReadonly")),
+    ("deleteAllRight", "Delete All Right", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.deleteAllRight", Some("!editorReadonly")),
+    ("editor.action.copyLinesUpAction", "Copy Line Up", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.copyUp", Some("!editorReadonly")),
+    ("editor.action.copyLinesDownAction", "Copy Line Down", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.copyDown", Some("!editorReadonly")),
+    ("editor.action.duplicateSelection", "Duplicate Selection", "vs/editor/contrib/linesOperations/browser/linesOperations#duplicateSelection", Some("!editorReadonly")),
+    ("editor.action.moveLinesUpAction", "Move Line Up", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.moveUp", Some("!editorReadonly")),
+    ("editor.action.moveLinesDownAction", "Move Line Down", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.moveDown", Some("!editorReadonly")),
+    ("editor.action.sortLinesAscending", "Sort Lines Ascending", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.sortAscending", Some("!editorReadonly")),
+    ("editor.action.sortLinesDescending", "Sort Lines Descending", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.sortDescending", Some("!editorReadonly")),
+    ("editor.action.removeDuplicateLines", "Delete Duplicate Lines", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.deleteDuplicates", Some("!editorReadonly")),
+    ("editor.action.reverseLines", "Reverse lines", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.reverseLines", Some("!editorReadonly")),
+    ("editor.action.deleteLines", "Delete Line", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.delete", Some("!editorReadonly")),
+    ("editor.action.indentLines", "Indent Line", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.indent", Some("!editorReadonly")),
+    ("editor.action.outdentLines", "Outdent Line", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.outdent", Some("!editorReadonly")),
+    ("editor.action.insertLineBefore", "Insert Line Above", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.insertBefore", Some("!editorReadonly")),
+    ("editor.action.insertLineAfter", "Insert Line Below", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.insertAfter", Some("!editorReadonly")),
+    ("editor.action.joinLines", "Join Lines", "vs/editor/contrib/linesOperations/browser/linesOperations#lines.joinLines", Some("!editorReadonly")),
+    ("editor.action.transpose", "Transpose Characters around the Cursor", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transpose", Some("!editorReadonly")),
+    ("expandLineSelection", "Expand Line Selection", "vs/editor/contrib/lineSelection/browser/lineSelection#expandLineSelection", None),
+    ("editor.action.inPlaceReplace.up", "Replace with Previous Value", "vs/editor/contrib/inPlaceReplace/browser/inPlaceReplace#InPlaceReplaceAction.previous.label", Some("!editorReadonly")),
+    ("editor.action.inPlaceReplace.down", "Replace with Next Value", "vs/editor/contrib/inPlaceReplace/browser/inPlaceReplace#InPlaceReplaceAction.next.label", Some("!editorReadonly")),
+    ("editor.action.moveCarretLeftAction", "Move Selected Text Left", "vs/editor/contrib/caretOperations/browser/caretOperations#caret.moveLeft", Some("!editorReadonly")),
+    ("editor.action.moveCarretRightAction", "Move Selected Text Right", "vs/editor/contrib/caretOperations/browser/caretOperations#caret.moveRight", Some("!editorReadonly")),
+    ("editor.action.transposeLetters", "Transpose Letters", "vs/editor/contrib/caretOperations/browser/transpose#transposeLetters.label", Some("!editorReadonly")),
+    ("editor.action.setSelectionAnchor", "Set Selection Anchor", "vs/editor/contrib/anchorSelect/browser/anchorSelect#setSelectionAnchor", None),
+    ("editor.action.goToSelectionAnchor", "Go to Selection Anchor", "vs/editor/contrib/anchorSelect/browser/anchorSelect#goToSelectionAnchor", Some("selectionAnchorSet")),
+    ("editor.action.selectFromAnchorToCursor", "Select from Anchor to Cursor", "vs/editor/contrib/anchorSelect/browser/anchorSelect#selectFromAnchorToCursor", Some("selectionAnchorSet")),
+    ("editor.action.cancelSelectionAnchor", "Cancel Selection Anchor", "vs/editor/contrib/anchorSelect/browser/anchorSelect#cancelSelectionAnchor", Some("selectionAnchorSet")),
+    ("editor.action.fontZoomIn", "Increase Editor Font Size", "vs/editor/contrib/fontZoom/browser/fontZoom#EditorFontZoomIn.label", None),
+    ("editor.action.toggleTabFocusMode", "Toggle Tab Key Moves Focus", "vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode#toggle.tabMovesFocus", None),
+    ("editor.action.fontZoomOut", "Decrease Editor Font Size", "vs/editor/contrib/fontZoom/browser/fontZoom#EditorFontZoomOut.label", None),
+    ("editor.action.fontZoomReset", "Reset Editor Font Size", "vs/editor/contrib/fontZoom/browser/fontZoom#EditorFontZoomReset.label", None),
+    ("editor.action.transformToUppercase", "Transform to Uppercase", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToUppercase", Some("!editorReadonly")),
+    ("editor.action.transformToLowercase", "Transform to Lowercase", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToLowercase", Some("!editorReadonly")),
+    ("editor.action.transformToTitlecase", "Transform to Title Case", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToTitlecase", Some("!editorReadonly")),
+    ("editor.action.transformToSnakecase", "Transform to Snake Case", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToSnakecase", Some("!editorReadonly")),
+    ("editor.action.transformToCamelcase", "Transform to Camel Case", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToCamelcase", Some("!editorReadonly")),
+    ("editor.action.transformToPascalcase", "Transform to Pascal Case", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToPascalcase", Some("!editorReadonly")),
+    ("editor.action.transformToKebabcase", "Transform to Kebab Case", "vs/editor/contrib/linesOperations/browser/linesOperations#editor.transformToKebabcase", Some("!editorReadonly")),
+    ("actions.find", "Find", "vs/editor/contrib/find/browser/findController#startFindAction", Some("editorFocus || editorIsOpen")),
+    ("editor.actions.findWithArgs", "Find with Arguments", "vs/editor/contrib/find/browser/findController#startFindWithArgsAction", None),
+    ("actions.findWithSelection", "Find with Selection", "vs/editor/contrib/find/browser/findController#startFindWithSelectionAction", None),
+    ("editor.action.nextMatchFindAction", "Find Next", "vs/editor/contrib/find/browser/findController#findNextMatchAction", None),
+    ("editor.action.previousMatchFindAction", "Find Previous", "vs/editor/contrib/find/browser/findController#findPreviousMatchAction", None),
+    ("editor.action.goToMatchFindAction", "Go to Match...", "vs/editor/contrib/find/browser/findController#findMatchAction.goToMatch", Some("findWidgetVisible")),
+    ("editor.action.nextSelectionMatchFindAction", "Find Next Selection", "vs/editor/contrib/find/browser/findController#nextSelectionMatchFindAction", None),
+    ("editor.action.previousSelectionMatchFindAction", "Find Previous Selection", "vs/editor/contrib/find/browser/findController#previousSelectionMatchFindAction", None),
+    ("editor.action.startFindReplaceAction", "Replace", "vs/editor/contrib/find/browser/findController#startReplace", Some("editorFocus || editorIsOpen")),
+    ("editor.action.commentLine", "Toggle Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line", Some("!editorReadonly")),
+    ("editor.action.addCommentLine", "Add Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.add", Some("!editorReadonly")),
+    ("editor.action.removeCommentLine", "Remove Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.remove", Some("!editorReadonly")),
+    ("editor.action.blockComment", "Toggle Block Comment", "vs/editor/contrib/comment/browser/comment#comment.block", Some("!editorReadonly")),
+    ("editor.action.revealDefinition", "Go to Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label", Some("editorHasDefinitionProvider")),
+    ("editor.action.revealDefinitionAside", "Open Definition to the Side", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclToSide.label", Some("editorHasDefinitionProvider && !isInEmbeddedEditor")),
+    ("editor.action.peekDefinition", "Peek Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.previewDecl.label", Some("editorHasDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.revealDeclaration", "Go to Declaration", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclaration.label", Some("editorHasDeclarationProvider && !isInEmbeddedEditor")),
+    ("editor.action.peekDeclaration", "Peek Declaration", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekDecl.label", Some("editorHasDeclarationProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.goToTypeDefinition", "Go to Type Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToTypeDefinition.label", Some("editorHasTypeDefinitionProvider")),
+    ("editor.action.peekTypeDefinition", "Peek Type Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekTypeDefinition.label", Some("editorHasTypeDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.goToImplementation", "Go to Implementations", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToImplementation.label", Some("editorHasImplementationProvider")),
+    ("editor.action.peekImplementation", "Peek Implementations", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekImplementation.label", Some("editorHasImplementationProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.goToReferences", "Go to References", "vs/editor/contrib/gotoSymbol/browser/goToCommands#goToReferences.label", Some("editorHasReferenceProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.referenceSearch.trigger", "Peek References", "vs/editor/contrib/gotoSymbol/browser/goToCommands#references.action.label", Some("editorHasReferenceProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),
+    ("editor.action.showDefinitionPreviewHover", "Show Definition Preview Hover", "vs/editor/contrib/hover/browser/hoverActions#showDefinitionPreviewHover", None),
+    ("editor.action.marker.next", "Go to Next Problem (Error, Warning, Info)", "vs/editor/contrib/gotoError/browser/gotoError#markerAction.next.label", None),
+    ("editor.action.marker.prev", "Go to Previous Problem (Error, Warning, Info)", "vs/editor/contrib/gotoError/browser/gotoError#markerAction.previous.label", None),
+    ("editor.action.marker.nextInFiles", "Go to Next Problem in Files (Error, Warning, Info)", "vs/editor/contrib/gotoError/browser/gotoError#markerAction.nextInFiles.label", None),
+    ("editor.action.marker.prevInFiles", "Go to Previous Problem in Files (Error, Warning, Info)", "vs/editor/contrib/gotoError/browser/gotoError#markerAction.previousInFiles.label", None),
+    ("editor.action.inspectTMScopes", "Developer: Inspect Editor Tokens and Scopes", "vs/workbench/contrib/codeEditor/browser/inspectEditorTokens/inspectEditorTokens#inspectEditorTokens", None),
 ];
 
 /// `getCodeEditorCommandPicks`: the active editor's supported actions, those whose precondition holds.
 pub fn editor_action_picks(context: &dyn Context) -> Vec<CommandPick> {
     let mut picks = Vec::new();
-    for (id, label, precondition) in EDITOR_ACTIONS {
+    for (id, label, key, precondition) in EDITOR_ACTIONS {
         if precondition.and_then(Expr::deserialize).is_none_or(|expr| expr.evaluate(context)) {
-            picks.push(CommandPick { id: id.to_string(), label: label.to_string(), category: None, description: None });
+            let label = crate::nls::localize_formatted(Some(key), label).into_owned();
+            picks.push(CommandPick { id: id.to_string(), label, category: None, description: None });
         }
     }
     picks
@@ -633,13 +667,15 @@ impl CommandsTfIdf {
 /// `getTfIdfChunk`: the label, then the description when it is not the label.
 fn tf_idf_chunk(command: &CommandPick) -> String {
     match &command.description {
-        Some(description) if *description != command.label => format!("{} - {description}", command.label),
+        Some(CommandDescription { value, original }) if *value != command.label => {
+            if value == original { format!("{} - {value}", command.label) } else { format!("{} - {value} ({original})", command.label) }
+        }
         _ => command.label.clone(),
     }
 }
 
 /// TF-IDF matches last, then most recently used, then not Developer commands, then by label.
-fn compare(a: &Candidate, b: &Candidate, history: &CommandsHistory) -> Ordering {
+fn compare(a: &Candidate, b: &Candidate, history: &CommandsHistory, developer: &str) -> Ordering {
     match (a.tf_idf_score, b.tf_idf_score) {
         (Some(a_score), Some(b_score)) if a_score == b_score => return locale_compare(&a.command.label, &b.command.label),
         (Some(a_score), Some(b_score)) => return b_score.total_cmp(&a_score),
@@ -653,7 +689,7 @@ fn compare(a: &Candidate, b: &Candidate, history: &CommandsHistory) -> Ordering 
         (None, Some(_)) => return Ordering::Greater,
         (None, None) => {}
     }
-    let is_developer = |candidate: &Candidate| candidate.command.category.as_deref() == Some("Developer");
+    let is_developer = |candidate: &Candidate| candidate.command.category.as_deref() == Some(developer);
     match (is_developer(a), is_developer(b)) {
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,

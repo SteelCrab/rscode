@@ -605,10 +605,10 @@ async function webviewPreloads(ctx) {
       return {
         range,
         dispose: ret.remove,
-        update: (color, className) => {
+        update: (color, className, foregroundColor) => {
           if (className === undefined) {
             ret.update({
-              style: `background-color: ${color}`
+              style: `background-color: ${color}; color: ${foregroundColor ?? "inherit"};`
             });
           } else {
             ret.update({
@@ -780,7 +780,6 @@ async function webviewPreloads(ctx) {
   });
   window.addEventListener("wheel", handleWheel);
   const matchColor = window.getComputedStyle(window.document.getElementById("_defaultColorPalatte")).color;
-  const currentMatchColor = window.getComputedStyle(window.document.getElementById("_defaultColorPalatte")).backgroundColor;
 
   class JSHighlighter {
     constructor() {
@@ -790,7 +789,7 @@ async function webviewPreloads(ctx) {
       for (let i = matches.length - 1;i >= 0; i--) {
         const match = matches[i];
         const ret = highlightRange(match.originalRange, true, "mark", match.isShadow ? {
-          style: "background-color: " + matchColor + ";"
+          style: "background-color: var(--vscode-editor-findMatchHighlightBackground); color: var(--vscode-editor-findMatchHighlightForeground);"
         } : {
           class: "find-match"
         });
@@ -815,7 +814,7 @@ async function webviewPreloads(ctx) {
         return;
       }
       const oldMatch = highlightInfo.matches[highlightInfo.currentMatchIndex];
-      oldMatch?.highlightResult?.update(matchColor, oldMatch.isShadow ? undefined : "find-match");
+      oldMatch?.highlightResult?.update("var(--vscode-editor-findMatchHighlightBackground)", oldMatch.isShadow ? undefined : "find-match", "var(--vscode-editor-findMatchHighlightForeground)");
       const match = highlightInfo.matches[index];
       highlightInfo.currentMatchIndex = index;
       const sel = window.getSelection();
@@ -832,7 +831,7 @@ async function webviewPreloads(ctx) {
         } catch (e) {
           console.error(e);
         }
-        match.highlightResult?.update(currentMatchColor, match.isShadow ? undefined : "current-find-match");
+        match.highlightResult?.update("var(--vscode-editor-findMatchBackground)", match.isShadow ? undefined : "current-find-match", "var(--vscode-editor-findMatchForeground)");
         window.document.getSelection()?.removeAllRanges();
         postNotebookMessage("didFindHighlightCurrent", {
           offset
@@ -846,7 +845,7 @@ async function webviewPreloads(ctx) {
       }
       const oldMatch = highlightInfo.matches[index];
       if (oldMatch && oldMatch.highlightResult) {
-        oldMatch.highlightResult.update(matchColor, oldMatch.isShadow ? undefined : "find-match");
+        oldMatch.highlightResult.update("var(--vscode-editor-findMatchHighlightBackground)", oldMatch.isShadow ? undefined : "find-match", "var(--vscode-editor-findMatchHighlightForeground)");
       }
     }
     dispose() {

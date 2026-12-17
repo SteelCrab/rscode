@@ -92,36 +92,36 @@ pub fn codicon(kind: u64) -> &'static str {
 }
 
 /// languages.ts `symbolKindNames`; an unknown kind has none, as `undefined` there.
-pub fn kind_name(kind: u64) -> Option<&'static str> {
-    const BY_KIND: [&str; 26] = [
-        "file",
-        "module",
-        "namespace",
-        "package",
-        "class",
-        "method",
-        "property",
-        "field",
-        "constructor",
-        "enumeration",
-        "interface",
-        "function",
-        "variable",
-        "constant",
-        "string",
-        "number",
-        "boolean",
-        "array",
-        "object",
-        "key",
-        "null",
-        "enumeration member",
-        "struct",
-        "event",
-        "operator",
-        "type parameter",
-    ];
-    BY_KIND.get(kind as usize).copied()
+pub fn kind_name(kind: u64) -> Option<std::borrow::Cow<'static, str>> {
+    Some(match kind {
+        0 => crate::nls::localize_key(Some("vs/editor/common/languages#File"), "file"),
+        1 => crate::nls::localize_key(Some("vs/editor/common/languages#Module"), "module"),
+        2 => crate::nls::localize_key(Some("vs/editor/common/languages#Namespace"), "namespace"),
+        3 => crate::nls::localize_key(Some("vs/editor/common/languages#Package"), "package"),
+        4 => crate::nls::localize_key(Some("vs/editor/common/languages#Class"), "class"),
+        5 => crate::nls::localize_key(Some("vs/editor/common/languages#Method"), "method"),
+        6 => crate::nls::localize_key(Some("vs/editor/common/languages#Property"), "property"),
+        7 => crate::nls::localize_key(Some("vs/editor/common/languages#Field"), "field"),
+        8 => crate::nls::localize_key(Some("vs/editor/common/languages#Constructor"), "constructor"),
+        9 => crate::nls::localize_key(Some("vs/editor/common/languages#Enum"), "enumeration"),
+        10 => crate::nls::localize_key(Some("vs/editor/common/languages#Interface"), "interface"),
+        11 => crate::nls::localize_key(Some("vs/editor/common/languages#Function"), "function"),
+        12 => crate::nls::localize_key(Some("vs/editor/common/languages#Variable"), "variable"),
+        13 => crate::nls::localize_key(Some("vs/editor/common/languages#Constant"), "constant"),
+        14 => crate::nls::localize_key(Some("vs/editor/common/languages#String"), "string"),
+        15 => crate::nls::localize_key(Some("vs/editor/common/languages#Number"), "number"),
+        16 => crate::nls::localize_key(Some("vs/editor/common/languages#Boolean"), "boolean"),
+        17 => crate::nls::localize_key(Some("vs/editor/common/languages#Array"), "array"),
+        18 => crate::nls::localize_key(Some("vs/editor/common/languages#Object"), "object"),
+        19 => crate::nls::localize_key(Some("vs/editor/common/languages#Key"), "key"),
+        20 => crate::nls::localize_key(Some("vs/editor/common/languages#Null"), "null"),
+        21 => crate::nls::localize_key(Some("vs/editor/common/languages#EnumMember"), "enumeration member"),
+        22 => crate::nls::localize_key(Some("vs/editor/common/languages#Struct"), "struct"),
+        23 => crate::nls::localize_key(Some("vs/editor/common/languages#Event"), "event"),
+        24 => crate::nls::localize_key(Some("vs/editor/common/languages#Operator"), "operator"),
+        25 => crate::nls::localize_key(Some("vs/editor/common/languages#TypeParameter"), "type parameter"),
+        _ => return None,
+    })
 }
 
 /// symbolIcons.css: the `symbolIcon.*Foreground` key of a `.codicon-symbol-*` class.
@@ -205,6 +205,15 @@ pub(crate) fn color_default(key: &str) -> Option<[ColorValue; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_symbol_kinds_keep_unknown_values_and_english_fallback() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({"vs/editor/common/languages": {"Class": "klasa", "EnumMember": "element wyliczenia"}}));
+        assert_eq!(kind_name(4).as_deref(), Some("klasa"));
+        assert_eq!(kind_name(21).as_deref(), Some("element wyliczenia"));
+        assert_eq!(kind_name(0).as_deref(), Some("file"));
+        assert!(kind_name(26).is_none());
+    }
 
     #[test]
     fn every_kind_has_a_drawn_svg_and_a_registered_color() {

@@ -324,3 +324,96 @@ fn the_search_matches_the_builds_meta_word(cx: &mut TestAppContext) {
     search(&workbench, &format!("{meta} f19"), cx);
     assert_eq!(shown_commands(&workbench, cx), ["test.meta"]);
 }
+
+#[test]
+fn translated_shortcut_conflicts_keep_the_recorded_chord_and_command() {
+    let binding = entry("ctrl+k ctrl+s", "editorFocus", false, "Save");
+    let original = copied_entry(&binding);
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/preferences/browser/keybindingWidgets": {
+                "defineKeybinding.oneExists": "Skrót ma jedno polecenie",
+                "defineKeybinding.existing": "Liczba poleceń ze skrótem: {0}"
+            },
+            "vs/workbench/contrib/preferences/browser/keybindingsEditor": { "showSameKeybindings": "Pokaż te same skróty" }
+        }));
+        assert_eq!(super::conflict_message(0), None);
+        assert_eq!(
+            super::conflict_message(1).as_deref(),
+            Some("Skrót ma jedno polecenie")
+        );
+        assert_eq!(
+            super::conflict_message(3).as_deref(),
+            Some("Liczba poleceń ze skrótem: 3")
+        );
+        assert_eq!(
+            enabled_titles(&context_menu_actions(&binding))
+                .last()
+                .unwrap(),
+            "Pokaż te same skróty"
+        );
+        assert_eq!(copied_entry(&binding), original);
+    }
+    assert_eq!(
+        super::conflict_message(2).as_deref(),
+        Some("2 existing commands have this keybinding")
+    );
+}
+
+/// keybindingWidgets.ts: the define widget's input is a native input with `text-align: center`, so its caret sits in
+/// the middle of the empty box and follows the recorded keys.
+#[gpui::test]
+fn the_define_widget_caret_follows_the_recorded_keys(cx: &mut TestAppContext) {
+    let (workbench, cx, _file) = keybindings_editor_window(cx, "define-caret", "");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-s"));
+    cx.simulate_input("copy");
+    filter(cx);
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
+    cx.simulate_keystrokes("enter");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "Enter opens the define widget");
+    let input = cx.debug_bounds("define-keybinding-input").expect("the define widget has its input");
+    let empty = cx.debug_bounds("define-keybinding-caret").expect("the define widget's input has a caret");
+    assert_eq!(empty.size.width, gpui::px(1.));
+    assert!((empty.center().x - input.center().x).abs() < gpui::px(1.), "the empty input centers its caret");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k"));
+    let recorded = cx.debug_bounds("define-keybinding-caret").unwrap();
+    assert!(recorded.origin.x > empty.origin.x + gpui::px(10.), "the caret follows the recorded keys");
+}
+
+/// keybindingWidgets.ts `printKeybinding`: a chord with no dispatch chord (a lone modifier) is incomplete, and the next
+/// key replaces it instead of starting a second chord.
+#[test]
+fn a_recorded_lone_modifier_is_replaced_by_the_next_key() {
+    let lone_ctrl = crate::keybindings::Chord::from_keystroke(&gpui::Keystroke { modifiers: gpui::Modifiers::control(), key: "control".into(), key_char: None });
+    let [cmd_k, ctrl_j] = ["cmd+k", "ctrl+j"].map(|key| parse_keybinding(key)[0]);
+    let mut chords = Vec::new();
+    record_chord(&mut chords, lone_ctrl);
+    record_chord(&mut chords, cmd_k);
+    assert_eq!(chords, [cmd_k]);
+    record_chord(&mut chords, lone_ctrl);
+    record_chord(&mut chords, ctrl_j);
+    assert_eq!(chords, [cmd_k, ctrl_j], "the second chord replaces the incomplete one");
+}
+
+/// A modifier going down comes as a modifiers change: the define widget shows it as an incomplete chord, the key
+/// pressed with it replaces it, and a modifier going up records nothing.
+#[gpui::test]
+fn the_define_widget_records_a_held_modifier_until_the_next_key(cx: &mut TestAppContext) {
+    let (workbench, cx, _file) = keybindings_editor_window(cx, "define-modifier", "");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-s"));
+    cx.simulate_input("copy");
+    filter(cx);
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
+    cx.simulate_keystrokes("enter");
+    let recorded = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| crate::keybindings::user_settings_label(&workbench.keybindings_editor.define.as_ref().unwrap().chords))
+    };
+    cx.simulate_modifiers_change(gpui::Modifiers::control());
+    assert_eq!(recorded(&workbench, cx), "ctrl");
+    cx.simulate_modifiers_change(gpui::Modifiers { control: true, shift: true, ..Default::default() });
+    assert_eq!(recorded(&workbench, cx), "ctrl+shift");
+    cx.simulate_keystrokes("ctrl-shift-k");
+    assert_eq!(recorded(&workbench, cx), "ctrl+shift+k");
+    cx.simulate_modifiers_change(gpui::Modifiers::default());
+    assert_eq!(recorded(&workbench, cx), "ctrl+shift+k", "a modifier going up records nothing");
+}

@@ -132,3 +132,16 @@ fn the_reaction_picker_registers_a_command_per_reaction(cx: &mut TestAppContext)
     workbench.update_in(cx, |workbench, window, cx| workbench.show_reaction_picker(1, 7, &comment(&["laugh"]), anchor, window, cx));
     assert_eq!(registered(cx), ["reaction.command.laugh"]);
 }
+
+#[test]
+fn localized_reaction_keeps_reactor_names_literal() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/comments/browser/reactionsAction": {
+            "comment.toggleableReaction": "Zmień reakcję, ",
+            "comment.reactionLessThanTen": "{0}reakcja {2} od {1}"
+        }
+    }));
+    let reaction = json!({"reactors": ["Ann {2}", "Bob"], "count": 2, "label": "+1"});
+    assert_eq!(reaction_tooltip(&reaction, true), "Zmień reakcję, reakcja +1 od Ann {2}, Bob");
+    assert_eq!(reaction_tooltip(&reaction, false), "reakcja +1 od Ann {2}, Bob");
+}

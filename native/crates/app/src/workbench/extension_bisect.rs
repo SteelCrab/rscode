@@ -2,6 +2,7 @@
 //! `ExtensionBisectUi` prompt of a window that starts while a bisect runs, and the Start, Continue and Stop
 //! Extension Bisect commands.
 
+use crate::nls::localize_key;
 use gpui::{Context, PromptLevel, Window};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,8 +88,8 @@ fn reload_estimate(count: usize) -> i64 {
 
 fn disabled_message(count: usize) -> String {
     match count {
-        1 => "Extension Bisect is active and has disabled 1 extension. Check if you can still reproduce the problem and proceed by selecting from these options.".into(),
-        count => format!("Extension Bisect is active and has disabled {count} extensions. Check if you can still reproduce the problem and proceed by selecting from these options."),
+        1 => localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#bisect.singular"), "Extension Bisect is active and has disabled 1 extension. Check if you can still reproduce the problem and proceed by selecting from these options.").into_owned(),
+        count => crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionBisect#bisect.plural", "Extension Bisect is active and has disabled {0} extensions. Check if you can still reproduce the problem and proceed by selecting from these options.", &[&count.to_string()]),
     }
 }
 
@@ -115,9 +116,9 @@ impl Workbench {
         self.context_keys.insert("isExtensionBisectActive".into(), json!(true));
         let action = |id: &str, label: &str, command: &str, args: Vec<Value>| Action { id: id.into(), label: label.into(), run: Run::Command(command.into(), args) };
         let primary = vec![
-            action("good", "I can't reproduce", "extension.bisect.next", vec![json!(false)]),
-            action("bad", "I can reproduce", "extension.bisect.next", vec![json!(true)]),
-            action("stop", "Stop Bisect", "extension.bisect.stop", Vec::new()),
+            action("good", &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#I cannot reproduce"), "I can't reproduce"), "extension.bisect.next", vec![json!(false)]),
+            action("bad", &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#This is Bad"), "I can reproduce"), "extension.bisect.next", vec![json!(true)]),
+            action("stop", &crate::menus::mnemonic_menu_label(&localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#next.stop"), "&&Stop Bisect")), "extension.bisect.stop", Vec::new()),
         ];
         self.notify(Notification { sticky: true, priority: Priority::Urgent, primary, ..Notification::new(Severity::Info, message) });
     }
@@ -135,11 +136,8 @@ impl Workbench {
             .filter(|local| local.description["isBuiltin"] != true)
             .map(|local| local.id)
             .collect();
-        let detail = format!(
-            "Extension Bisect will use binary search to find an extension that causes a problem. During the process the window reloads repeatedly (~{} times). Each time you must confirm if you are still seeing problems.",
-            reload_estimate(extensions.len())
-        );
-        let answer = dialog::show_message_box(window, InTests::Confirm, PromptLevel::Info, "Extension Bisect", Some(&detail), &["Start Extension Bisect", "Cancel"], None, cx);
+        let detail = crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionBisect#detail.start", "Extension Bisect will use binary search to find an extension that causes a problem. During the process the window reloads repeatedly (~{0} times). Each time you must confirm if you are still seeing problems.", &[&reload_estimate(extensions.len()).to_string()]);
+        let answer = dialog::show_message_box(window, InTests::Confirm, PromptLevel::Info, &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#msg.start"), "Extension Bisect"), Some(&detail), &[&localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#msg2"), "&&Start Extension Bisect"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if !matches!(answer.await, Ok((0, _))) {
                 return;
@@ -159,9 +157,9 @@ impl Workbench {
         if let Some(seeing_bad) = seeing_bad {
             return self.bisect_step(&state, Some(seeing_bad), window, cx);
         }
-        let buttons = ["I can't reproduce", "I can reproduce", "Stop Bisect", "Cancel Bisect"];
-        let detail = format!("Extension Bisect is active and has disabled {} extensions. Check if you can still reproduce the problem and proceed by selecting from these options.", state.disabled_count());
-        let answer = dialog::show_message_box(window, InTests::Refuse, PromptLevel::Info, "Extension Bisect", Some(&detail), &buttons, None, cx);
+        let buttons = [localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#next.good"), "I ca&&n't reproduce"), localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#next.bad"), "I can &&reproduce"), localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#next.stop"), "&&Stop Bisect"), localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#next.cancel"), "&&Cancel Bisect")];
+        let detail = crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionBisect#bisect", "Extension Bisect is active and has disabled {0} extensions. Check if you can still reproduce the problem and proceed by selecting from these options.", &[&state.disabled_count().to_string()]);
+        let answer = dialog::show_message_box(window, InTests::Refuse, PromptLevel::Info, &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#msg.next"), "Extension Bisect"), Some(&detail), &buttons.each_ref().map(|label| label.as_ref()), None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let seeing_bad = match answer.await {
                 Ok((0, _)) => Some(false),
@@ -188,12 +186,12 @@ impl Workbench {
         // The reference's "Report Issue & Continue" opens the issue reporter, removed by decision: Continue alone.
         let answer = match bad {
             true => {
-                let detail = format!("Extension Bisect is done but no extension has been identified. This might be a problem with {}.", crate::product::name_short());
-                dialog::show_message_box(window, InTests::Refuse, PromptLevel::Info, "Extension Bisect", Some(&detail), &["OK"], None, cx)
+                let detail = crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionBisect#done.detail2", "Extension Bisect is done but no extension has been identified. This might be a problem with {0}.", &[crate::product::name_short()]);
+                dialog::show_message_box(window, InTests::Refuse, PromptLevel::Info, &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#done.msg"), "Extension Bisect"), Some(&detail), &[&localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")], None, cx)
             }
             false => {
-                let detail = format!("Extension Bisect is done and has identified {id} as the extension causing the problem.");
-                dialog::show_message_box_with_checkbox(window, InTests::Confirm, PromptLevel::Info, "Extension Bisect", Some(&detail), &["Continue"], Some(("Keep this extension disabled", true)), cx)
+                let detail = crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionBisect#done.detail", "Extension Bisect is done and has identified {0} as the extension causing the problem.", &[&id]);
+                dialog::show_message_box_with_checkbox(window, InTests::Confirm, PromptLevel::Info, &localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#done.msg"), "Extension Bisect"), Some(&detail), &[&localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#continue"), "Continue")], Some((&localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#done.disbale"), "Keep this extension disabled"), true)), cx)
             }
         };
         cx.spawn_in(window, async move |workbench, cx| {

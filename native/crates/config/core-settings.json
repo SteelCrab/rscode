@@ -644,7 +644,7 @@
 			"advanced-external",
 			"advanced-wasm"
 		],
-		"default": "advanced",
+		"default": "advanced-wasm",
 		"markdownEnumDescriptions": [
 			"Uses the legacy diffing algorithm.",
 			"Uses the advanced diffing algorithm.",
@@ -7405,6 +7405,7 @@
 		],
 		"description": "Controls whether opened editors should show as individual tabs, one single large tab or if the title area should not be shown.",
 		"default": "multiple",
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -7431,6 +7432,7 @@
 			"default": "default",
 			"readOnly": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -7797,7 +7799,7 @@
 		],
 		"default": "fit",
 		"enumDescriptions": [
-			"Always keep tabs large enough to show the full editor label.",
+			"Size tabs to fit their editor labels, up to a maximum width of 400 pixels.",
 			"Allow tabs to get smaller when the available space is not enough to show all tabs at once.",
 			"Make all tabs the same size, while allowing them to get smaller when the available space is not enough to show all tabs at once."
 		],
@@ -7864,6 +7866,7 @@
 		],
 		"default": "default",
 		"markdownDescription": "Controls the spacing density of the workbench layout. Applies in the Agents window and when `#workbench.experimental.modernUI#` is enabled in the editor window.",
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -8142,6 +8145,18 @@
 		"tags": [
 			"onExP"
 		]
+	},
+	"workbench.editor.openLinksInModalOnMiddleClick": {
+		"type": "boolean",
+		"description": "Controls whether middle-clicking a link in chat or the Markdown editor opens the target in a modal editor overlay.",
+		"default": false,
+		"section": {
+			"id": "workbench",
+			"title": "Workbench",
+			"order": 7
+		},
+		"scope": 4,
+		"restricted": false
 	},
 	"workbench.editor.swipeToNavigate": {
 		"type": "boolean",
@@ -8594,6 +8609,7 @@
 			"default": "left",
 			"readOnly": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -8735,6 +8751,7 @@
 			"default": false,
 			"readOnly": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -8816,6 +8833,7 @@
 			"default": "default",
 			"readOnly": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -9127,31 +9145,7 @@
 		"experiment": {
 			"mode": "auto"
 		},
-		"description": "Controls whether context menus of session groups and terminals offer an Appearance item that changes the color and the icon together, in place of their separate color and icon pickers.",
-		"section": {
-			"id": "workbench",
-			"title": "Workbench",
-			"order": 7
-		},
-		"scope": 4,
-		"restricted": false
-	},
-	"workbench.appearanceCustomization.layout": {
-		"type": "string",
-		"enum": [
-			"combined",
-			"separate"
-		],
-		"enumDescriptions": [
-			"Context menus offer one Appearance item that changes the color and the icon.",
-			"Context menus offer separate Change Color and Change Icon items."
-		],
-		"default": "combined",
-		"tags": [
-			"experimental",
-			"advanced"
-		],
-		"description": "Controls how context menus of session groups and terminals offer changing the color and icon.",
+		"description": "Controls whether session groups and terminals use combined color and icon customization controls, in place of their separate color and icon pickers.",
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -9606,6 +9600,7 @@
 		"agentsWindow": {
 			"default": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "breadcrumbs",
 			"title": "Breadcrumb Navigation",
@@ -19961,6 +19956,28 @@
 		},
 		"restricted": false
 	},
+	"chat.agentHost.handoffs.enabled": {
+		"type": "boolean",
+		"description": "Controls whether agents in Agent Host chats can offer handoffs that ask you to choose another agent and a follow-up prompt.",
+		"default": false,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"agentHost": {
+			"key": "handoffsEnabled"
+		},
+		"section": {
+			"id": "chatAgentHostStarter",
+			"title": "Chat Agent Host Starter"
+		},
+		"restricted": false
+	},
 	"chat.agentHost.systemProxy.enabled": {
 		"type": "boolean",
 		"description": "When enabled, Copilot sessions automatically discover and use the operating system's proxy configuration when no proxy environment variable is set.",
@@ -20076,20 +20093,18 @@
 		"type": "boolean",
 		"description": "When enabled, the agent host registers the Claude provider, subject to the Claude SDK being reachable. The agent host process must be restarted for changes to take effect.",
 		"default": true,
-		"tags": [
-			"experimental",
-			"advanced"
-		],
 		"policy": {
 			"name": "Claude3PIntegration",
 			"category": "InteractiveSession",
 			"minimumVersion": "1.113",
 			"managedSettings": {
 				"vscode.temporaryAllowLocalHarness": {
-					"type": "boolean"
+					"type": "boolean",
+					"nativeMdmOnly": true
 				},
 				"vscode.allowedHarnesses": {
-					"type": "string"
+					"type": "string",
+					"nativeMdmOnly": true
 				}
 			},
 			"localization": {
@@ -20145,10 +20160,12 @@
 			"minimumVersion": "1.126",
 			"managedSettings": {
 				"vscode.temporaryAllowLocalHarness": {
-					"type": "boolean"
+					"type": "boolean",
+					"nativeMdmOnly": true
 				},
 				"vscode.allowedHarnesses": {
-					"type": "string"
+					"type": "string",
+					"nativeMdmOnly": true
 				}
 			},
 			"localization": {
@@ -21107,6 +21124,17 @@
 		"scope": 4,
 		"restricted": false
 	},
+	"chat.editing.reviewInDiffEditor": {
+		"type": "boolean",
+		"markdownDescription": "Controls whether files changed by chat open in a diff editor instead of a regular editor that shows the changes inline. Applies when opening a file from the working set above the chat input or when navigating between changed files. The diff editor follows `#diffEditor.renderSideBySide#`.",
+		"default": false,
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"scope": 4,
+		"restricted": false
+	},
 	"chat.editor.workingSet.enabled": {
 		"type": "boolean",
 		"description": "Show Agent Host session changes as a working set above the chat input instead of the Changes pill in the editor window. Use its context menu to enable or disable Keep and Undo in both the working set and the editor, or choose Show Pill to turn this setting off. View All Edits opens all changed files in a diff editor. Hosts without a session changeset keep the Changes pill. Local and other chat harnesses are unaffected.",
@@ -21501,7 +21529,7 @@
 	"chat.defaultModel": {
 		"type": "string",
 		"default": "",
-		"markdownDescription": "The default model for new chat conversations. Use \"auto\" to let Copilot pick a model, a model family name (such as \"opus\" or \"gemini\") to use the latest available model in that family, or a full model id. An organization-managed default takes precedence over your saved preference. You can still switch the model within a conversation; each new conversation starts at the effective default.",
+		"markdownDescription": "The default model for new chat conversations. Use \"auto\" to let Copilot pick a model, a model family name (such as \"opus\" or \"gemini\") to use the latest available model in that family, or a full model id. An organization-managed default takes precedence over your saved preference, unless your organization lets your saved preference apply first. You can still switch the model within a conversation; each new conversation starts at the effective default.",
 		"experiment": {
 			"mode": "auto"
 		},
@@ -21514,6 +21542,9 @@
 					"type": "string"
 				},
 				"model": {
+					"type": "string"
+				},
+				"modelDefaultMode": {
 					"type": "string"
 				}
 			},
@@ -21599,7 +21630,8 @@
 		},
 		"agentHost": {
 			"key": "sessionSyncEnabled",
-			"scope": "local"
+			"scope": "local",
+			"derivedKeys": {}
 		},
 		"policy": {
 			"name": "CopilotSessionSync",
@@ -22805,7 +22837,7 @@
 	},
 	"chat.agentHost.byokModels.directEndpoints.enabled": {
 		"type": "boolean",
-		"markdownDescription": "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. Remote agent hosts only get models whose endpoints they can reach, and relayed connections get none. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#chat.agentHost.byokModels.enabled#`.",
+		"markdownDescription": "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. Remote agent hosts call these endpoints from their own machine, so `localhost` and private network addresses refer to that machine and its network. Over a relayed connection, they only get the models when VS Code can encrypt the keys so that only the agent host can read them. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#chat.agentHost.byokModels.enabled#`.",
 		"default": false,
 		"scope": 1,
 		"tags": [
@@ -22930,7 +22962,7 @@
 			"object",
 			"null"
 		],
-		"markdownDescription": "Policy helper executable for the local Copilot runtime, with an absolute `path` and optional `args`. Device and server policies take precedence. This advanced setting is omitted from Settings JSON suggestions. Changes restart the Copilot SDK client after active turns and subagents finish. Helper script content changes do not trigger a restart.",
+		"markdownDescription": "Policy helper executable for the local Copilot runtime, with an absolute `path`, optional `args`, and optional `timeoutMs`. The timeout accepts whole milliseconds from 1 through 30000. If omitted, the runtime uses 5000 milliseconds. Device and server policies take precedence. This advanced setting is omitted from Settings JSON suggestions. Changes restart the Copilot SDK client after active turns and subagents finish. Helper script content changes do not trigger a restart.",
 		"properties": {
 			"path": {
 				"type": "string"
@@ -22940,6 +22972,12 @@
 				"items": {
 					"type": "string"
 				}
+			},
+			"timeoutMs": {
+				"type": "integer",
+				"minimum": 1,
+				"maximum": 30000,
+				"description": "Timeout for one helper run in milliseconds. If omitted, the runtime uses 5000 milliseconds."
 			}
 		},
 		"required": [
@@ -22964,6 +23002,40 @@
 		},
 		"restricted": false
 	},
+	"chat.agentHost.copilot.policyHelperFailureMode": {
+		"type": [
+			"string",
+			"null"
+		],
+		"enum": [
+			null,
+			"ignore",
+			"failClosed"
+		],
+		"enumDescriptions": [
+			"Remove the local environment override.",
+			"Report helper failures and resolve policy from the remaining sources.",
+			"Treat helper failures as undetermined policy and engage the runtime's fail-closed protection."
+		],
+		"markdownDescription": "Fallback behavior when the local Copilot policy helper fails. Device and server policies take precedence. Null removes the local environment override. Requires a runtime that supports `COPILOT_CLI_POLICY_HELPER_FAILURE_MODE`. The bundled runtime 1.0.114 does not support this override. Changes restart the Copilot SDK client after active turns and subagents finish.",
+		"default": null,
+		"scope": 1,
+		"ignoreSync": true,
+		"tags": [
+			"experimental",
+			"advanced"
+		],
+		"doNotSuggest": true,
+		"agentHost": {
+			"key": "policyHelperFailureMode",
+			"scope": "local"
+		},
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
 	"chat.copilot.claudeAdvisor.enabled": {
 		"type": "boolean",
 		"markdownDescription": "When enabled, Copilot Agent Host sessions using a supported Claude model can call the provider-native Advisor tool. Changing this setting restarts the Copilot SDK client after active turns finish.",
@@ -22978,6 +23050,23 @@
 			"title": "Chat"
 		},
 		"restricted": false
+	},
+	"chat.copilot.indexedSearch.enabled": {
+		"type": "boolean",
+		"markdownDescription": "Controls whether local Copilot Agent Host sessions can use indexed search (tgrep) when the agent searches code in large local Git repositories. Indexed search builds an index for each repository clone, which uses disk space and runs background maintenance. When disabled, the agent's searches read files directly with ripgrep instead. Changing this setting restarts the Copilot SDK client after active turns finish.",
+		"default": true,
+		"experiment": {
+			"mode": "auto"
+		},
+		"scope": 1,
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false,
+		"tags": [
+			"onExP"
+		]
 	},
 	"chat.copilot.searchSubagent.enabled": {
 		"type": "boolean",
@@ -23108,13 +23197,88 @@
 		"scope": 4,
 		"restricted": false
 	},
-	"chat.copilot.adaptivePromptCache.enabled": {
-		"type": "boolean",
-		"description": "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running. This avoids rewriting the whole conversation into the cache after a pause, at the cost of those background requests. Applies to new and resumed sessions.",
-		"default": false,
+	"chat.copilot.adaptivePromptCache.variant": {
+		"type": "string",
+		"enum": [
+			"",
+			"off",
+			"ttl_select",
+			"ttl_select_refresh",
+			"ttl_select_refresh_keepalive"
+		],
+		"markdownEnumDescriptions": [
+			"Use the runtime default.",
+			"Every request uses a 5-minute prompt cache lifetime.",
+			"After a warm-up, a request that follows an expired cache is cached for 1 hour; other requests use 5 minutes.",
+			"As `ttl_select`, with a longer warm-up, and an idle 1-hour cache is refreshed before it expires, for up to four hours.",
+			"As `ttl_select_refresh`, and an idle 5-minute cache is also kept warm every 4.5 minutes, for up to 18 minutes."
+		],
+		"markdownDescription": "Selects how Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request. A 1-hour lifetime avoids rewriting the whole conversation into the cache after a pause, at a higher cache write price; keeping a cache warm sends background requests while the session is idle. Applies to new and resumed sessions.",
+		"default": "",
+		"experiment": {
+			"mode": "auto"
+		},
 		"tags": [
 			"experimental",
-			"advanced"
+			"advanced",
+			"onExP"
+		],
+		"scope": 1,
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
+	"chat.copilot.compactionAtRunEnd.enabled": {
+		"type": "boolean",
+		"description": "When enabled, Copilot SDK sessions start a due conversation compaction as soon as the agent finishes its reply, while the prompt cache is still warm, instead of when the next message is sent. Applies to new and resumed sessions.",
+		"default": false,
+		"experiment": {
+			"mode": "auto"
+		},
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"scope": 1,
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
+	"chat.copilot.contextManagement.variant": {
+		"type": "string",
+		"description": "Selects an experimental context management variant for Copilot SDK sessions.",
+		"default": "",
+		"experiment": {
+			"mode": "auto"
+		},
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"scope": 1,
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
+	"chat.copilot.hydraFusion.historyScoring.enabled": {
+		"type": "boolean",
+		"description": "When enabled, Copilot SDK sessions using HydraFusion send the previous user messages with each routing request, so short follow-ups such as \"go ahead\" are scored in the context of the task instead of on their own. Applies to new and resumed sessions.",
+		"default": false,
+		"experiment": {
+			"mode": "auto"
+		},
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
 		],
 		"scope": 1,
 		"section": {
@@ -23139,7 +23303,7 @@
 	},
 	"chat.copilot.programmaticToolCalling.enabled": {
 		"type": "boolean",
-		"markdownDescription": "When enabled, Copilot SDK sessions offer a `run_program` tool that runs a sandboxed JavaScript program to call other tools and return a reduced result, instead of making each call separately, and the system prompt explains when to use it. Tool calls inside a program keep their normal permissions. Replaces model-hosted programmatic tool calling. Applies to new and resumed sessions.",
+		"markdownDescription": "Let Copilot write and run a short, sandboxed program to chain multiple tool calls and return only the final result, reducing round trips and context noise. Every tool call still follows your normal permissions. Applies to new and resumed sessions.",
 		"default": false,
 		"tags": [
 			"experimental",
@@ -23149,6 +23313,24 @@
 		"agentHost": {
 			"key": "programmaticToolCalling"
 		},
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
+	"chat.copilot.codeReviewAgent.enabled": {
+		"type": "boolean",
+		"markdownDescription": "When enabled, `/review` in Copilot SDK sessions hands off to the built-in Copilot code review agent, which reviews local changes with several independent reviewers, the way Copilot code review reviews pull requests. Requires preview features to be allowed by your organization. Applies to new and resumed sessions.",
+		"default": false,
+		"tags": [
+			"preview",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"scope": 1,
 		"section": {
 			"id": "chatSidebar",
 			"title": "Chat"
@@ -23241,16 +23423,11 @@
 		],
 		"markdownEnumDescriptions": [
 			"Agents cannot generate or edit images.",
-			"Generate and edit images with **GPT Image 2.5 Flare** when it is available to your account. Prompts and selected images are sent to Flare.\n\n**Preview rates (AI credits per 1 million tokens):**\n- **Text tokens:** 500 input / 0 output\n- **Image tokens:** 800 input / 3,000 output\n\nThese charges are in addition to the conversation model. Rates may change; these are token rates, not per-image prices."
+			"Generate and edit images with **GPT Image 2.5 Flare** when it is available to your account. Prompts and selected images are sent to Flare.\n\n**Rates (AI credits per 1 million tokens):**\n- **Text tokens:** 500 input / 0 output\n- **Image tokens:** 800 input / 3,000 output\n\nThese charges are in addition to the conversation model. Rates may change; these are token rates, not per-image prices."
 		],
 		"markdownDescription": "Selects the model Copilot uses to generate and edit images, or turns image generation off. Each model lists its rates. Account access and tool permissions still apply, and choosing **Off** prevents future image tool calls.",
 		"default": "gpt-image-2.5-flare",
 		"scope": 1,
-		"tags": [
-			"preview",
-			"experimental",
-			"onExP"
-		],
 		"experiment": {
 			"mode": "auto"
 		},
@@ -23261,17 +23438,16 @@
 			"id": "chatSidebar",
 			"title": "Chat"
 		},
-		"restricted": false
+		"restricted": false,
+		"tags": [
+			"onExP"
+		]
 	},
 	"chat.copilot.imageGeneration.watermark": {
 		"type": "boolean",
 		"markdownDescription": "Request a visible \"Made with AI\" label on images generated or edited by Copilot. Applies to new and existing Copilot sessions without enabling image generation. Labels are generated by the image model and are not guaranteed. Turning this off does not remove existing labels from input images.",
 		"default": false,
 		"scope": 1,
-		"tags": [
-			"preview",
-			"experimental"
-		],
 		"agentHost": {
 			"key": "imageGenerationWatermark"
 		},
@@ -24589,7 +24765,7 @@
 			"Show a banner at the top of the page that describes the Agents window next to a picture of it, with a button that opens it."
 		],
 		"description": "Controls which graphic explains the Agents window on the Welcome page. Graphics are only shown when signed in.",
-		"default": "windowComparison",
+		"default": "banner",
 		"tags": [
 			"experimental",
 			"onExP"
@@ -25263,6 +25439,111 @@
 		"scope": 4,
 		"restricted": false
 	},
+	"chat.nextActionPrediction.enabled": {
+		"type": "boolean",
+		"default": false,
+		"disallowConfigurationDefault": true,
+		"description": "Suggest the next message or a correction in Copilot agent sessions. Suggestions can draw on your other chats. When enabled, also shares with the Copilot runtime the unsent drafts of participating Copilot chats and, from other agents' chats in the same agent host updated in the last 7 days, their titles, repositories and branches and their first and last three exchanges: your messages and the agent's final replies.",
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced"
+		],
+		"agentHost": {
+			"key": "nextActionPredictionEnabled"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.nextActionPrediction.notifications.enabled": {
+		"type": "boolean",
+		"markdownDescription": "Call you from outside VS Code (window attention and an OS notification) when Next Action Prediction suggests a course correction while a session works. Follows `#chat.notifyWindowOnConfirmation#`.",
+		"default": true,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.nextActionPrediction.workiq.enabled": {
+		"type": "boolean",
+		"default": false,
+		"description": "Include your Teams chats, meetings, mail and documents through Work IQ.",
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced"
+		],
+		"agentHost": {
+			"key": "nextActionPredictionWorkIq"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.nextActionPrediction.harness.answerQuestions": {
+		"type": "boolean",
+		"markdownDescription": "In autopilot, let Next Action Prediction answer the agent's questions with the reply it predicts for you, instead of telling the agent you are away. Copilot sessions in the agent host only.",
+		"default": false,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced"
+		],
+		"agentHost": {
+			"key": "nextActionPredictionHarnessAnswerQuestions"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.nextActionPrediction.harness.applySteers": {
+		"type": "boolean",
+		"markdownDescription": "In autopilot, let Next Action Prediction send its suggested corrections to the running agent itself. Copilot sessions in the agent host only.",
+		"default": false,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced"
+		],
+		"agentHost": {
+			"key": "nextActionPredictionHarnessApplySteers"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.levelUp.enabled": {
+		"type": "boolean",
+		"default": true,
+		"scope": 1,
+		"description": "Controls whether Level Up with Copilot, a guide to techniques for working with agents, replaces the Copilot walkthrough on the Welcome page and shows in the Copilot status dashboard.",
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"section": {
+			"id": "chatSidebar"
+		},
+		"restricted": false
+	},
 	"chat.planAwareness.enabled": {
 		"type": "boolean",
 		"default": false,
@@ -25409,14 +25690,13 @@
 		],
 		"enumDescriptions": [
 			"Allow remote connections through a secure Dev Tunnel from VS Code or a browser.",
-			"Register this machine as a GitHub environment for remote agent access (preview). Remote clients receive trusted-owner access to sessions, tools, and workspace resources. Session actions are mirrored to GitHub for catalog and history storage. Conversation content is not end-to-end encrypted."
+			"Register this machine as a GitHub environment for remote agent access. Remote clients receive trusted-owner access to sessions, tools, and workspace resources. Session actions are mirrored to GitHub for catalog and history storage. Conversation content is not end-to-end encrypted."
 		],
 		"description": "Choose the connection method used by Allow Remote Connections. Selecting a method in the Remote Connections menu updates this setting and enables sharing. Selecting Off disables sharing without changing the preferred method. Changing this setting directly turns sharing off.",
 		"default": "devTunnel",
 		"scope": 1,
 		"restricted": true,
 		"tags": [
-			"preview",
 			"advanced"
 		],
 		"section": {}
@@ -25473,17 +25753,17 @@
 		"scope": 1,
 		"restricted": true,
 		"tags": [
-			"preview",
-			"advanced",
-			"onExP"
+			"advanced"
 		],
-		"experiment": {
-			"mode": "auto"
-		},
 		"policy": {
 			"name": "ChatAgentHostGitHubEnvironments",
 			"category": "InteractiveSession",
 			"minimumVersion": "1.144",
+			"managedSettings": {
+				"remoteControl.mode": {
+					"type": "string"
+				}
+			},
 			"localization": {
 				"description": {
 					"key": "githubEnvironments.enabled.policy",
@@ -26195,9 +26475,13 @@
 		"default": false,
 		"scope": 2,
 		"tags": [
-			"experimental"
+			"experimental",
+			"onExP"
 		],
-		"description": "Allows scheduled automations to run in the background on supported Agent Hosts, using cached authentication when available. Disabling does not stop connected automations or manual runs.",
+		"description": "Keeps supported Agent Host servers running while scheduled automation work remains, even without a connected client. Disabling restores normal idle shutdown without stopping connected automations or manual runs.",
+		"experiment": {
+			"mode": "auto"
+		},
 		"agentHost": {
 			"key": "automationsRunInBackground"
 		},
@@ -26217,6 +26501,27 @@
 		],
 		"experiment": {
 			"mode": "auto"
+		},
+		"section": {
+			"id": "chat"
+		},
+		"restricted": false
+	},
+	"chat.automations.githubEnvironments.enabled": {
+		"type": "boolean",
+		"default": false,
+		"scope": 2,
+		"description": "Enables managing automations on computers shared through GitHub Environments when the host advertises compatible Automation support. On a computer that shares its Agent Host, this setting also controls whether clients connected through GitHub Environments may manage automations there. Requires Automations to be enabled. This setting does not grant execution credentials or stop schedules already running on the host when disabled.",
+		"tags": [
+			"experimental",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"agentHost": {
+			"key": "githubEnvironmentAutomationsEnabled",
+			"scope": "local"
 		},
 		"section": {
 			"id": "chat"
@@ -26421,6 +26726,23 @@
 		],
 		"ignoreSync": true,
 		"section": {},
+		"restricted": false
+	},
+	"chat.experimental.agentFeedback.enabled": {
+		"type": "boolean",
+		"default": false,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"description": "Controls whether you can add feedback for the agent to the files that the chat shown in an editor window changed, as you can in the Agents window.",
+		"section": {
+			"id": "chat"
+		},
 		"restricted": false
 	},
 	"sessions.diffEditor.wordWrap": {
@@ -29765,7 +30087,7 @@
 			"advanced-external",
 			"advanced-wasm"
 		],
-		"default": "advanced",
+		"default": "advanced-wasm",
 		"markdownEnumDescriptions": [
 			"Uses the legacy diffing algorithm.",
 			"Uses the advanced diffing algorithm.",
@@ -29790,7 +30112,7 @@
 		"tags": [
 			"experimental"
 		],
-		"description": "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, and the views pinned to them. Changes made while a named layout is active are saved into that layout.",
+		"markdownDescription": "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, the views pinned to them, and the layout settings that it changes, such as whether editors show tabs. Changes made while a named layout is active are saved into that layout. While enabled, the layout control in the title bar is a single button with a menu of the layouts, in place of what `#workbench.layoutControl.type#` configures.",
 		"section": {
 			"id": "workbench",
 			"title": "Workbench",
@@ -53720,6 +54042,7 @@
 			"default": "view",
 			"readOnly": true
 		},
+		"layoutOverridable": true,
 		"section": {
 			"id": "terminal",
 			"title": "Integrated Terminal",
@@ -62099,7 +62422,7 @@
 		],
 		"markdownDescription": "Allow the sandboxed process to reach hosts on the local network. Windows needs this on when a proxy, host rules, or credential masking is used: it reaches the local listener over host loopback, and a sandboxed command will not launch without it. The local proxy checks destination addresses for direct connections. An upstream proxy resolves its own destinations.",
 		"type": "boolean",
-		"default": false,
+		"default": true,
 		"restricted": true,
 		"section": {
 			"id": "terminal",
@@ -65150,6 +65473,20 @@
 		"scope": 5,
 		"restricted": false
 	},
+	"accessibility.verbosity.chatLevelUp": {
+		"description": "Provide information about how to access the Level Up with Copilot accessibility help menu when it is focused.",
+		"type": "boolean",
+		"default": true,
+		"tags": [
+			"accessibility"
+		],
+		"section": {
+			"id": "accessibility",
+			"title": "Accessibility"
+		},
+		"scope": 5,
+		"restricted": false
+	},
 	"accessibility.accessibleView.closeOnKeyPress": {
 		"markdownDescription": "On keypress, close the Accessible View and focus the element from which it was invoked.",
 		"type": "boolean",
@@ -65371,6 +65708,20 @@
 		"scope": 5,
 		"restricted": false
 	},
+	"accessibility.verbosity.mcpServersPanel": {
+		"description": "Provide information about how to access accessibility help when the MCP Servers panel of the Agents window is focused.",
+		"type": "boolean",
+		"default": true,
+		"tags": [
+			"accessibility"
+		],
+		"section": {
+			"id": "accessibility",
+			"title": "Accessibility"
+		},
+		"scope": 5,
+		"restricted": false
+	},
 	"accessibility.verbosity.connectionDiagnostics": {
 		"description": "Provide information about how to access connection diagnostics accessibility help when the report is focused.",
 		"type": "boolean",
@@ -65387,6 +65738,20 @@
 	},
 	"accessibility.verbosity.sessionPorts": {
 		"description": "Provide information about how to access the accessibility help of the forwarded ports of a session when they are focused.",
+		"type": "boolean",
+		"default": true,
+		"tags": [
+			"accessibility"
+		],
+		"section": {
+			"id": "accessibility",
+			"title": "Accessibility"
+		},
+		"scope": 5,
+		"restricted": false
+	},
+	"accessibility.verbosity.sessionDesktop": {
+		"description": "Provide information about how to access the accessibility help of the Desktop editor of a session when it is focused.",
 		"type": "boolean",
 		"default": true,
 		"tags": [
@@ -68021,6 +68386,7 @@
 		"default": "auto",
 		"scope": 1,
 		"markdownDescription": "Adjust when the custom title bar should be shown. The custom title bar can be hidden when in full screen mode with `windowed`. The custom title bar can only be hidden in non full screen mode with `never` when `#window.titleBarStyle#` is set to `native`.",
+		"layoutOverridable": true,
 		"section": {
 			"id": "window",
 			"title": "Window",
@@ -68296,6 +68662,22 @@
 			"title": "Telemetry",
 			"order": 1
 		}
+	},
+	"sessions.sessionDesktop.enabled": {
+		"type": "boolean",
+		"default": false,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"advanced",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"markdownDescription": "Show Desktop for sessions that support desktop preview. You can also interact with the desktop if the session supports it. Cloud sandboxes require `#chat.agentHost.cloudSandbox.portForwarding.enabled#`.",
+		"section": {},
+		"restricted": false
 	},
 	"issueReporter.additionalRepositories": {
 		"type": "array",
@@ -68696,7 +69078,7 @@
 	},
 	"workbench.browser.userAgent": {
 		"type": "string",
-		"default": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) code-oss-dev/1.150.0 Chrome/150.0.7871.250 Electron/43.8.13 Safari/537.36",
+		"default": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) code-oss-dev/1.151.0 Chrome/150.0.7871.250 Electron/43.8.13 Safari/537.36",
 		"markdownDescription": "The user agent used by the Integrated Browser. Device emulation overrides this value.",
 		"scope": 4,
 		"section": {
@@ -68836,6 +69218,24 @@
 			"mode": "auto"
 		},
 		"description": "Controls whether the Remote Connections button shows how many other devices are connected while this computer is shared.",
+		"section": {
+			"id": "chatSidebar",
+			"title": "Chat"
+		},
+		"restricted": false
+	},
+	"chat.remoteConnections.offerDevTunnel": {
+		"type": "boolean",
+		"default": true,
+		"scope": 1,
+		"tags": [
+			"experimental",
+			"onExP"
+		],
+		"experiment": {
+			"mode": "auto"
+		},
+		"description": "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. When off, they show a switch that shares this computer as a GitHub environment, and turning it off also stops a Dev Tunnel that shares this computer.",
 		"section": {
 			"id": "chatSidebar",
 			"title": "Chat"
@@ -69007,6 +69407,100 @@
 		},
 		"restricted": false
 	},
+	"terminal.integrated.defaultProfile.linux": {
+		"restricted": true,
+		"markdownDescription": "The default terminal profile on Linux.",
+		"type": [
+			"string",
+			"null"
+		],
+		"default": null,
+		"section": {
+			"id": "terminal",
+			"title": "Integrated Terminal",
+			"order": 100
+		},
+		"scope": 4
+	},
+	"terminal.integrated.defaultProfile.osx": {
+		"restricted": true,
+		"markdownDescription": "The default terminal profile on macOS.",
+		"type": [
+			"string",
+			"null"
+		],
+		"default": null,
+		"enum": [
+			null,
+			"bash",
+			"csh",
+			"dash",
+			"ksh",
+			"sh",
+			"tcsh",
+			"zsh",
+			"fish",
+			"JavaScript Debug Terminal",
+			"Agent Host (This Computer)"
+		],
+		"markdownEnumDescriptions": [
+			"Automatically detect the default",
+			"$(terminal-bash) bash\n- path: /bin/bash\n- args: ['-l']",
+			"$(terminal) csh\n- path: /bin/csh",
+			"$(terminal) dash\n- path: /bin/dash",
+			"$(terminal) ksh\n- path: /bin/ksh",
+			"$(terminal) sh\n- path: /bin/sh",
+			"$(terminal) tcsh\n- path: /bin/tcsh",
+			"$(terminal) zsh\n- path: /bin/zsh\n- args: ['-l']",
+			"$(terminal) fish\n- path: /opt/homebrew/bin/fish\n- args: ['-l']",
+			"$($(debug)) JavaScript Debug Terminal\n- extensionIdentifier: ms-vscode.js-debug",
+			"$(remote) Agent Host (This Computer)\n- extensionIdentifier: vscode.agent-host-terminal"
+		],
+		"section": {
+			"id": "terminal",
+			"title": "Integrated Terminal",
+			"order": 100
+		},
+		"scope": 4
+	},
+	"terminal.integrated.defaultProfile.windows": {
+		"restricted": true,
+		"markdownDescription": "The default terminal profile on Windows.",
+		"type": [
+			"string",
+			"null"
+		],
+		"default": null,
+		"section": {
+			"id": "terminal",
+			"title": "Integrated Terminal",
+			"order": 100
+		},
+		"scope": 4
+	},
+	"window.newWindowProfile": {
+		"type": [
+			"string",
+			"null"
+		],
+		"default": null,
+		"enum": [
+			"Default",
+			null
+		],
+		"enumItemLabels": [
+			"",
+			"Active Window"
+		],
+		"description": "Specifies the profile to use when opening a new window. If a profile name is provided, the new window will use that profile. If no profile name is provided, the new window will use the profile of the active window or the Default profile if no active window exists.",
+		"scope": 1,
+		"section": {
+			"id": "window",
+			"title": "Window",
+			"order": 8
+		},
+		"restricted": false
+	},
 	"workbench.editor.autoLockGroups": {
 		"type": "object",
 		"description": "If an editor matching one of the listed types is opened as the first in an editor group and more than one group is open, the group is automatically locked. Locked groups will only be used for opening editors when explicitly chosen by a user gesture (for example drag and drop), but not by default. Consequently, the active editor in a locked group is less likely to be replaced accidentally with a different editor.",
@@ -69050,6 +69544,11 @@
 				"type": "boolean",
 				"default": false,
 				"description": "Audio Preview"
+			},
+			"workbench.editor.agentSessions.desktop": {
+				"type": "boolean",
+				"default": false,
+				"description": "Desktop"
 			},
 			"workbench.editor.browser": {
 				"type": "boolean",
@@ -69151,6 +69650,7 @@
 			"imagePreview.previewEditor": false,
 			"vscode.videoPreview": false,
 			"vscode.audioPreview": false,
+			"workbench.editor.agentSessions.desktop": false,
 			"workbench.editor.browser": false,
 			"notebookOutputEditor": false,
 			"repl": false,
@@ -69313,100 +69813,6 @@
 			"id": "workbench",
 			"title": "Workbench",
 			"order": 7
-		},
-		"restricted": false
-	},
-	"terminal.integrated.defaultProfile.linux": {
-		"restricted": true,
-		"markdownDescription": "The default terminal profile on Linux.",
-		"type": [
-			"string",
-			"null"
-		],
-		"default": null,
-		"section": {
-			"id": "terminal",
-			"title": "Integrated Terminal",
-			"order": 100
-		},
-		"scope": 4
-	},
-	"terminal.integrated.defaultProfile.osx": {
-		"restricted": true,
-		"markdownDescription": "The default terminal profile on macOS.",
-		"type": [
-			"string",
-			"null"
-		],
-		"default": null,
-		"enum": [
-			null,
-			"bash",
-			"csh",
-			"dash",
-			"ksh",
-			"sh",
-			"tcsh",
-			"zsh",
-			"fish",
-			"JavaScript Debug Terminal",
-			"Agent Host (This Computer)"
-		],
-		"markdownEnumDescriptions": [
-			"Automatically detect the default",
-			"$(terminal-bash) bash\n- path: /bin/bash\n- args: ['-l']",
-			"$(terminal) csh\n- path: /bin/csh",
-			"$(terminal) dash\n- path: /bin/dash",
-			"$(terminal) ksh\n- path: /bin/ksh",
-			"$(terminal) sh\n- path: /bin/sh",
-			"$(terminal) tcsh\n- path: /bin/tcsh",
-			"$(terminal) zsh\n- path: /bin/zsh\n- args: ['-l']",
-			"$(terminal) fish\n- path: /opt/homebrew/bin/fish\n- args: ['-l']",
-			"$($(debug)) JavaScript Debug Terminal\n- extensionIdentifier: ms-vscode.js-debug",
-			"$(remote) Agent Host (This Computer)\n- extensionIdentifier: vscode.agent-host-terminal"
-		],
-		"section": {
-			"id": "terminal",
-			"title": "Integrated Terminal",
-			"order": 100
-		},
-		"scope": 4
-	},
-	"terminal.integrated.defaultProfile.windows": {
-		"restricted": true,
-		"markdownDescription": "The default terminal profile on Windows.",
-		"type": [
-			"string",
-			"null"
-		],
-		"default": null,
-		"section": {
-			"id": "terminal",
-			"title": "Integrated Terminal",
-			"order": 100
-		},
-		"scope": 4
-	},
-	"window.newWindowProfile": {
-		"type": [
-			"string",
-			"null"
-		],
-		"default": null,
-		"enum": [
-			"Default",
-			null
-		],
-		"enumItemLabels": [
-			"",
-			"Active Window"
-		],
-		"description": "Specifies the profile to use when opening a new window. If a profile name is provided, the new window will use that profile. If no profile name is provided, the new window will use the profile of the active window or the Default profile if no active window exists.",
-		"scope": 1,
-		"section": {
-			"id": "window",
-			"title": "Window",
-			"order": 8
 		},
 		"restricted": false
 	}

@@ -1,5 +1,6 @@
-//! The line diff of `editor/common/diff` (VS Code 1.147.0): `DefaultLinesDiffComputer` ("advanced") with its
-//! sequence algorithms, heuristics and moved-line detection. Columns count chars where upstream counts UTF-16 units.
+//! The line diff of `editor/common/diff` (VS Code 1.151.0): `ExternalLinesDiffComputer` (the package) and
+//! `DefaultLinesDiffComputer` ("advanced") share their sequence algorithms, heuristics and moved-line detection.
+//! Columns count chars where upstream counts UTF-16 units.
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +15,7 @@ mod string_diff;
 mod tests;
 
 pub use algorithms::Timeout;
-pub use computer::{compute_diff, verify_lines_diff, DiffOptions, LinesDiff, MovedText, Validity};
+pub use computer::{compute_diff, verify_lines_diff, DiffAlgorithm, DiffOptions, LinesDiff, MovedText, Validity};
 pub use string_diff::string_diff;
 
 use std::fmt;

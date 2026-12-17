@@ -222,6 +222,22 @@
 		"key": "activeWebviewPanelId"
 	},
 	{
+		"key": "agentFeedbackEditor.hasActiveSessionAgentFeedback",
+		"type": "boolean"
+	},
+	{
+		"key": "agentFeedbackEditor.hasSession",
+		"type": "boolean"
+	},
+	{
+		"key": "agentFeedbackEditor.hasSessionComments",
+		"type": "boolean"
+	},
+	{
+		"key": "agentFeedbackEditor.hasUnsubmittedAgentFeedback",
+		"type": "boolean"
+	},
+	{
 		"type": "boolean",
 		"description": "Whether Agent Host features are available and AI features are enabled in this window.",
 		"key": "agentHostEnabled"
@@ -371,6 +387,10 @@
 	},
 	{
 		"key": "allWalkthroughsHidden",
+		"type": "boolean"
+	},
+	{
+		"key": "appearanceCustomizationHexInputFocus",
 		"type": "boolean"
 	},
 	{
@@ -1237,6 +1257,11 @@
 		"type": "boolean",
 		"description": "True when the chat is in a contributed chat session that has available 'models' to display.",
 		"key": "chatSessionHasModels"
+	},
+	{
+		"type": "boolean",
+		"description": "True when the chat widget's session has a suggested draft in its pending list.",
+		"key": "chatSessionHasSuggestedRequest"
 	},
 	{
 		"type": "boolean",
@@ -4007,6 +4032,10 @@
 		"type": "string"
 	},
 	{
+		"key": "sessionActivityBarFloating",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionActivityBarSize",
 		"type": "string"
 	},
@@ -4094,6 +4123,11 @@
 	},
 	{
 		"key": "sessionComparisonResultFocused",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionDesktopEditorFocused",
+		"description": "Whether focus is in the Desktop editor.",
 		"type": "boolean"
 	},
 	{
@@ -4380,6 +4414,16 @@
 		"type": "string"
 	},
 	{
+		"type": "array",
+		"description": "The provider IDs of the sessions of remotes that are or can be shared as GitHub environments.",
+		"key": "sessions.continuableRemoteProviderIds"
+	},
+	{
+		"type": "array",
+		"description": "The session types of the sessions of remotes that are or can be shared as GitHub environments.",
+		"key": "sessions.continuableRemoteSessionTypes"
+	},
+	{
 		"key": "sessions.createPullRequestFocused",
 		"type": "boolean"
 	},
@@ -4433,10 +4477,6 @@
 	},
 	{
 		"key": "sessions.isAgentHostSession",
-		"type": "boolean"
-	},
-	{
-		"key": "sessions.isMergeBaseBranchProtected",
 		"type": "boolean"
 	},
 	{
@@ -4551,6 +4591,10 @@
 	},
 	{
 		"key": "sessionsList.focusedGroup",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsListNestedStatusEnabled",
 		"type": "boolean"
 	},
 	{

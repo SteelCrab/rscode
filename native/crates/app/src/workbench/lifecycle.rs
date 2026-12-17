@@ -120,6 +120,8 @@ impl Workbench {
         let veto = self.veto_shutdown(reason, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if veto.await == Ok(false) {
+                let Ok(drain) = workbench.update(cx, |workbench, cx| workbench.drain_extension_locks(cx)) else { return };
+                drain.await;
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     workbench.will_save_state();
                     let window_count = cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count();
@@ -137,6 +139,7 @@ impl Workbench {
         self.save_editor_part_state();
         self.save_suggest_memory();
         self.save_code_lens_cache();
+        self.save_pending_comments();
     }
 
     /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is
@@ -173,8 +176,25 @@ impl Workbench {
             return receiver;
         }
         let (message, detail) = save_confirm_text(names);
-        let save = if names.len() > 1 { "Save All" } else { "Save" };
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[save, "Don't Save", "Cancel"], None, cx);
+        let save = if names.len() > 1 {
+            crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#saveAll"), "&&Save All")
+        } else {
+            crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#save"), "&&Save")
+        };
+        let answer = dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &[
+                &save,
+                &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#dontSave"), "Do&&n't Save"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            None,
+            cx,
+        );
         cx.background_executor()
             .spawn(async move {
                 let result = match answer.await {
@@ -197,12 +217,16 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
         windows.sort_by_key(|handle| handle.window_id().as_u64());
         windows
     });
-    for handle in windows.unwrap_or_default() {
+    let windows = windows.unwrap_or_default();
+    for handle in &windows {
         let Ok(veto) = handle.update(cx, |workbench, window, cx| workbench.veto_shutdown(ShutdownReason::Quit, window, cx)) else { continue };
         if veto.await.unwrap_or(true) {
             return false;
         }
     }
+    // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
+    let drains = windows.into_iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
+    futures::future::join_all(drains).await;
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
         save_windows_state(cx);
@@ -265,7 +289,19 @@ async fn confirm_before_close(workbench: &WeakEntity<Workbench>, keyboard: bool,
         if !asks_before_close(&workbench.setting("window.confirmBeforeClose"), keyboard) {
             return None;
         }
-        Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Are you sure you want to close the window?", None, &["Close Window", "Cancel"], Some("Do not ask me again"), cx))
+        Some(dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Info,
+            &crate::nls::localize_key(Some("vs/workbench/browser/window#closeWindowMessage"), "Are you sure you want to close the window?"),
+            None,
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/browser/window#closeWindowButtonLabel"), "&&Close Window"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            Some(&crate::nls::localize_key(Some("vs/workbench/browser/window#doNotAskAgain"), "Do not ask me again")),
+            cx,
+        ))
     });
     let Ok(Some(answer)) = asked else { return true };
     let Ok((button, checked)) = answer.await else { return false };
@@ -281,7 +317,19 @@ async fn confirm_before_quit(workbench: &WeakEntity<Workbench>, keyboard: bool, 
         if !asks_before_close(&workbench.setting("window.confirmBeforeClose"), keyboard) {
             return None;
         }
-        Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Are you sure you want to quit?", None, &["Quit", "Cancel"], None, cx))
+        Some(dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Info,
+            &crate::nls::localize_key(Some("vs/platform/menubar/electron-main/menubar#quitMessageMac"), "Are you sure you want to quit?"),
+            None,
+            &[
+                &crate::nls::localize_key(Some("vs/platform/menubar/electron-main/menubar#quit"), "&&Quit"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            None,
+            cx,
+        ))
     });
     let Ok(Some(answer)) = asked else { return true };
     matches!(answer.await, Ok((0, _)))
@@ -327,9 +375,11 @@ async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reaso
 /// `showErrorDialog` after a failed backup: OK vetoes, "Quit Anyway" (or Close, Reload) goes on.
 async fn backup_failed(workbench: &WeakEntity<Workbench>, reason: ShutdownReason, cx: &mut AsyncWindowContext) -> bool {
     let force = match reason {
-        ShutdownReason::Close | ShutdownReason::Load => "Close Anyway",
-        ShutdownReason::Quit => "Quit Anyway",
-        ShutdownReason::Reload => "Reload Anyway",
+        ShutdownReason::Close | ShutdownReason::Load => {
+            crate::nls::localize_key(Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#shutdownForceClose"), "Close Anyway")
+        }
+        ShutdownReason::Quit => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#shutdownForceQuit"), "Quit Anyway"),
+        ShutdownReason::Reload => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#shutdownForceReload"), "Reload Anyway"),
     };
     let answer = workbench.update_in(cx, |workbench, window, cx| {
         // Extension development never blocks a shutdown on backups.
@@ -337,9 +387,24 @@ async fn backup_failed(workbench: &WeakEntity<Workbench>, reason: ShutdownReason
             return None;
         }
         let names = workbench.modified_working_copy_names();
-        let advice = "Try saving or reverting the editors with unsaved changes first and then try again.";
+        let advice = crate::nls::localize_key(
+            Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#backupErrorDetails"),
+            "Try saving or reverting the editors with unsaved changes first and then try again.",
+        );
         let detail = format!("{}\n{advice}", file_names_message(&names));
-        Some(dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The following editors with unsaved changes could not be saved to the backup location.", Some(&detail), &["OK", force], None, cx))
+        Some(dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Refuse,
+            PromptLevel::Critical,
+            &crate::nls::localize_key(
+                Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#backupTrackerBackupFailed"),
+                "The following editors with unsaved changes could not be saved to the backup location.",
+            ),
+            Some(&detail),
+            &[&crate::nls::localize_key(Some("vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker#ok"), "&&OK"), &force],
+            None,
+            cx,
+        ))
     });
     let Ok(Some(answer)) = answer else { return false };
     !matches!(answer.await, Ok((1, _)))

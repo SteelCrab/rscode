@@ -1,4 +1,4 @@
-// Webview view checks run by `FIXTURE=webview-view-tests port/tools/webview-check`. A contributed Explorer view
+// Webview view checks run by `FIXTURE=webview-view-tests port/tools/extensions/webview-check`. A contributed Explorer view
 // starts collapsed (viewsExtensionPoint.ts `showCollapsed`), so nothing resolves until `<id>.focus` expands it.
 const assert = require('assert');
 const vscode = require('vscode');

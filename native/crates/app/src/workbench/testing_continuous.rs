@@ -2,7 +2,7 @@
 //! Each profile of a continuous run is one `$startContinuousRun` request (testServiceImpl.ts `startContinuousRun`)
 //! that stays open until the run stops.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
@@ -152,7 +152,7 @@ impl Workbench {
 
     /// testingContextKeys.ts: `isContinuousModeOn` (a run for every test) and testProfileService.ts's
     /// `supportsContinuousRun` capability of all profiles.
-    pub(super) fn testing_continuous_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_continuous_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("testing.isContinuousModeOn".into(), json!(self.testing.is_continuous_for("")));
         context.insert("testing.supportsContinuousRun".into(), json!(self.testing.profiles.iter().any(|profile| profile.supports_continuous_run)));
     }
@@ -216,7 +216,7 @@ impl Workbench {
         let mut actions = Vec::new();
         for &group in &groups {
             if groups.len() > 1 {
-                actions.push(MenuAction::Command { id: String::new(), title: group_name(group).unwrap_or_default().into(), enabled: false, checked: false, alt: None });
+                actions.push(MenuAction::Command { id: String::new(), title: group_name(group).unwrap_or_default(), enabled: false, checked: false, alt: None });
             }
             for profile in profiles.iter().filter(|profile| profile.group == group) {
                 let key = (profile.controller_id.clone(), profile.profile_id);
@@ -273,7 +273,7 @@ impl Workbench {
         let target = if test_id.is_empty() { controller.as_str() } else { test_id };
         let exclude: Vec<&String> = self.testing.excluded.iter().filter(|id| *id != target).collect();
         let request = json!([{ "excludeExtIds": exclude, "profileId": profile_id, "controllerId": controller, "testIds": [target] }]);
-        let trust = self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx);
+        let trust = self.request_workspace_trust(&json!({ "message": crate::nls::localize_key(Some("vs/workbench/contrib/testing/common/testServiceImpl#testTrust"), "Running tests may execute code in your workspace.").into_owned() }), window, cx);
         cx.spawn(async move |this, cx| {
             let trusted = match trust {
                 Outcome::Ready(answer) => matches!(answer, Ok(Value::Bool(true))),
@@ -286,7 +286,7 @@ impl Workbench {
             let Ok(Ok(answers)) = reply.await else { return };
             let errors: Vec<&str> = answers.as_array().into_iter().flatten().filter_map(|answer| answer["error"].as_str()).collect();
             if !errors.is_empty() {
-                let message = format!("An error occurred attempting to run tests: {}", errors.join(" "));
+                let message = crate::nls::localize_args("vs/workbench/contrib/testing/common/testServiceImpl#testError", "An error occurred attempting to run tests: {0}", &[&errors.join(" ")]);
                 let _ = this.update(cx, |workbench, cx| {
                     workbench.notify_error(message);
                     cx.notify();
@@ -314,7 +314,7 @@ impl Workbench {
             items.push((profile.clone(), controller));
         }
         if items.is_empty() {
-            self.notify(Notification::new(Severity::Info, "No test continuous run-enabled profiles were found"));
+            self.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.noProfiles"), "No test continuous run-enabled profiles were found").into_owned()));
             return Task::ready(Vec::new());
         }
         let key = |profile: &Profile| (profile.controller_id.clone(), profile.profile_id);
@@ -327,7 +327,7 @@ impl Workbench {
         let mut entries = Vec::new();
         for (index, item) in items.iter().enumerate() {
             if index == 0 || items[index - 1].0.group != item.0.group {
-                entries.push(Entry::Separator(group_name(item.0.group).map(str::to_owned)));
+                entries.push(Entry::Separator(group_name(item.0.group)));
             }
             let description = (!item.1.is_empty()).then(|| item.1.clone());
             entries.push(Entry::Item(Item { handle: index as i64, label: label(item), description, picked: last_run.contains(&item.0.profile_id), ..Item::default() }));
@@ -335,7 +335,7 @@ impl Workbench {
         let profiles: Vec<ProfileKey> = items.iter().map(|(profile, _)| key(profile)).collect();
         let (sender, receiver) = futures::channel::oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some("Select profiles to run when files change:".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.selectContinuousProfiles"), "Select profiles to run when files change:").into_owned());
         input.can_select_many = true;
         input.set_items(entries);
         input.select_picked_items();
@@ -350,11 +350,11 @@ impl Workbench {
 }
 
 /// constants.ts `testConfigurationGroupNames`.
-pub(super) fn group_name(group: u64) -> Option<&'static str> {
+pub(super) fn group_name(group: u64) -> Option<String> {
     match group {
-        GROUP_RUN => Some("Run"),
-        GROUP_DEBUG => Some("Debug"),
-        GROUP_COVERAGE => Some("Coverage"),
+        GROUP_RUN => Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/common/constants#testGroup.run"), "Run").into_owned()),
+        GROUP_DEBUG => Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/common/constants#testGroup.debug"), "Debug").into_owned()),
+        GROUP_COVERAGE => Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/common/constants#testGroup.coverage"), "Coverage").into_owned()),
         _ => None,
     }
 }
@@ -473,7 +473,7 @@ mod tests {
         let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN)], cx);
         let state = |cx: &mut gpui::VisualTestContext| {
             workbench.read_with(cx, |workbench, _| {
-                let mut context = std::collections::HashMap::new();
+                let mut context = crate::contextkey::KeyContext::default();
                 workbench.testing_continuous_context(&mut context);
                 (workbench.testing_badge(), context["testing.isContinuousModeOn"] == true)
             })

@@ -80,11 +80,11 @@ Place each view next to the text it supports.
 
 Name the check that proves each claim, as AGENTS.md asks. Add these when the change touches their area:
 
-- tests: `port/tools/cargo-test -p <crate> <filter>`, with the test that failed before the change and passes after it;
-- extension host or API: the `port/tools/api-tests` and `port/tools/extension-tests` counts, before and after;
+- tests: `port/tools/checks/cargo-test -p <crate> <filter>`, with the test that failed before the change and passes after it;
+- extension host or API: the `port/tools/extensions/api-tests` and `port/tools/extensions/extension-tests` counts, before and after;
 - a hot path (`docs/performance.md`): its gate numbers, before and after;
-- render output: `port/tools/pixel-check` or `port/tools/ui-pair`. For a visual change, take screenshots and list their paths in the report so the user can attach them, because `gh` cannot upload images;
-- the ledger: the rows whose status changed, and `bun port/tools/ledger-check.ts` passing.
+- render output: `port/tools/ui/pixel-check` or `port/tools/ui/ui-pair`. For a visual change, take screenshots and list their paths in the report so the user can attach them, because `gh` cannot upload images;
+- the ledger: the rows whose status changed, and `bun port/tools/ledger/ledger-check.ts` passing.
 
 ### Merge Danger
 

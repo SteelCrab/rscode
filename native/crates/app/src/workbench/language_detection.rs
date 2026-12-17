@@ -43,6 +43,7 @@ pub(super) enum Detection {
 }
 
 struct Worker {
+    _job: exthost::BackgroundJob,
     stdin: ChildStdin,
     pending: Pending,
     next_id: u64,
@@ -59,7 +60,7 @@ impl Workbench {
                 let _ = workbench.update(cx, |workbench, cx| match workbench.detected_language(detection) {
                     Some(language) if workbench.editors.model(&scheme, &path).is_some() => workbench.set_model_language(&scheme, &path, &language, cx),
                     Some(_) => {}
-                    None => workbench.notify_warning("Unable to detect editor language"),
+                    None => workbench.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/languageDetection/browser/languageDetection.contribution#noDetection"), "Unable to detect editor language")),
                 });
             })
             .detach();
@@ -208,7 +209,7 @@ impl Workbench {
     /// The compact `$(lightbulb-autofix)` entry right of the language entry; a click runs `editor.detectLanguage`.
     pub(super) fn language_detection_status_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
         let language = self.language_detection.offered.as_ref()?;
-        let tooltip = format!("Accept Detected Language: {}", self.languages.name(language));
+        let tooltip = accept_detected_language_label(&self.languages.name(language));
         let tooltip = self.keybindings.resolver.append_keybinding(&tooltip, DETECT_COMMAND, &HashMap::new());
         let item = div()
             .id("status-language-detection")
@@ -226,6 +227,11 @@ impl Workbench {
     }
 }
 
+/// languageDetection.contribution.ts `status.autoDetectLanguage`.
+fn accept_detected_language_label(name: &str) -> String {
+    crate::nls::localize_args("vs/workbench/contrib/languageDetection/browser/languageDetection.contribution#status.autoDetectLanguage", "Accept Detected Language: {0}", &[name])
+}
+
 /// The Bun worker over `@vscode/vscode-languagedetection` in the app's node_modules; a thread hands its answers to
 /// the waiting requests.
 fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
@@ -238,8 +244,7 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    exthost::hide_console(&mut command);
-    let mut child = command.spawn()?;
+    let (mut child, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
     let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
     let pending: Pending = Arc::default();
@@ -253,7 +258,7 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
         }
         let _ = child.wait();
     });
-    Ok(Worker { stdin, pending, next_id: 0 })
+    Ok(Worker { _job, stdin, pending, next_id: 0 })
 }
 
 #[cfg(test)]
@@ -286,5 +291,35 @@ mod tests {
         cx.run_until_parked();
         let scheduled = workbench.read_with(cx, |workbench, _| workbench.language_detection.auto_detect.contains_key(&("untitled".to_owned(), untitled.clone())));
         assert!(scheduled, "the hidden untitled model's edit schedules its detection");
+    }
+
+    /// languageDetection.contribution.ts `status.autoDetectLanguage`.
+    #[test]
+    fn the_accept_detected_language_label_follows_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/languageDetection/browser/languageDetection.contribution": { "status.autoDetectLanguage": "Erkannte Sprache übernehmen: {0}" },
+        }));
+        assert_eq!(accept_detected_language_label("Python"), "Erkannte Sprache übernehmen: Python");
+    }
+
+    /// languageDetection.contribution.ts `noDetection`: a detection with no language warns by its key.
+    #[gpui::test]
+    fn a_failed_detection_warns_in_the_display_language(cx: &mut gpui::TestAppContext) {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/languageDetection/browser/languageDetection.contribution": { "noDetection": "Editor-Sprache konnte nicht erkannt werden" },
+        }));
+        let (workbench, cx, _, _) = crate::workbench::goto_symbol::tests::open(cx, "detect-failed", "alpha");
+        workbench.update(cx, |workbench, cx| {
+            // No extension, so no language is guessed from the path and the model has nothing to detect with.
+            let untitled = PathBuf::from("Untitled-1");
+            let document = crate::editor::TextDocument::untitled(&untitled, "alpha", None, &workbench.languages, &workbench.settings.lock().unwrap());
+            let index = workbench.editors.open_model(document);
+            workbench.editors.show_model(index, true);
+            cx.notify();
+        });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(DETECT_COMMAND, Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
+        assert!(messages.contains(&"Editor-Sprache konnte nicht erkannt werden".to_owned()), "{messages:?}");
     }
 }

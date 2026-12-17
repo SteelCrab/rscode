@@ -198,11 +198,11 @@ impl Workbench {
         }
         let names: Vec<String> = folders.iter().map(|folder| folder.name.clone()).collect();
         let message = match names.as_slice() {
-            [name] => format!("Remove the folder '{name}'?"),
-            names => format!("Remove the folders {}?", names.join(", ")),
+            [name] => crate::nls::localize_args("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#confirmRemoveFolder", "Remove the folder '{0}'?", &[name]),
+            names => crate::nls::localize_args("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#confirmRemoveFolders", "Remove the folders {0}?", &[&names.join(", ")]),
         };
-        let detail = format!("{}\n\nRemoving stops them.", reasons.join("\n"));
-        let answer = dialog::show_message_box(window, dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &["Stop and Remove", "Cancel"], None, cx);
+        let detail = crate::nls::localize_args("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#confirmRemoveFoldersDetail", "{0}\n\nRemoving stops them.", &[&reasons.join("\n")]);
+        let answer = dialog::show_message_box(window, dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[&crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#stopAndRemove"), "Stop and Remove"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         Some(cx.spawn_in(window, async move |workbench, cx| {
             if !matches!(answer.await, Ok((0, _))) {
                 return false;
@@ -228,7 +228,7 @@ impl Workbench {
         let Some(folders) = updated_folders(&configured, &file, to_add, to_remove, index) else { return Ok(()) };
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().write_workspace_folders(&folders);
-        let change = change.map_err(|_| "Unable to write into workspace configuration file. Please open the file to correct errors/warnings in it and try again.".to_owned())?;
+        let change = change.map_err(|_| crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#errorInvalidTaskConfiguration"), "Unable to write into workspace configuration file. Please open the file to correct errors/warnings in it and try again.").into_owned())?;
         self.workspace_folders_changed(&change, before, Some(window), cx);
         Ok(())
     }
@@ -243,6 +243,7 @@ impl Workbench {
         let uri = |folder: &WorkspaceFolder| folder.uri().to_string(false);
         let first_changed = tree.workspace.folders.first().map(uri) != workspace.folders.first().map(uri);
         tree.workspace = workspace.clone();
+        tree.invalidate_rows();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
@@ -256,7 +257,7 @@ impl Workbench {
             self.extension_host_activated(self.extension_host_starts, cx);
         }
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
-            self.restart_extension_host("Changing workspace folders", window, cx);
+            self.restart_extension_host(&crate::nls::localize_key(Some("vs/workbench/contrib/relauncher/browser/relauncher.contribution#restartExtensionHost.reason"), "Changing workspace folders"), window, cx);
         }
         cx.notify();
     }
@@ -353,7 +354,7 @@ impl Workbench {
     /// workspacesManagementMainService.ts `doEnterWorkspace`, `storageService.switch(workspace, true)`), then the host
     /// starts again on it.
     fn enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let stopped = self.stop_extension_hosts("Opening a multi-root workspace", window, cx);
+        let stopped = self.stop_extension_hosts(&crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#restartExtensionHost.reason"), "Opening a multi-root workspace"), window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if stopped.await {
                 let _ = workbench.update_in(cx, |workbench, window, cx| workbench.do_enter_workspace(file, window, cx));
@@ -453,8 +454,8 @@ impl Workbench {
         });
         if open_elsewhere {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let detail = "The workspace is already opened in another window. Please close that window first and then try again.";
-            let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &format!("Unable to save workspace '{name}'"), Some(detail), &["OK"], None, cx);
+            let detail = &crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#workspaceOpenedDetail"), "The workspace is already opened in another window. Please close that window first and then try again.");
+            let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &crate::nls::localize_args("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#workspaceOpenedMessage", "Unable to save workspace '{0}'", &[&name]), Some(detail), &[&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")], None, cx);
         }
         !open_elsewhere
     }
@@ -463,7 +464,7 @@ impl Workbench {
     fn pick_new_workspace_path(&mut self, cx: &mut Context<Self>) -> futures::channel::oneshot::Receiver<Option<PathBuf>> {
         let default_path = Some(self.default_workspace_path().join(self.new_workspace_name()));
         let filters = vec![(WORKSPACE_FILTER.0.into(), vec![WORKSPACE_FILTER.1.into()])];
-        let picked = self.show_save_dialog(FileDialog { title: Some("Save Workspace".into()), button_label: Some("Save".into()), filters, default_path, ..FileDialog::default() }, cx);
+        let picked = self.show_save_dialog(FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#saveWorkspace"), "Save Workspace").into_owned()), button_label: Some(crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#save"), "Save").into_owned()), filters, default_path, ..FileDialog::default() }, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {
             let picked = picked.await.ok().flatten().map(|path| match path.extension().is_some_and(|extension| extension == WORKSPACE_FILTER.1) {
@@ -490,7 +491,7 @@ impl Workbench {
 
     /// ADD_ROOT_FOLDER_COMMAND_ID with `selectWorkspaceFolders`.
     fn pick_and_add_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = FileDialog { title: Some("Add Folder to Workspace".into()), button_label: Some("Add".into()), folders: true, multiple: true, default_path: Some(self.default_folder_path()), ..FileDialog::default() };
+        let dialog = FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#addFolderToWorkspaceTitle"), "Add Folder to Workspace").into_owned()), button_label: Some(crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#add"), "&&Add"))), folders: true, multiple: true, default_path: Some(self.default_folder_path()), ..FileDialog::default() };
         let picked = self.show_open_dialog(dialog, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(folders) = picked.await else { return };
@@ -517,7 +518,7 @@ impl Workbench {
             entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, file_icon: Some(folder.fs_path().to_path_buf()), root_folder_icon: true, ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select workspace folder".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#workspaceFolderPickerPlaceholder"), "Select workspace folder").into_owned());
         input.set_items(entries);
         input.set_active_items(&[0]);
         let picked = self.choose(input, window, cx);
@@ -557,8 +558,8 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
             delete_untitled_workspace(&user_data, &untitled);
             return None;
         }
-        let message = "Do you want to save your workspace configuration as a file?";
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, message, Some("Save your workspace if you plan to open it again."), &["Save", "Don't Save", "Cancel"], Some("Always discard untitled workspaces without asking"), cx);
+        let message = &crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#saveWorkspaceMessage"), "Do you want to save your workspace configuration as a file?");
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, message, Some(&crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#saveWorkspaceDetail"), "Save your workspace if you plan to open it again.")), &[&crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#save"), "&&Save"), &crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#doNotSave"), "Do&&n't Save"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#doNotAskAgain"), "Always discard untitled workspaces without asking")), cx);
         Some((untitled, user_data, answer))
     });
     let Ok(Some((untitled, user_data, answer))) = asked else { return false };
@@ -677,11 +678,11 @@ fn without_trailing_separator(path: PathBuf) -> PathBuf {
 /// mainThreadWorkspace.ts `getStatusMessage`.
 fn folders_status_message(extension: &str, add: usize, remove: usize) -> String {
     match (add, remove) {
-        (1, 0) => format!("Extension '{extension}' added 1 folder to the workspace"),
-        (add, 0) => format!("Extension '{extension}' added {add} folders to the workspace"),
-        (0, 1) => format!("Extension '{extension}' removed 1 folder from the workspace"),
-        (0, remove) => format!("Extension '{extension}' removed {remove} folders from the workspace"),
-        _ => format!("Extension '{extension}' changed folders of the workspace"),
+        (1, 0) => crate::nls::localize_args("vs/workbench/api/browser/mainThreadWorkspace#folderStatusMessageAddSingleFolder", "Extension '{0}' added 1 folder to the workspace", &[extension]),
+        (add, 0) => crate::nls::localize_args("vs/workbench/api/browser/mainThreadWorkspace#folderStatusMessageAddMultipleFolders", "Extension '{0}' added {1} folders to the workspace", &[extension, &add.to_string()]),
+        (0, 1) => crate::nls::localize_args("vs/workbench/api/browser/mainThreadWorkspace#folderStatusMessageRemoveSingleFolder", "Extension '{0}' removed 1 folder from the workspace", &[extension]),
+        (0, remove) => crate::nls::localize_args("vs/workbench/api/browser/mainThreadWorkspace#folderStatusMessageRemoveMultipleFolders", "Extension '{0}' removed {1} folders from the workspace", &[extension, &remove.to_string()]),
+        _ => crate::nls::localize_args("vs/workbench/api/browser/mainThreadWorkspace#folderStatusChangeFolder", "Extension '{0}' changed folders of the workspace", &[extension]),
     }
 }
 

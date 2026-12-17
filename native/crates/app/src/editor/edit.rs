@@ -373,12 +373,20 @@ impl OpenEditor {
         let text = &document.lines[start.line];
         let word_pattern = document.word_pattern.as_deref().unwrap_or(&super::in_place_replace::DEFAULT_WORD_REGEXP);
         let word = super::smart_select::pattern_word_at(word_pattern, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end);
-        let highlights = match word {
-            Some(range) => super::word_occurrences(&document.lines, &text.chars().skip(range.start).take(range.len()).collect::<String>()),
-            None => Vec::new(),
-        };
+        let word = word.map(|range| text.chars().skip(range.start).take(range.len()).collect::<String>());
         drop(document);
-        self.highlights = highlights;
+        let Some(word) = word else {
+            self.highlights = Vec::new();
+            return;
+        };
+        let version = self.text_model().version_id;
+        if let Some((_, _, found)) = self.word_query.as_ref().filter(|(queried, queried_word, _)| *queried == version && *queried_word == word) {
+            self.highlights = found.clone();
+            return;
+        }
+        let found = super::word_occurrences(&self.document().lines, &word);
+        self.highlights = found.clone();
+        self.word_query = Some((version, word, found));
     }
 
     /// `getPlainTextToCopy`: each selection in document order; with `emptySelectionClipboard` an empty one
@@ -1574,6 +1582,7 @@ pub(super) mod tests {
             block_comment: None,
             tokens: Default::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         let mut group = EditorGroup::default();

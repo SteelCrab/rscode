@@ -2,7 +2,7 @@
 //! Escape stops the reading. Accepted platform difference: the line goes to the live region instead of a focused aria
 //! element (GPUI has no focusable synthetic accessibility nodes), and its hints are read as last resolved.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -25,7 +25,7 @@ impl Workbench {
     }
 
     /// `isReadingLineWithInlayHints` and `editorHasInlayHintsProvider`.
-    pub(super) fn inlay_hints_accessibility_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn inlay_hints_accessibility_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("isReadingLineWithInlayHints".into(), json!(self.inlay_hints.reading));
         context.insert("editorHasInlayHintsProvider".into(), json!(self.has_inlay_hints_provider()));
     }

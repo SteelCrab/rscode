@@ -17,9 +17,6 @@ use crate::markers::{ERROR, ReadOptions};
 use crate::notifications::{Action, Notification, Progress, Run, Severity};
 
 const DEBUG_TASK_ERROR_CHOICE_KEY: &str = "debug.taskerrorchoice";
-const DEBUG_ANYWAY_LABEL: &str = "Debug Anyway";
-const ABORT_LABEL: &str = "Abort";
-
 /// `IRunnerTaskSummary`.
 #[derive(Debug, PartialEq)]
 pub(super) struct TaskSummary {
@@ -85,13 +82,13 @@ pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: 
     }
     let label = task_id.as_str().or(task_id["name"].as_str()).unwrap_or_default();
     let message = match (error_count, exit_code) {
-        (2.., _) => format!("Errors exist after running preLaunchTask '{label}'."),
-        (1, _) => format!("Error exists after running preLaunchTask '{label}'."),
-        (_, Some(code)) => format!("The preLaunchTask '{label}' terminated with exit code {code}."),
-        _ => format!("The preLaunchTask '{label}' terminated."),
+        (2.., _) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#preLaunchTaskErrors", "Errors exist after running preLaunchTask '{0}'.", &[label]),
+        (1, _) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#preLaunchTaskError", "Error exists after running preLaunchTask '{0}'.", &[label]),
+        (_, Some(code)) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#preLaunchTaskExitCode", "The preLaunchTask '{0}' terminated with exit code {1}.", &[label, &code.to_string()]),
+        _ => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#preLaunchTaskTerminated", "The preLaunchTask '{0}' terminated.", &[label]),
     };
     let answer = on_workbench(this, cx, |_, window, cx| {
-        crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, None, &[DEBUG_ANYWAY_LABEL, "Show Errors", ABORT_LABEL], Some("Remember my choice in user settings"), cx)
+        crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, None, &[&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#debugAnyway"), "&&Debug Anyway"), &crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#showErrors"), "&&Show Errors"), &crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#abort"), "Abort")], Some(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#remember"), "Remember my choice in user settings")), cx)
     })?;
     let (choice, remember) = answer.await.unwrap_or((2, false));
     on_workbench(this, cx, |workbench, _, cx| {
@@ -116,7 +113,7 @@ async fn task_error_choice(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCon
         Some(choice) => choice as usize,
         None => {
             let answer = on_workbench(this, cx, |_, window, cx| {
-                crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &message, None, &[DEBUG_ANYWAY_LABEL, "Configure Task", "Cancel"], Some("Remember my choice for this task"), cx)
+                crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &message, None, &[&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#debugAnyway"), "&&Debug Anyway"), &crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#configureTask"), "Configure Task"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#rememberTask"), "Remember my choice for this task")), cx)
             })?;
             let (choice, remember) = answer.await.unwrap_or((2, false));
             if remember {
@@ -143,8 +140,8 @@ pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
     let tasks = fetched.await.unwrap_or_default();
     let Some(task) = find_task(&tasks, task_id) else {
         return Err(match task_id.as_str() {
-            Some(name) => format!("Could not find the task '{name}'."),
-            None => "Could not find the specified task.".into(),
+            Some(name) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#DebugTaskNotFoundWithTaskId", "Could not find the task '{0}'.", &[name]),
+            None => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#DebugTaskNotFound"), "Could not find the specified task.").into_owned(),
         });
     };
     // `ITaskService.run` asks for workspace trust first and, refused, resolves with no summary.
@@ -200,7 +197,7 @@ pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
             }
             _ = not_tracked => match on_workbench(this, cx, |workbench, _, _| workbench.debug_task_started(&task.id))? {
                 Some(true) => {}
-                Some(false) => break Err(format!("The task '{}' has not exited and doesn't have a 'problemMatcher' defined. Make sure to define a problem matcher for watch tasks.", task_label(task_id))),
+                Some(false) => break Err(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#taskNotTracked", "The task '{0}' has not exited and doesn't have a 'problemMatcher' defined. Make sure to define a problem matcher for watch tasks.", &[&task_label(task_id)])),
                 None => not_tracked = timer(cx, wait_time),
             },
             _ = slow => {
@@ -258,12 +255,12 @@ impl Workbench {
     /// "Waiting for preLaunchTask '{0}'...": a notification with progress and Debug Anyway, Configure Task (for a
     /// tasks.json task) and Abort; it answers the pressed button's index.
     fn show_slow_task_notification(&mut self, name: &str, can_configure: bool, cx: &mut gpui::Context<Self>) -> (Option<u64>, oneshot::Receiver<Result<Value, Value>>) {
-        let mut buttons = vec![DEBUG_ANYWAY_LABEL, ABORT_LABEL];
+        let mut buttons = vec![crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#debugAnywayNoMemo"), "Debug Anyway"), crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#abort"), "Abort")];
         if can_configure {
-            buttons.insert(1, "Configure Task");
+            buttons.insert(1, crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#configureTask"), "Configure Task"));
         }
-        let mut notification = Notification::new(Severity::Info, format!("Waiting for preLaunchTask '{name}'..."));
-        notification.primary = buttons.iter().enumerate().map(|(index, label)| Action { id: format!("workbench.notification.choice.{index}"), label: (*label).into(), run: Run::Reply(index as u64) }).collect();
+        let mut notification = Notification::new(Severity::Info, crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#runningTask", "Waiting for preLaunchTask '{0}'...", &[name]));
+        notification.primary = buttons.into_iter().enumerate().map(|(index, label)| Action { id: format!("workbench.notification.choice.{index}"), label: label.into_owned(), run: Run::Reply(index as u64) }).collect();
         notification.progress = Some(Progress { infinite: true, ..Progress::default() });
         let (sender, receiver) = oneshot::channel();
         let key = self.notify(notification);

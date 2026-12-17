@@ -1,4 +1,4 @@
-// Simple Browser checks run by `APP=port FIXTURE=simple-browser-tests port/tools/webview-check`. The reference
+// Simple Browser checks run by `APP=port FIXTURE=simple-browser-tests port/tools/extensions/webview-check`. The reference
 // registers `workbench.action.browser.open`, so its simple-browser hands every URL to the integrated browser; the
 // port removed that browser and the extension opens its own webview panel.
 const assert = require('assert');

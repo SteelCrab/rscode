@@ -16,7 +16,7 @@ impl Workbench {
     pub(super) fn register_large_file_commands(&mut self) {
         self.commands.register(FORCE_ENABLE_COMMAND, |workbench, _, _, cx| {
             workbench.update_setting("editor.largeFileOptimizations", json!(false));
-            workbench.notify(Notification::new(Severity::Info, "Please reopen file in order for this setting to take effect."));
+            workbench.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/largeFileOptimizations#reopenFilePrompt"), "Please reopen file in order for this setting to take effect.").into_owned()));
             cx.notify();
             Outcome::done()
         });
@@ -29,11 +29,11 @@ impl Workbench {
             return;
         }
         let name = editor.document().path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let message = format!("{name}: tokenization, wrapping, folding, codelens, word highlighting and sticky scroll have been turned off for this large file in order to reduce memory usage and avoid freezing or crashing.");
+        let message = crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/largeFileOptimizations#largeFile", "{0}: tokenization, wrapping, folding, codelens, word highlighting and sticky scroll have been turned off for this large file in order to reduce memory usage and avoid freezing or crashing.", &[&name]);
         let mut notification = Notification::new(Severity::Info, message);
         notification.primary = vec![
-            Action { id: NEVER_SHOW_AGAIN_COMMAND.into(), label: "Don't Show Again".into(), run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(WARNER_ID)]) },
-            Action { id: FORCE_ENABLE_COMMAND.into(), label: "Forcefully Enable Features".into(), run: Run::Command(FORCE_ENABLE_COMMAND.into(), Vec::new()) },
+            Action { id: NEVER_SHOW_AGAIN_COMMAND.into(), label: crate::nls::localize_key(Some("vs/workbench/services/notification/common/notificationService#neverShowAgain"), "Don't Show Again").into_owned(), run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(WARNER_ID)]) },
+            Action { id: FORCE_ENABLE_COMMAND.into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/largeFileOptimizations#removeOptimizations"), "Forcefully Enable Features").into_owned(), run: Run::Command(FORCE_ENABLE_COMMAND.into(), Vec::new()) },
         ];
         self.notify(notification);
     }

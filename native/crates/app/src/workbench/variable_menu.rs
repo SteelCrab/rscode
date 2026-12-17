@@ -2,7 +2,6 @@
 //! `MenuId.DebugHoverContext`) and watchExpressionsView.ts `onContextMenu` (`MenuId.DebugWatchContext`), and the
 //! commands those menus run on their row's context.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, ClipboardItem, Context, Pixels, Window};
 use serde_json::{Value, json};
@@ -93,7 +92,7 @@ impl Workbench {
 
     /// debugContext.ts `getContextForVariable` or watchExpressionsView.ts `getContextForWatchExpressionMenu` into
     /// `context`, and the menu with its command argument.
-    pub(super) fn variable_menu_context(&self, row: &VariableMenuRow, context: &mut HashMap<String, Value>) -> (MenuId, Vec<Value>) {
+    pub(super) fn variable_menu_context(&self, row: &VariableMenuRow, context: &mut crate::contextkey::KeyContext) -> (MenuId, Vec<Value>) {
         let session = match row {
             VariableMenuRow::Variable { session, .. } => self.debug.session(session),
             _ => self.debug.focused_session(),
@@ -209,7 +208,7 @@ impl Workbench {
 
     /// The command argument the row's menu passes.
     fn tree_element_argument(&self, row: &VariableMenuRow) -> Value {
-        self.variable_menu_context(row, &mut HashMap::new()).1.remove(0)
+        self.variable_menu_context(row, &mut Default::default()).1.remove(0)
     }
 
     /// A watch expression's id from the command's argument, else the Watch view's focused expression.
@@ -434,7 +433,7 @@ fn apply_set_response(variable: &mut Variable, body: &Value) {
 }
 
 /// The Break on Value keys of a `dataBreakpointInfo` answer: Change alone without `accessTypes`.
-fn insert_data_breakpoint_keys(info: &Value, context: &mut HashMap<String, Value>) {
+fn insert_data_breakpoint_keys(info: &Value, context: &mut crate::contextkey::KeyContext) {
     let supported = json!(info["dataId"].is_string());
     let Some(access_types) = info["accessTypes"].as_array() else {
         context.insert("breakWhenValueChangesSupported".into(), supported);
@@ -488,7 +487,7 @@ pub(super) mod tests {
         assert_eq!(titles(VariableMenuRow::WatchExpression { id: "w".into(), name: "a + b".into() }, cx), ["Add Expression", "Copy Expression", "Edit Expression", "Copy Value", "Copy All", "-", "Remove All Expressions"]);
         assert_eq!(titles(VariableMenuRow::WatchVariable { session: "s".into(), parent_reference: 5, variable: variable("x", "1", None) }, cx), ["Add Expression", "Copy Value", "Copy All", "Copy as Expression", "-", "Remove All Expressions"]);
 
-        let args = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut HashMap::new()).1);
+        let args = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut Default::default()).1);
         let variable_args = args(row(MenuId::DebugVariablesContext, variable("x", "1", Some("obj.x"))), cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.copyEvaluatePath", variable_args.clone(), window, cx)));
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("obj.x"));
@@ -525,7 +524,7 @@ pub(super) mod tests {
         });
         let container = |parent_reference: i64, cx: &mut gpui::VisualTestContext| {
             let row = VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference, variable: variable("x", "1", None) };
-            workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut HashMap::new()).1[0]["container"].clone())
+            workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut Default::default()).1[0]["container"].clone())
         };
         assert_eq!(container(4, cx), json!({ "name": "Local", "variablesReference": 4, "expensive": false }));
         let parent = container(7, cx);
@@ -541,7 +540,7 @@ pub(super) mod tests {
         let row = || VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference: 4, variable: variable("x", "1", Some("obj.x")) };
         assert_eq!(menu_titles(&workbench, row(), cx), ["Set Value", "-", "Copy Value", "Copy as Expression", "-", "Add to Watch"]);
 
-        let args = workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row(), &mut HashMap::new()).1);
+        let args = workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row(), &mut Default::default()).1);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.setVariable", args, window, cx)));
         let edit = Editing::Variable { session: "s".into(), parent_reference: 4, name: "x".into(), watch: false };
         assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.debug_view.editing.clone(), workbench.debug_view.input.value.clone())), (Some(edit.clone()), "1".to_owned()));

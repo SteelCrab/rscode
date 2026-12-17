@@ -226,7 +226,7 @@ impl Timeline {
     pub fn target_label(&self) -> String {
         match &self.uri {
             Some(uri) => uri_basename(uri),
-            None if self.workspace => "Workspace".into(),
+            None if self.workspace => crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.workspace"), "Workspace").into_owned(),
             None => String::new(),
         }
     }
@@ -379,30 +379,31 @@ impl Timeline {
     /// `workbench.localHistory.enabled`, `scm_providers` `scm.providerCount`.
     pub fn message(&self, excluded: &HashSet<String>, local_history: bool, scm_providers: usize) -> Option<String> {
         if !self.has_target() {
-            return Some("The active editor cannot provide timeline information.".into());
+            return Some(crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.editorCannotProvideTimeline"), "The active editor cannot provide timeline information.").into_owned());
         }
         if self.rows(excluded, 0).iter().any(|row| matches!(row, Row::Item { .. })) {
             return None;
         }
         if !self.pending.is_empty() {
             return Some(match self.workspace {
-                true => "Loading workspace timeline...".into(),
-                false => format!("Loading timeline for {}...", self.target_label()),
+                true => crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.loadingWorkspace"), "Loading workspace timeline...").into_owned(),
+                false => crate::nls::localize_args("vs/workbench/contrib/timeline/browser/timelinePane#timeline.loading", "Loading timeline for {0}...", &[&self.target_label()]),
             });
         }
         let sources = self.sources();
         let mut message = if !sources.is_empty() && sources.iter().all(|source| excluded.contains(&source.id)) {
-            "All timeline sources have been filtered out."
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.noTimelineSourcesEnabled"), "All timeline sources have been filtered out.")
         } else if !self.workspace && local_history && !excluded.contains(LOCAL_HISTORY_SOURCE) {
-            "Local History will track recent changes as you save them unless the file has been excluded or is too large."
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.noLocalHistoryYet"), "Local History will track recent changes as you save them unless the file has been excluded or is too large.")
         } else if sources.iter().any(|source| excluded.contains(&source.id)) {
-            "No filtered timeline information was provided."
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.noTimelineInfoFromEnabledSources"), "No filtered timeline information was provided.")
         } else {
-            "No timeline information was provided."
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.noTimelineInfo"), "No timeline information was provided.")
         }
-        .to_string();
+        .into_owned();
         if scm_providers == 0 {
-            message.push_str(" Source Control has not been configured.");
+            message.push(' ');
+            message.push_str(&crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.noSCM"), "Source Control has not been configured."));
         }
         Some(message)
     }
@@ -419,6 +420,15 @@ pub fn uri_basename(uri: &Value) -> String {
 
 /// date.ts `fromNow(date)` without the "ago" label, in its short words, as the pane shows `relativeTime`.
 pub fn from_now(timestamp_ms: i64, now_ms: i64) -> String {
+    relative_time(timestamp_ms, now_ms, false)
+}
+
+/// date.ts `fromNow(date, true)` uses separate templates for past times.
+pub fn from_now_ago(timestamp_ms: i64, now_ms: i64) -> String {
+    relative_time(timestamp_ms, now_ms, true)
+}
+
+fn relative_time(timestamp_ms: i64, now_ms: i64, ago: bool) -> String {
     const MINUTE: f64 = 60.;
     const HOUR: f64 = MINUTE * 60.;
     const DAY: f64 = HOUR * 24.;
@@ -427,30 +437,53 @@ pub fn from_now(timestamp_ms: i64, now_ms: i64) -> String {
     const YEAR: f64 = DAY * 365.;
     let seconds = ((now_ms - timestamp_ms) as f64 / 1000.).round();
     if seconds < -30. {
-        return format!("in {}", from_now(now_ms + (seconds * 1000.) as i64, now_ms));
+        return crate::nls::localize_args("vs/base/common/date#date.fromNow.in", "in {0}", &[&from_now(now_ms + (seconds * 1000.) as i64, now_ms)]);
     }
     if seconds < 30. {
-        return "now".into();
+        return crate::nls::localize_key(Some("vs/base/common/date#date.fromNow.now"), "now").into_owned();
     }
-    let (value, singular, plural) = match seconds {
-        s if s < MINUTE => (s, "sec", "secs"),
-        s if s < HOUR => ((s / MINUTE).round(), "min", "mins"),
-        s if s < DAY => ((s / HOUR).round(), "hr", "hrs"),
-        s if s < WEEK => ((s / DAY).round(), "day", "days"),
-        s if s < MONTH => ((s / WEEK).round(), "wk", "wks"),
-        s if s < YEAR => ((s / MONTH).round(), "mo", "mos"),
-        s => ((s / YEAR).round(), "yr", "yrs"),
+    enum Unit {
+        Seconds, Minutes, Hours, Days, Weeks, Months, Years,
+    }
+    let (value, unit) = match seconds {
+        s if s < MINUTE => (s, Unit::Seconds),
+        s if s < HOUR => ((s / MINUTE).round(), Unit::Minutes),
+        s if s < DAY => ((s / HOUR).round(), Unit::Hours),
+        s if s < WEEK => ((s / DAY).round(), Unit::Days),
+        s if s < MONTH => ((s / WEEK).round(), Unit::Weeks),
+        s if s < YEAR => ((s / MONTH).round(), Unit::Months),
+        s => ((s / YEAR).round(), Unit::Years),
     };
-    format!("{value} {}", if value == 1. { singular } else { plural })
-}
-
-/// date.ts `fromNow(date, true)`: the relative time with " ago", "now" as it is.
-pub fn from_now_ago(timestamp_ms: i64, now_ms: i64) -> String {
-    let relative = from_now(timestamp_ms, now_ms);
-    match relative.as_str() {
-        "now" => relative,
-        _ if relative.starts_with("in ") => relative,
-        _ => format!("{relative} ago"),
+    let count = value.to_string();
+    match (unit, value == 1., ago) {
+        (Unit::Seconds, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular.ago", "{0} sec ago", &[&count]),
+        (Unit::Seconds, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural.ago", "{0} secs ago", &[&count]),
+        (Unit::Seconds, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular", "{0} sec", &[&count]),
+        (Unit::Seconds, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural", "{0} secs", &[&count]),
+        (Unit::Minutes, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular.ago", "{0} min ago", &[&count]),
+        (Unit::Minutes, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural.ago", "{0} mins ago", &[&count]),
+        (Unit::Minutes, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular", "{0} min", &[&count]),
+        (Unit::Minutes, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural", "{0} mins", &[&count]),
+        (Unit::Hours, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular.ago", "{0} hr ago", &[&count]),
+        (Unit::Hours, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural.ago", "{0} hrs ago", &[&count]),
+        (Unit::Hours, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular", "{0} hr", &[&count]),
+        (Unit::Hours, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural", "{0} hrs", &[&count]),
+        (Unit::Days, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular.ago", "{0} day ago", &[&count]),
+        (Unit::Days, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural.ago", "{0} days ago", &[&count]),
+        (Unit::Days, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular", "{0} day", &[&count]),
+        (Unit::Days, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural", "{0} days", &[&count]),
+        (Unit::Weeks, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular.ago", "{0} wk ago", &[&count]),
+        (Unit::Weeks, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural.ago", "{0} wks ago", &[&count]),
+        (Unit::Weeks, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular", "{0} wk", &[&count]),
+        (Unit::Weeks, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural", "{0} wks", &[&count]),
+        (Unit::Months, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular.ago", "{0} mo ago", &[&count]),
+        (Unit::Months, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural.ago", "{0} mos ago", &[&count]),
+        (Unit::Months, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular", "{0} mo", &[&count]),
+        (Unit::Months, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural", "{0} mos", &[&count]),
+        (Unit::Years, true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular.ago", "{0} yr ago", &[&count]),
+        (Unit::Years, false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural.ago", "{0} yrs ago", &[&count]),
+        (Unit::Years, true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular", "{0} yr", &[&count]),
+        (Unit::Years, false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural", "{0} yrs", &[&count]),
     }
 }
 
@@ -554,6 +587,30 @@ mod tests {
         assert!(model.unregister("git"), "the workspace provider keeps the source");
         assert!(!model.unregister_workspace("git"));
         assert!(model.timelines.is_empty());
+    }
+
+    #[test]
+    fn timeline_pack_formats_the_target_and_relative_time_without_english_suffixes() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/timeline/browser/timelinePane": {
+                "timeline.loading": "{0}: ładowanie…",
+                "timeline.noTimelineInfo": "Brak historii.",
+                "timeline.noSCM": "Brak kontroli wersji."
+            },
+            "vs/base/common/date": {
+                "date.fromNow.in": "za {0}", "date.fromNow.now": "teraz",
+                "date.fromNow.minutes.singular": "{0} min", "date.fromNow.minutes.plural.ago": "{0} min temu"
+            }
+        }));
+        let mut model = model(&["git"]);
+        let excluded = HashSet::new();
+        model.request("git", true, None, 50, &excluded);
+        assert_eq!(model.message(&excluded, false, 1).as_deref(), Some("a.txt: ładowanie…"));
+        model.pending.clear();
+        assert_eq!(model.message(&excluded, false, 0).as_deref(), Some("Brak historii. Brak kontroli wersji."));
+        assert_eq!(from_now_ago(0, 0), "teraz");
+        assert_eq!(from_now_ago(0, 120_000), "2 min temu");
+        assert_eq!(from_now_ago(60_000, 0), "za 1 min");
     }
 
     #[test]

@@ -151,8 +151,9 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
 /// GETs the feed through curl (redirects followed, as a GitHub `releases/latest/download` URL needs): status and body.
 pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
     let mut command = Command::new(CURL);
-    exthost::hide_console(&mut command);
-    let output = command.args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).output()?;
+    command.args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
+    let output = curl.wait_with_output()?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -520,8 +521,8 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
     let name = if cfg!(windows) { format!("{}Setup-{}.exe", crate::product::name_short(), update.version) } else { "update.zip".to_owned() };
     let (zip, headers) = (staging.join(name), staging.join("headers"));
     let mut command = Command::new(CURL);
-    exthost::hide_console(&mut command);
-    let mut curl = command.args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    command.args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let (mut curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
     let status = loop {
         cx.background_executor().timer(PROGRESS_INTERVAL).await;
         if let Some(status) = curl.try_wait()? {

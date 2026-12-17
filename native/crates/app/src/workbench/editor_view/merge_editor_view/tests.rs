@@ -45,6 +45,34 @@ fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command:
 }
 
 #[gpui::test]
+fn merge_diff_algorithm_applies_to_inputs_and_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-algorithm", cx);
+    std::fs::write(dir.join("base.txt"), "").unwrap();
+    for file in ["incoming.txt", "current.txt", "result.txt"] {
+        std::fs::write(dir.join(file), "added\n").unwrap();
+    }
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!("advanced"))).unwrap());
+    run(&workbench, cx, "_open.mergeEditor", vec![json!({
+        "base": file_uri(&dir.join("base.txt")),
+        "input1": { "uri": file_uri(&dir.join("incoming.txt")) },
+        "input2": { "uri": file_uri(&dir.join("current.txt")) },
+        "output": file_uri(&dir.join("result.txt")),
+    })]);
+    workbench.update(cx, |workbench, _| {
+        for (algorithm, insertion) in [(None, true), (Some("advanced"), false), (Some("advanced-wasm"), true)] {
+            if let Some(value) = algorithm {
+                workbench.settings.lock().unwrap().update_value_derived("mergeEditor.diffAlgorithm", Some(&json!(value))).unwrap();
+            }
+            assert!(workbench.sync_merge());
+            let model = workbench.editors.active_merge().unwrap().model.as_ref().unwrap();
+            assert_eq!(model.ranges[0].base.is_empty(), insertion);
+            assert_eq!(model.result_diffs[0].original.is_empty(), insertion);
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("merge-open", cx);
     let args = json!({
@@ -62,6 +90,18 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
         (name, result.document().lines.join("\n"), unhandled, result.selection().head)
     });
     assert_eq!(name, "Merging: result.txt");
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/mergeEditor/browser/mergeEditorInput": {"name": "Scalanie: {0}"},
+            "vs/workbench/contrib/mergeEditor/browser/view/conflictActions": {"accept": "Akceptuj {0}"}
+        }));
+        workbench.read_with(cx, |workbench, _| {
+            let merge = workbench.editors.active_merge().unwrap();
+            assert_eq!(merge.name(), "Scalanie: result.txt");
+            let actions = super::input_actions(merge, merge.model.as_ref().unwrap(), Input::One, 0, true);
+            assert_eq!(actions[0].0, "Akceptuj Incoming");
+        });
+    }
     assert_eq!(cursor, Position::new(0, 0), "the reset leaves the result's cursor at Ln 1, Col 1");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEOL").is_some(), "the result's status entries show");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a merge editor is null");

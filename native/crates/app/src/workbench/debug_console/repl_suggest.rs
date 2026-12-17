@@ -2,7 +2,6 @@
 //! `completions` (when it `supportsCompletionsRequest`) and the input history (`debug.console.historySuggestions`),
 //! filtered and ranked by the typed word as CompletionModel does.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{Context, MouseButton, ScrollEvent, Window, div, prelude::*, px};
@@ -91,7 +90,7 @@ impl Workbench {
     }
 
     /// The keys the suggest keybindings read while the input has the focus.
-    pub(in crate::workbench) fn repl_suggest_context(&self, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn repl_suggest_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("editorHasCompletionItemProvider".into(), json!(self.repl_completions_session().is_some()));
         let Some(suggest) = &self.debug_console.suggest else { return };
         context.insert("suggestWidgetVisible".into(), json!(true));

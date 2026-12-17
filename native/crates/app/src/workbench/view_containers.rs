@@ -3,7 +3,6 @@
 //! view, their side bar, the panel tabs of panel containers (panel.rs), and the `<view id>.focus` and
 //! `workbench.view.extension.<id>` commands.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -176,20 +175,31 @@ pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtensio
 
 /// viewsExtensionPoint.ts `isValidViewsContainer`; its warning for an empty title keeps the location.
 fn validate_view_containers(descriptors: &Value) -> Result<(), (Severity, String)> {
-    let Some(descriptors) = descriptors.as_array() else { return Err((Severity::Error, "views containers must be an array".into())) };
-    let id_error = "property `id` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed.";
+    let Some(descriptors) = descriptors.as_array() else {
+        return Err((Severity::Error, crate::nls::localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#viewcontainer requirearray"), "views containers must be an array").into_owned()));
+    };
     for descriptor in descriptors {
         let id = descriptor["id"].as_str().unwrap_or_default();
         if id.is_empty() || !id.chars().all(|char| char.is_ascii_alphanumeric() || char == '_' || char == '-') {
-            return Err((Severity::Error, id_error.into()));
+            return Err((
+                Severity::Error,
+                crate::nls::localize_args(
+                    "vs/workbench/api/browser/viewsExtensionPoint#requireidstring",
+                    "property `{0}` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed.",
+                    &["id"],
+                ),
+            ));
         }
         for property in ["title", "icon"] {
             if !descriptor[property].is_string() {
-                return Err((Severity::Error, format!("property `{property}` is mandatory and must be of type `string`")));
+                return Err((Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[property])));
             }
         }
         if descriptor["title"].as_str().is_some_and(|title| title.trim().is_empty()) {
-            return Err((Severity::Warning, "property `title` is mandatory and must be of type `string` with non-empty value".into()));
+            return Err((
+                Severity::Warning,
+                crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirenonemptystring", "property `{0}` is mandatory and must be of type `string` with non-empty value", &["title"]),
+            ));
         }
     }
     Ok(())
@@ -466,10 +476,13 @@ impl Workbench {
     }
 
     /// viewDescriptorService.ts `<view id>.active` of the contributed views.
-    pub(super) fn view_containers_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn view_containers_context(&self, context: &mut crate::contextkey::KeyContext) {
+        let mut enabled = std::collections::HashSet::new();
+        if !self.tree_views.containers.is_empty() {
+            enabled.extend(self.movable_views().iter().filter(|view| self.view_when_holds(view)).map(|view| self.view_container(view)));
+        }
         for container in &self.tree_views.containers {
-            let enabled = self.views_in(container.id).iter().any(|view| self.view_when_holds(view));
-            context.insert(format!("viewContainer.{}.enabled", container.id), json!(enabled));
+            context.insert(format!("viewContainer.{}.enabled", container.id), json!(enabled.contains(container.id)));
         }
         for view in &self.tree_views.views {
             if view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) {

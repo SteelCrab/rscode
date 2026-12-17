@@ -22,7 +22,7 @@ fn app_root() -> &'static Path {
     APP_ROOT.get_or_init(|| PathBuf::from(env!("VSCODE_SRC")))
 }
 
-/// The languages of VS Code's tree-sitter grammars; port/tools/shipped-files.ts reads it to ship their files.
+/// The languages of VS Code's tree-sitter grammars; port/tools/package/shipped-files.ts reads it to ship their files.
 const TREESITTER_ALLOWED_SUPPORT: [&str; 4] = ["css", "typescript", "ini", "regex"];
 
 /// The grammars never depend on the running extensions, so a registry rebuilt for another set of them compiles

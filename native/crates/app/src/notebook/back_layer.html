@@ -4,11 +4,13 @@
 		<base href="{{BASE_URL}}/" />
 	<style nonce="{{NONCE}}">
 		::highlight(find-highlight) {
-			background-color: var(--vscode-editor-findMatchBackground, {{FIND_MATCH_HIGHLIGHT}});
+			background-color: var(--vscode-editor-findMatchHighlightBackground, {{FIND_MATCH_HIGHLIGHT}});
+			color: var(--vscode-editor-findMatchHighlightForeground);
 		}
 
 		::highlight(current-find-highlight) {
-			background-color: var(--vscode-editor-findMatchHighlightBackground, {{CURRENT_HIGHLIGHT}});
+			background-color: var(--vscode-editor-findMatchBackground, {{CURRENT_HIGHLIGHT}});
+			color: var(--vscode-editor-findMatchForeground);
 		}
 
 		#container .cell_container {
@@ -153,10 +155,12 @@
 
 		.find-match {
 			background-color: var(--vscode-editor-findMatchHighlightBackground);
+			color: var(--vscode-editor-findMatchHighlightForeground);
 		}
 
 		.current-find-match {
 			background-color: var(--vscode-editor-findMatchBackground);
+			color: var(--vscode-editor-findMatchForeground);
 		}
 
 		#_defaultColorPalatte {

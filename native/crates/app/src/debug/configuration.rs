@@ -13,7 +13,7 @@ pub use config::debuggers::Debugger;
 pub fn debuggers(extensions: &[ScannedExtension]) -> Vec<Debugger> {
     for extension in extensions {
         if extension.description["contributes"]["debuggers"].as_array().into_iter().flatten().any(|debugger| !debugger["type"].as_str().is_some_and(|kind| !kind.is_empty())) {
-            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, "Debugger 'type' can not be omitted and must be of type 'string'.".into());
+            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugAdapterManager#debugNoType"), "Debugger 'type' can not be omitted and must be of type 'string'.").into_owned());
         }
     }
     let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();

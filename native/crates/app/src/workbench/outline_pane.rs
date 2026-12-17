@@ -81,8 +81,6 @@ impl Row<'_> {
     }
 }
 
-const NO_EDITOR_MESSAGE: &str = "The active editor cannot provide outline information.";
-
 impl Workbench {
     /// outlinePane.ts listens to `IOutlineService.onDidChange`: a provider registered after the editor opened
     /// builds the outline again.
@@ -95,8 +93,9 @@ impl Workbench {
     /// outline again; the previous tree stays until the answer, the loading message shows after 100ms.
     pub(super) fn refresh_outline_pane(&mut self, cx: &mut Context<Self>) {
         self.reveal_outline_active_element(false, cx);
-        // documentSymbolsOutline.ts `canCreateOutline`: a custom editor once its navigation resolved.
-        let has_outline = |editor: &&crate::editor::OpenEditor| self.custom_editor_over(editor).is_none_or(|panel| custom_navigation(panel).is_some());
+        // documentSymbolsOutline.ts `canCreateOutline`: a custom text editor once its navigation resolved, and
+        // customEditorOutline.ts `CustomEditorOutlineCreator.matches`: a custom editor with an outline.
+        let has_outline = |editor: &&crate::editor::OpenEditor| self.custom_editor_over(editor).is_none_or(|panel| custom_navigation(panel).is_some() || self.custom_outline_of(editor).is_some());
         let key = self.editors.pane_editor().filter(has_outline).map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
@@ -107,6 +106,21 @@ impl Workbench {
         }
         self.outline_pane.key = key;
         self.outline_pane._loading = None;
+        // The extension's symbols, kept on the main thread: the tree shows at once.
+        if let Some((model_id, _)) = key {
+            let editor = self.editors.pane_editor().expect("checked above");
+            if let Some(custom) = self.custom_outline_of(editor) {
+                // `basename(resource)` of the editor input: the custom editor's resource, not its tab's document.
+                let resource = self.custom_panel_of(editor).and_then(|panel| panel.custom.as_ref()).and_then(|custom| custom.resource["path"].as_str());
+                let name = resource.and_then(|path| path.rsplit('/').next()).map_or_else(|| editor.document().name(), str::to_owned);
+                let outline = custom.model();
+                self.outline_pane._request = None;
+                self.outline_pane.status = Status::Ready { model_id, name, outline };
+                self.reveal_outline_active_element(true, cx);
+                cx.notify();
+                return;
+            }
+        }
         let Some((model_id, _)) = key.filter(|(model_id, _)| self.has_document_symbol_provider(*model_id)) else {
             self.outline_pane.status = Status::NoProvider;
             self.outline_pane._request = None;
@@ -147,13 +161,14 @@ impl Workbench {
     /// outlinePane.ts `_showMessage`: the text shown in place of the tree, which it hides.
     pub(super) fn outline_message(&self) -> Option<String> {
         // `EditorResourceAccessor.getOriginalUri` has no uri for a diff input; the breadcrumbs still use the outline.
+        let no_editor = || crate::nls::localize_key(Some("vs/workbench/contrib/outline/browser/outlinePane#no-editor"), "The active editor cannot provide outline information.").into_owned();
         if self.editors.active_diff().is_some() {
-            return Some(NO_EDITOR_MESSAGE.into());
+            return Some(no_editor());
         }
         match &self.outline_pane.status {
-            Status::NoProvider => Some(NO_EDITOR_MESSAGE.into()),
-            Status::Loading(name) => Some(format!("Loading document symbols for '{name}'...")),
-            Status::Ready { name, outline, .. } if outline.groups.is_empty() => Some(format!("No symbols found in document '{name}'")),
+            Status::NoProvider => Some(no_editor()),
+            Status::Loading(name) => Some(crate::nls::localize_args("vs/workbench/contrib/outline/browser/outlinePane#loading", "Loading document symbols for '{0}'...", &[name])),
+            Status::Ready { name, outline, .. } if outline.groups.is_empty() => Some(crate::nls::localize_args("vs/workbench/contrib/outline/browser/outlinePane#no-symbols", "No symbols found in document '{0}'", &[name])),
             Status::Ready { .. } => None,
         }
     }
@@ -298,6 +313,9 @@ impl Workbench {
         let clicked = id.clone();
         div()
             .id(("outline-row", index))
+            .when_some(row.element, |row, element| {
+                row.role(gpui::Role::TreeItem).aria_label(super::custom_editor_outline::aria_label(&element.symbol.name, &element.symbol.detail))
+            })
             .debug_selector(move || format!("outline-row-{index}"))
             .relative()
             .h(px(ROW_HEIGHT))
@@ -382,8 +400,12 @@ impl Workbench {
         if *model_id != editor.model_id || symbol_path == "off" || custom_diff {
             return None;
         }
-        let position = self.outline_position(editor)?;
-        let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
+        // A custom editor outline without an active symbol (`activeSymbol` -1) shows `…`.
+        let position = match self.custom_outline_of(editor) {
+            Some(custom) => custom.active_position(),
+            None => Some(self.outline_position(editor)?),
+        };
+        let path = position.and_then(|position| outline.item_enclosing_position(position, None)).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
         let mut elements: Vec<_> = path.into_iter().take_while(|element| self.shows_symbol_kind("breadcrumbs", element.symbol.kind)).collect();
         if symbol_path == "last" {
             elements.drain(..elements.len().saturating_sub(1));
@@ -440,6 +462,9 @@ impl Workbench {
     /// The position the outline and breadcrumbs follow: the cursor, or the navigation selection's position of the
     /// custom editor over the tab (customTextEditorDocumentSymbolAdapter `getPosition`).
     fn outline_position(&self, editor: &crate::editor::OpenEditor) -> Option<(usize, usize)> {
+        if let Some(outline) = self.custom_outline_of(editor) {
+            return outline.active_position();
+        }
         let Some(panel) = self.custom_editor_over(editor) else {
             let head = editor.selection().head;
             return Some((head.line + 1, crate::editor::utf16_column(&editor.document().lines[head.line], head.column) + 1));
@@ -511,6 +536,10 @@ impl Workbench {
             false => (element.symbol.selection_range.start, element.symbol.selection_range.start),
         };
         let model_id = *model_id;
+        // customEditorOutline.ts: a double click pins the editor and focuses it, a click keeps the focus.
+        if let Some(target) = self.editors.active().filter(|editor| editor.model_id == model_id && self.custom_outline_of(editor).is_some()).and_then(|_| self.custom_outline_target(&element.symbol)) {
+            return self.reveal_custom_outline_symbol(&target, select, !select, window, cx);
+        }
         let custom_editor = self.editors.active().filter(|editor| editor.model_id == model_id).and_then(|editor| self.custom_editor_over(editor)).map(|panel| panel.handle.clone());
         if let Some(handle) = custom_editor {
             // customTextEditorDocumentSymbolAdapter `reveal`; the panel takes the focus once the host revealed.
@@ -661,7 +690,8 @@ impl Workbench {
 
 /// documentSymbolsTree.ts `title.template`: "{name} ({kind})", `undefined` for a kind without a name.
 fn outline_element_title(element: &OutlineElement) -> String {
-    format!("{} ({})", element.symbol.name, crate::symbol_icons::kind_name(element.symbol.kind).unwrap_or("undefined"))
+    let kind = crate::symbol_icons::kind_name(element.symbol.kind);
+    crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/outline/documentSymbolsTree#title.template", "{0} ({1})", &[&element.symbol.name, kind.as_deref().unwrap_or("undefined")])
 }
 
 pub(super) fn push_elements<'a>(rows: &mut Vec<Row<'a>>, elements: &'a [OutlineElement], depth: usize, sort_by: SortOrder, expanded: &impl Fn(&str) -> bool, shown: &impl Fn(&OutlineElement) -> bool) {

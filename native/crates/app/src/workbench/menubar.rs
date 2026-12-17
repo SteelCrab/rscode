@@ -244,6 +244,7 @@ impl Workbench {
 
     /// `runActionInRenderer` of a menu click: the command gets `{ from: 'menu' }` (window.ts `vscode:runAction`).
     fn run_menu_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_keybinding_repeat();
         let outcome = self.execute_command(id, vec![json!({ "from": "menu" })], window, cx);
         super::keyboard::report_failure(outcome, cx);
     }
@@ -251,7 +252,7 @@ impl Workbench {
     /// titlebarPart.ts `.titlebar-left` of a custom title bar on Windows and Linux: the app icon, 35px wide with the
     /// product icon at 16px (titlebarpart.css `.window-appicon`, none in full screen), then the main window's menu bar.
     /// The icon drags the window, or with `window.doubleClickIconToClose` closes it on a double click instead.
-    pub(super) fn title_bar_left(&self, auxiliary: bool, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn title_bar_left(&self, auxiliary: bool, foreground: Rgba, context: Option<&crate::contextkey::KeyContext>, window: &Window, cx: &mut Context<Self>) -> Div {
         let close_on_double_click = self.setting("window.doubleClickIconToClose") == true;
         let icon = div()
             .id("window-appicon")
@@ -275,7 +276,7 @@ impl Workbench {
         div()
             .flex()
             .when(!window.is_fullscreen() && !native_title_bar, |left| left.child(icon))
-            .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, window, cx)).flatten())
+            .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, context, window, cx)).flatten())
     }
 
     /// The menu bar Electron puts under the desktop's title bar on Linux (window.ts `hasNativeMenu`, GTK's menu bar):
@@ -285,13 +286,13 @@ impl Workbench {
             return None;
         }
         let foreground = self.color("menu.foreground");
-        let menubar = self.custom_menubar(foreground, window, cx)?;
+        let menubar = self.custom_menubar(foreground, None, window, cx)?;
         Some(div().debug_selector(|| "native-menubar".into()).w_full().h(px(NATIVE_MENU_BAR_HEIGHT)).flex_none().bg(self.color("menu.background")).child(menubar.h_full()))
     }
 
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
-    pub(super) fn custom_menubar(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn custom_menubar(&self, foreground: Rgba, context: Option<&crate::contextkey::KeyContext>, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let setting = self.setting("window.menuBarVisibility");
         let visibility = menubar_visibility(&setting);
         // menubar.ts `HIDDEN`: `toggle` shows the bar only while Alt has focused it or a menu is open.
@@ -335,10 +336,18 @@ impl Workbench {
             return Some(menubar.child(menu));
         }
         let focused_bar = self.menubar_focus.state == MenubarState::Focused;
-        let context = self.key_context(window);
+        // A separate native menu row has no title bar context to reuse.
+        let own_context;
+        let context = match context {
+            Some(context) => context,
+            None => {
+                own_context = self.key_context(window);
+                &own_context
+            }
+        };
         let mut titles = Vec::new();
         let mut index = 0;
-        for action in menu_actions(&self.menus, MenuId::MenubarMainMenu, &context) {
+        for action in menu_actions(&self.menus, MenuId::MenubarMainMenu, context) {
             let MenuAction::Submenu { title, .. } = action else { continue };
             let group: SharedString = format!("menubar-{index}").into();
             let highlighted = self.menubar_focus.highlighted(index);

@@ -77,13 +77,13 @@ impl Workbench {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
-            picks.entries.push(Entry::Separator(Some("Extension Logs".into())));
+            picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
         }
         if !user_logs.is_empty() && (!extension_logs.is_empty() || !logs.is_empty()) {
-            picks.entries.push(Entry::Separator(Some("User Logs".into())));
+            picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#userLogs"), "User Logs").into_owned())));
         }
         for channel in &user_logs {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Export(channel.id.clone()));
@@ -97,7 +97,7 @@ impl Workbench {
         let Some(first) = self.output.channel(&ids[0]) else { return };
         let name = if ids.len() > 1 { "output".to_owned() } else { first.label.clone() };
         let picked = output_path.is_none().then(|| {
-            let dialog = FileDialog { title: Some("Save Output As".into()), filters: vec![(name.clone(), vec!["log".into()])], default_path: Some(self.default_file_path().join(format!("{name}.log"))), ..FileDialog::default() };
+            let dialog = FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/outputServices#saveLog.dialogTitle"), "Save Output As").into_owned()), filters: vec![(name.clone(), vec!["log".into()])], default_path: Some(self.default_file_path().join(format!("{name}.log"))), ..FileDialog::default() };
             self.show_save_dialog(dialog, cx)
         });
         cx.spawn_in(window, async move |workbench, cx| {
@@ -109,7 +109,7 @@ impl Workbench {
                 let text = workbench.output_text(&ids, window, cx);
                 let Some(path) = path else { return };
                 if let Err(error) = std::fs::write(&path, text) {
-                    workbench.notify_error(format!("Unable to write file '{}' ({error})", path.display()));
+                    workbench.notify_error(crate::nls::localize_args("vs/platform/files/common/fileService#err.write", "Unable to write file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()]));
                     cx.notify();
                 }
             });
@@ -131,7 +131,7 @@ impl Workbench {
 
     /// The picked `.log` files as one user log channel, a compound one for several, shown.
     fn import_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = FileDialog { title: Some("Import Log File".into()), filters: vec![("Log Files".into(), vec!["log".into()])], files: true, multiple: true, ..FileDialog::default() };
+        let dialog = FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#importLogFile"), "Import Log File").into_owned()), filters: vec![(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#logFiles"), "Log Files").into_owned(), vec!["log".into()])], files: true, multiple: true, ..FileDialog::default() };
         let picked = self.show_open_dialog(dialog, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(files) = picked.await else { return };
@@ -169,7 +169,7 @@ impl Workbench {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
-            picks.entries.push(Entry::Separator(Some("Extension Logs".into())));
+            picks.entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::AddToCompound(channel.id.clone()));
@@ -183,7 +183,7 @@ impl Workbench {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Remove(channel.id.clone()));
         }
         if picks.picks.is_empty() {
-            self.notify(Notification::new(Severity::Info, "No custom outputs to remove."));
+            self.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#nocustumoutput"), "No custom outputs to remove.")));
             cx.notify();
             return;
         }
@@ -192,7 +192,7 @@ impl Workbench {
 
     fn show_many_output_picker(&mut self, picks: OutputPicks, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Log".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectlog"), "Select Log").into_owned());
         input.can_select_many = true;
         input.set_items(picks.entries);
         let id = self.quick_inputs.add(input, Owner::Output(picks.picks));

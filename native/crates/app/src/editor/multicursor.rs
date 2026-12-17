@@ -52,8 +52,8 @@ impl OpenEditor {
         }
         match added.len() {
             0 => None,
-            1 => Some(format!("Cursor added: {}", added[0])),
-            _ => Some(format!("Cursors added: {}", added.join(", "))),
+            1 => Some(crate::nls::localize_args("vs/editor/contrib/multicursor/browser/multicursor#cursorAdded", "Cursor added: {0}", &[&added[0]])),
+            _ => Some(crate::nls::localize_args("vs/editor/contrib/multicursor/browser/multicursor#cursorsAdded", "Cursors added: {0}", &[&added.join(", ")])),
         }
     }
 

@@ -1,5 +1,5 @@
 // The custom text editor of extensions/vscode-custom-editor-tests/src/customTextEditor.ts, which upstream removed in
-// bbe7b54cf4d; port/tools/webview-check runs its tests (tests/index.js).
+// bbe7b54cf4d; port/tools/extensions/webview-check runs its tests (tests/index.js).
 const path = require('path');
 const vscode = require('vscode');
 

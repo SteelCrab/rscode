@@ -2,12 +2,15 @@
 
 // The calls and members that read an environment variable, ending where its name starts: JavaScript and TypeScript
 // (Node, Vite, Deno, Bun), Python, Ruby, Go, Rust and PHP.
-const lookups = [
+const memberLookups = [
 	/process\.env\.$/,
-	/process\.env\[\s*["'`]$/,
 	/import\.meta\.env\.$/,
-	/Deno\.env\.get\(\s*["'`]$/,
 	/Bun\.env\.$/,
+];
+
+const quotedLookups = [
+	/process\.env\[\s*["'`]$/,
+	/Deno\.env\.get\(\s*["'`]$/,
 	/os\.environ\[\s*["']$/,
 	/os\.(?:environ\.get|getenv)\(\s*["']$/,
 	/ENV(?:\[|\.fetch\()\s*["']$/,
@@ -21,9 +24,17 @@ const expansion = /\$\{$/;
 
 // The variable name typed so far when the text before the cursor reads an environment variable, else undefined.
 function typedName(linePrefix, inEnvFile) {
+	if (!inEnvFile) {
+		// Start at the key boundary so a long run of punctuation is scanned only once.
+		const [quotedName] = /(?<![\w.-])[\w.-]*$/.exec(linePrefix);
+		const beforeQuotedName = linePrefix.slice(0, linePrefix.length - quotedName.length);
+		if (quotedLookups.some(lookup => lookup.test(beforeQuotedName))) {
+			return quotedName;
+		}
+	}
 	const [name] = /\w*$/.exec(linePrefix);
 	const before = linePrefix.slice(0, linePrefix.length - name.length);
-	const reads = inEnvFile ? expansion.test(before) : lookups.some(lookup => lookup.test(before));
+	const reads = inEnvFile ? expansion.test(before) : memberLookups.some(lookup => lookup.test(before));
 	return reads ? name : undefined;
 }
 

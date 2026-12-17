@@ -6,7 +6,7 @@
 //! `settingsAndSync` (settings sync), the web-only SetupWeb walkthrough and the remote start entries (Open
 //! Repository..., Connect to..., Open Tunnel...).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -18,6 +18,7 @@ use crate::contextkey::{Context, Expr};
 pub const PROGRESS_KEY: &str = "memento/gettingStartedService";
 pub const HIDDEN_KEY: &str = "workbench.welcomePage.hiddenCategories";
 pub const METADATA_KEY: &str = "workbench.welcomePage.walkthroughMetadata";
+#[cfg(test)]
 pub const BUILT_IN_SOURCE: &str = "Built-In";
 const DAY_MS: f64 = 24. * 60. * 60. * 1000.;
 const NEW_WALKTHROUGH_TIME: f64 = 7. * DAY_MS;
@@ -26,8 +27,8 @@ pub const MEDIA_FOLDER: &str = "src/vs/workbench/contrib/welcomeGettingStarted/c
 
 pub struct StartEntry {
     pub id: &'static str,
-    pub title: &'static str,
-    pub description: &'static str,
+    pub title: fn() -> String,
+    pub description: fn() -> String,
     pub icon: &'static str,
     pub when: Option<&'static str>,
     pub command: &'static str,
@@ -35,12 +36,79 @@ pub struct StartEntry {
 
 /// `startEntries`, in order (`rankElement` is `-order`).
 pub const START_ENTRIES: [StartEntry; 6] = [
-    StartEntry { id: "welcome.showNewFileEntries", title: "New File...", description: "Open a new untitled text file, notebook, or custom editor.", icon: "new-file", when: None, command: "command:welcome.showNewFileEntries" },
-    StartEntry { id: "topLevelOpenMac", title: "Open...", description: "Open a file or folder to start working", icon: "folder-opened", when: Some("!isWeb && isMac"), command: "command:workbench.action.files.openFileFolder" },
-    StartEntry { id: "topLevelOpenFile", title: "Open File...", description: "Open a file to start working", icon: "go-to-file", when: Some("isWeb || !isMac"), command: "command:workbench.action.files.openFile" },
-    StartEntry { id: "topLevelOpenFolder", title: "Open Folder...", description: "Open a folder to start working", icon: "folder-opened", when: Some("!isWeb && !isMac"), command: "command:workbench.action.files.openFolder" },
-    StartEntry { id: "topLevelOpenFolderWeb", title: "Open Folder...", description: "Open a folder to start working", icon: "folder-opened", when: Some("!openFolderWorkspaceSupport && workbenchState == 'workspace'"), command: "command:workbench.action.files.openFolderViaWorkspace" },
-    StartEntry { id: "topLevelGitClone", title: "Clone Git Repository...", description: "Clone a remote repository to a local folder", icon: "source-control", when: Some("config.git.enabled && !git.missing"), command: "command:git.clone" },
+    StartEntry {
+        id: "welcome.showNewFileEntries",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.newFile.title"), "New File...").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.newFile.description"),
+                "Open a new untitled text file, notebook, or custom editor.",
+            )
+            .into_owned()
+        },
+        icon: "new-file",
+        when: None,
+        command: "command:welcome.showNewFileEntries",
+    },
+    StartEntry {
+        id: "topLevelOpenMac",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.title"), "Open...").into_owned(),
+        description: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.description"), "Open a file or folder to start working")
+                .into_owned()
+        },
+        icon: "folder-opened",
+        when: Some("!isWeb && isMac"),
+        command: "command:workbench.action.files.openFileFolder",
+    },
+    StartEntry {
+        id: "topLevelOpenFile",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFile.title"), "Open File...").into_owned(),
+        description: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFile.description"), "Open a file to start working").into_owned()
+        },
+        icon: "go-to-file",
+        when: Some("isWeb || !isMac"),
+        command: "command:workbench.action.files.openFile",
+    },
+    StartEntry {
+        id: "topLevelOpenFolder",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.title"), "Open Folder...").into_owned(),
+        description: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.description"), "Open a folder to start working")
+                .into_owned()
+        },
+        icon: "folder-opened",
+        when: Some("!isWeb && !isMac"),
+        command: "command:workbench.action.files.openFolder",
+    },
+    StartEntry {
+        id: "topLevelOpenFolderWeb",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.title"), "Open Folder...").into_owned(),
+        description: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.description"), "Open a folder to start working")
+                .into_owned()
+        },
+        icon: "folder-opened",
+        when: Some("!openFolderWorkspaceSupport && workbenchState == 'workspace'"),
+        command: "command:workbench.action.files.openFolderViaWorkspace",
+    },
+    StartEntry {
+        id: "topLevelGitClone",
+        title: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.topLevelGitClone.title"), "Clone Git Repository...").into_owned()
+        },
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.topLevelGitClone.description"),
+                "Clone a remote repository to a local folder",
+            )
+            .into_owned()
+        },
+        icon: "source-control",
+        when: Some("config.git.enabled && !git.missing"),
+        command: "command:git.clone",
+    },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -465,8 +533,8 @@ const NOTEBOOK_PROFILE: &str = r#"
 
 struct BuiltInStep {
     id: &'static str,
-    title: &'static str,
-    description: &'static str,
+    title: fn() -> String,
+    description: fn() -> String,
     when: Option<&'static str>,
     completion_events: &'static [&'static str],
     /// `svg:<file>` with its alt text, or `markdown:<module>`.
@@ -475,17 +543,17 @@ struct BuiltInStep {
 
 struct BuiltIn {
     id: &'static str,
-    title: &'static str,
-    description: &'static str,
+    title: fn() -> String,
+    description: fn() -> String,
     is_featured: bool,
     icon: &'static str,
     when: Option<&'static str>,
     next: Option<&'static str>,
-    page_title: &'static str,
+    page_title: fn() -> String,
     steps: &'static [BuiltInStep],
 }
 
-const fn step(id: &'static str, title: &'static str, description: &'static str, when: Option<&'static str>, media: (&'static str, &'static str)) -> BuiltInStep {
+const fn step(id: &'static str, title: fn() -> String, description: fn() -> String, when: Option<&'static str>, media: (&'static str, &'static str)) -> BuiltInStep {
     BuiltInStep { id, title, description, when, completion_events: &[], media }
 }
 
@@ -494,91 +562,589 @@ const EMPTY: (&str, &str) = ("markdown:empty", "");
 const BUILT_INS: [BuiltIn; 4] = [
     BuiltIn {
         id: "Setup",
-        title: "Get started with VS Code",
-        description: "Customize your editor, learn the basics, and start coding",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.title"), "Get started with VS Code").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.description"),
+                "Customize your editor, learn the basics, and start coding",
+            )
+            .into_owned()
+        },
         is_featured: true,
         icon: "zap",
         when: Some("!isWeb"),
         next: Some("Beginner"),
-        page_title: "Setup VS Code",
+        page_title: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.walkthroughPageTitle"), "Setup VS Code").into_owned()
+        },
         steps: &[
             BuiltInStep {
                 id: "pickColorTheme",
-                title: "Choose your theme",
-                description: "The right theme helps you focus on your code, is easy on your eyes, and is simply more fun to use.\n[Browse Color Themes](command:workbench.action.selectTheme)",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.pickColor.title"), "Choose your theme").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.pickColor.description.interpolated",
+                        "The right theme helps you focus on your code, is easy on your eyes, and is simply more fun to use.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.selectTheme)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#titleID"), "Browse Color Themes")
+                        )],
+                    )
+                },
                 when: None,
                 completion_events: &["onSettingChanged:workbench.colorTheme", "onCommand:workbench.action.selectTheme"],
                 media: ("markdown:theme_picker", ""),
             },
-            step("videoTutorial", "Watch video tutorials", "Watch the first in a series of short & practical video tutorials for VS Code's key features.\n[Watch Tutorial](https://aka.ms/vscode-getting-started-video)", None, ("svg:learn.svg", "VS Code Settings")),
+            step(
+                "videoTutorial",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.videoTutorial.title"), "Watch video tutorials").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.videoTutorial.description.interpolated",
+                        "Watch the first in a series of short & practical video tutorials for VS Code's key features.\n{0}",
+                        &[&format!(
+                            "[{}](https://aka.ms/vscode-getting-started-video)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#watch"), "Watch Tutorial")
+                        )],
+                    )
+                },
+                None,
+                ("svg:learn.svg", "VS Code Settings"),
+            ),
         ],
     },
     BuiltIn {
         id: "SetupAccessibility",
-        title: "Get Started with Accessibility Features",
-        description: "Learn the tools and shortcuts that make VS Code accessible. Note that some actions are not actionable from within the context of the walkthrough.",
+        title: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setupAccessibility.title"), "Get Started with Accessibility Features")
+                .into_owned()
+        },
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setupAccessibility.description"),
+                "Learn the tools and shortcuts that make VS Code accessible. Note that some actions are not actionable from within the context of the walkthrough.",
+            )
+            .into_owned()
+        },
         is_featured: true,
         icon: "zap",
         when: Some("accessibilityModeEnabled"),
         next: Some("Setup"),
-        page_title: "Setup VS Code Accessibility",
+        page_title: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setupAccessibility.walkthroughPageTitle"),
+                "Setup VS Code Accessibility",
+            )
+            .into_owned()
+        },
         steps: &[
-            step("accessibilityHelp", "Use the accessibility help dialog to learn about features", "The accessibility help dialog provides information about what to expect from a feature and the commands/keybindings to operate them.\n With focus in an editor, terminal, notebook, chat response, comment, or debug console, the relevant dialog can be opened with the Open Accessibility Help command.\n[Open Accessibility Help](command:editor.action.accessibilityHelp)", None, EMPTY),
-            step("accessibleView", "Screen reader users can inspect content line by line, character by character in the accessible view.", "The accessible view is available for the terminal, hovers, notifications, comments, notebook output, chat responses, inline completions, and debug console output.\n With focus in any of those features, it can be opened with the Open Accessible View command.\n[Open Accessible View](command:editor.action.accessibleView)", None, EMPTY),
-            step("verbositySettings", "Control the verbosity of aria labels", "Screen reader verbosity settings exist for features around the workbench so that once a user is familiar with a feature, they can avoid hearing hints about how to operate it. For example, features for which an accessibility help dialog exists will indicate how to open the dialog until the verbosity setting for that feature has been disabled.\n These and other accessibility settings can be configured by running the Open Accessibility Settings command.\n[Open Accessibility Settings](command:workbench.action.openAccessibilitySettings)", None, EMPTY),
-            step("commandPaletteTaskAccessibility", "Unlock productivity with the Command Palette ", "Run commands without reaching for your mouse to accomplish any task in VS Code.\n[Open Command Palette](command:workbench.action.showCommands)", None, EMPTY),
-            step("keybindingsAccessibility", "Customize your keyboard shortcuts", "Once you have discovered your favorite commands, create custom keyboard shortcuts for instant access.\n[Keyboard Shortcuts](command:toSide:workbench.action.openGlobalKeybindings)", None, EMPTY),
-            step("accessibilitySignals", "Fine tune which accessibility signals you want to receive via audio or a braille device", "Accessibility sounds and announcements are played around the workbench for different events.\n These can be discovered and configured using the List Signal Sounds and List Signal Announcements commands.\n[List Signal Sounds](command:signals.sounds.help)\n[List Signal Announcements](command:accessibility.announcement.help)", None, EMPTY),
-            step("hover", "Access the hover in the editor to get more information on a variable or symbol", "While focus is in the editor on a variable or symbol, a hover can be focused with the Show or Open Hover command.\n[Show or Focus Hover](command:editor.action.showHover)", None, EMPTY),
-            step("goToSymbol", "Navigate to symbols in a file", "The Go to Symbol command is useful for navigating between important landmarks in a document.\n[Go to Symbol](command:editor.action.goToSymbol)", None, EMPTY),
-            step("codeFolding", "Use code folding to collapse blocks of code and focus on the code you're interested in.", "Fold or unfold a code section with the Toggle Fold command.\n[Toggle Fold](command:editor.toggleFold)\n Fold or unfold recursively with the Toggle Fold Recursively Command\n[Toggle Fold Recursively](command:editor.toggleFoldRecursively)\n", None, EMPTY),
-            step("intellisense", "Use Intellisense to improve coding efficiency", "Intellisense suggestions can be opened with the Trigger Intellisense command.\n[Trigger Intellisense](command:editor.action.triggerSuggest)\n Inline intellisense suggestions can be triggered with Trigger Inline Suggestion\n[Trigger Inline Suggestion](command:editor.action.inlineSuggest.trigger)\n Useful settings include editor.inlineCompletionsAccessibilityVerbose and editor.screenReaderAnnounceInlineSuggestion.", None, EMPTY),
-            step("accessibilitySettings", "Configure accessibility settings", "Accessibility settings can be configured by running the Open Accessibility Settings command.\n[Open Accessibility Settings](command:workbench.action.openAccessibilitySettings)", None, EMPTY),
-            step("dictation", "Use dictation to write code and text in the editor and terminal", "Dictation allows you to write code and text using your voice. It can be activated with the Voice: Start Dictation in Editor command.\n[Voice: Start Dictation in Editor](command:workbench.action.editorDictation.start)\n For dictation in the terminal, use the Voice: Start Dictation in Terminal and Voice: Stop Dictation in Terminal commands.\n[Terminal: Start Dictation in Terminal](command:workbench.action.terminal.startVoice)\n[Terminal: Stop Dictation in Terminal](command:workbench.action.terminal.stopVoice)", Some("hasSpeechProvider"), EMPTY),
+            step(
+                "accessibilityHelp",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilityHelp.title"),
+                        "Use the accessibility help dialog to learn about features",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilityHelp.description.interpolated",
+                        "The accessibility help dialog provides information about what to expect from a feature and the commands/keybindings to operate them.\n With focus in an editor, terminal, notebook, chat response, comment, or debug console, the relevant dialog can be opened with the Open Accessibility Help command.\n{0}",
+                        &[&format!(
+                            "[{}](command:editor.action.accessibilityHelp)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openAccessibilityHelp"), "Open Accessibility Help")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "accessibleView",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibleView.title"),
+                        "Screen reader users can inspect content line by line, character by character in the accessible view.",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibleView.description.interpolated",
+                        "The accessible view is available for the terminal, hovers, notifications, comments, notebook output, chat responses, inline completions, and debug console output.\n With focus in any of those features, it can be opened with the Open Accessible View command.\n{0}",
+                        &[&format!(
+                            "[{}](command:editor.action.accessibleView)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openAccessibleView"), "Open Accessible View")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "verbositySettings",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.verbositySettings.title"),
+                        "Control the verbosity of aria labels",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.verbositySettings.description.interpolated",
+                        "Screen reader verbosity settings exist for features around the workbench so that once a user is familiar with a feature, they can avoid hearing hints about how to operate it. For example, features for which an accessibility help dialog exists will indicate how to open the dialog until the verbosity setting for that feature has been disabled.\n These and other accessibility settings can be configured by running the Open Accessibility Settings command.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.openAccessibilitySettings)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openVerbositySettings"), "Open Accessibility Settings")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "commandPaletteTaskAccessibility",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.commandPaletteAccessibility.title"),
+                        "Unlock productivity with the Command Palette ",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.commandPaletteAccessibility.description.interpolated",
+                        "Run commands without reaching for your mouse to accomplish any task in VS Code.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.showCommands)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#commandPalette"), "Open Command Palette")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "keybindingsAccessibility",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.keyboardShortcuts.title"),
+                        "Customize your keyboard shortcuts",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.keyboardShortcuts.description.interpolated",
+                        "Once you have discovered your favorite commands, create custom keyboard shortcuts for instant access.\n{0}",
+                        &[&format!(
+                            "[{}](command:toSide:workbench.action.openGlobalKeybindings)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#keyboardShortcuts"), "Keyboard Shortcuts")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "accessibilitySignals",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilitySignals.title"),
+                        "Fine tune which accessibility signals you want to receive via audio or a braille device",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilitySignals.description.interpolated",
+                        "Accessibility sounds and announcements are played around the workbench for different events.\n These can be discovered and configured using the List Signal Sounds and List Signal Announcements commands.\n{0}\n{1}",
+                        &[
+                            &format!(
+                                "[{}](command:signals.sounds.help)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#listSignalSounds"), "List Signal Sounds")
+                            ),
+                            &format!(
+                                "[{}](command:accessibility.announcement.help)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#listSignalAnnouncements"), "List Signal Announcements")
+                            ),
+                        ],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "hover",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.hover.title"),
+                        "Access the hover in the editor to get more information on a variable or symbol",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.hover.description.interpolated",
+                        "While focus is in the editor on a variable or symbol, a hover can be focused with the Show or Open Hover command.\n{0}",
+                        &[&format!(
+                            "[{}](command:editor.action.showHover)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#showOrFocusHover"), "Show or Focus Hover")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "goToSymbol",
+                || {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.goToSymbol.title"), "Navigate to symbols in a file")
+                        .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.goToSymbol.description.interpolated",
+                        "The Go to Symbol command is useful for navigating between important landmarks in a document.\n{0}",
+                        &[&format!(
+                            "[{}](command:editor.action.goToSymbol)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openGoToSymbol"), "Go to Symbol")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "codeFolding",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.codeFolding.title"),
+                        "Use code folding to collapse blocks of code and focus on the code you're interested in.",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.codeFolding.description.interpolated",
+                        "Fold or unfold a code section with the Toggle Fold command.\n{0}\n Fold or unfold recursively with the Toggle Fold Recursively Command\n{1}\n",
+                        &[
+                            &format!(
+                                "[{}](command:editor.toggleFold)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#toggleFold"), "Toggle Fold")
+                            ),
+                            &format!(
+                                "[{}](command:editor.toggleFoldRecursively)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#toggleFoldRecursively"), "Toggle Fold Recursively")
+                            ),
+                        ],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "intellisense",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.intellisense.title"),
+                        "Use Intellisense to improve coding efficiency",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.intellisense.description.interpolated",
+                        "Intellisense suggestions can be opened with the Trigger Intellisense command.\n{0}\n Inline intellisense suggestions can be triggered with Trigger Inline Suggestion\n{1}\n Useful settings include editor.inlineCompletionsAccessibilityVerbose and editor.screenReaderAnnounceInlineSuggestion.",
+                        &[
+                            &format!(
+                                "[{}](command:editor.action.triggerSuggest)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#triggerIntellisense"), "Trigger Intellisense")
+                            ),
+                            &format!(
+                                "[{}](command:editor.action.inlineSuggest.trigger)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#triggerInlineSuggestion"), "Trigger Inline Suggestion")
+                            ),
+                        ],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "accessibilitySettings",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilitySettings.title"),
+                        "Configure accessibility settings",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.accessibilitySettings.description.interpolated",
+                        "Accessibility settings can be configured by running the Open Accessibility Settings command.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.openAccessibilitySettings)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openAccessibilitySettings"), "Open Accessibility Settings")
+                        )],
+                    )
+                },
+                None,
+                EMPTY,
+            ),
+            step(
+                "dictation",
+                || {
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.dictation.title"),
+                        "Use dictation to write code and text in the editor and terminal",
+                    )
+                    .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.dictation.description.interpolated",
+                        "Dictation allows you to write code and text using your voice. It can be activated with the Voice: Start Dictation in Editor command.\n{0}\n For dictation in the terminal, use the Voice: Start Dictation in Terminal and Voice: Stop Dictation in Terminal commands.\n{1}\n{2}",
+                        &[
+                            &format!(
+                                "[{}](command:workbench.action.editorDictation.start)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#toggleDictation"), "Voice: Start Dictation in Editor")
+                            ),
+                            &format!(
+                                "[{}](command:workbench.action.terminal.startVoice)",
+                                crate::nls::localize_key(
+                                    Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#terminalStartDictation"),
+                                    "Terminal: Start Dictation in Terminal"
+                                )
+                            ),
+                            &format!(
+                                "[{}](command:workbench.action.terminal.stopVoice)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#terminalStopDictation"), "Terminal: Stop Dictation in Terminal")
+                            ),
+                        ],
+                    )
+                },
+                Some("hasSpeechProvider"),
+                EMPTY,
+            ),
         ],
     },
     BuiltIn {
         id: "Beginner",
-        title: "Learn the Fundamentals",
-        description: "Get an overview of the most essential features",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.title"), "Learn the Fundamentals").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.description"),
+                "Get an overview of the most essential features",
+            )
+            .into_owned()
+        },
         is_featured: false,
         icon: "lightbulb",
         when: None,
         next: None,
-        page_title: "Essential Features",
+        page_title: || {
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.walkthroughPageTitle"), "Essential Features").into_owned()
+        },
         steps: &[
-            step("extensions", "Code with extensions", "Extensions are VS Code's power-ups. They range from handy productivity hacks, expanding out-of-the-box features, to adding completely new capabilities.\n[Browse Popular Extensions](command:workbench.extensions.action.showPopularExtensions)", Some("workspacePlatform != 'webworker'"), ("svg:extensions.svg", "VS Code extension marketplace with featured language extensions")),
-            step("terminal", "Built-in terminal", "Quickly run shell commands and monitor build output, right next to your code.\n[Open Terminal](command:workbench.action.terminal.toggleTerminal)", Some("workspacePlatform != 'webworker' && remoteName != codespaces && !terminalIsOpen"), ("svg:terminal.svg", "Integrated terminal running a few npm commands")),
-            step("debugging", "Watch your code in action", "Accelerate your edit, build, test, and debug loop by setting up a launch configuration.\n[Run your Project](command:workbench.action.debug.selectandstart)", Some("workspacePlatform != 'webworker' && workspaceFolderCount != 0"), ("svg:debug.svg", "Run and debug view.")),
-            step("scmClone", "Track your code with Git", "Set up the built-in version control for your project to track your changes and collaborate with others.\n[Clone Repository](command:git.clone)", Some("config.git.enabled && !git.missing && workspaceFolderCount == 0"), ("svg:git.svg", "Source Control view.")),
-            step("scmSetup", "Track your code with Git", "Set up the built-in version control for your project to track your changes and collaborate with others.\n[Initialize Git Repository](command:git.init)", Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount == 0"), ("svg:git.svg", "Source Control view.")),
-            step("scm", "Track your code with Git", "No more looking up Git commands! Git and GitHub workflows are seamlessly integrated.\n[Open Source Control](command:workbench.view.scm)", Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount != 0 && activeViewlet != 'workbench.view.scm'"), ("svg:git.svg", "Source Control view.")),
+            step(
+                "extensions",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.extensions.title"), "Code with extensions").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.extensions.description.interpolated",
+                        "Extensions are VS Code's power-ups. They range from handy productivity hacks, expanding out-of-the-box features, to adding completely new capabilities.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.extensions.action.showPopularExtensions)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#browsePopular"), "Browse Popular Extensions")
+                        )],
+                    )
+                },
+                Some("workspacePlatform != 'webworker'"),
+                ("svg:extensions.svg", "VS Code extension marketplace with featured language extensions"),
+            ),
+            step(
+                "terminal",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.terminal.title"), "Built-in terminal").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.terminal.description.interpolated",
+                        "Quickly run shell commands and monitor build output, right next to your code.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.terminal.toggleTerminal)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#showTerminal"), "Open Terminal")
+                        )],
+                    )
+                },
+                Some("workspacePlatform != 'webworker' && remoteName != codespaces && !terminalIsOpen"),
+                ("svg:terminal.svg", "Integrated terminal running a few npm commands"),
+            ),
+            step(
+                "debugging",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.debug.title"), "Watch your code in action").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.debug.description.interpolated",
+                        "Accelerate your edit, build, test, and debug loop by setting up a launch configuration.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.debug.selectandstart)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#runProject"), "Run your Project")
+                        )],
+                    )
+                },
+                Some("workspacePlatform != 'webworker' && workspaceFolderCount != 0"),
+                ("svg:debug.svg", "Run and debug view."),
+            ),
+            step(
+                "scmClone",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scmClone.description.interpolated",
+                        "Set up the built-in version control for your project to track your changes and collaborate with others.\n{0}",
+                        &[&format!("[{}](command:git.clone)", crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#cloneRepo"), "Clone Repository"))],
+                    )
+                },
+                Some("config.git.enabled && !git.missing && workspaceFolderCount == 0"),
+                ("svg:git.svg", "Source Control view."),
+            ),
+            step(
+                "scmSetup",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scmSetup.description.interpolated",
+                        "Set up the built-in version control for your project to track your changes and collaborate with others.\n{0}",
+                        &[&format!(
+                            "[{}](command:git.init)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#initRepo"), "Initialize Git Repository")
+                        )],
+                    )
+                },
+                Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount == 0"),
+                ("svg:git.svg", "Source Control view."),
+            ),
+            step(
+                "scm",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.description.interpolated",
+                        "No more looking up Git commands! Git and GitHub workflows are seamlessly integrated.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.view.scm)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openSCM"), "Open Source Control")
+                        )],
+                    )
+                },
+                Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount != 0 && activeViewlet != 'workbench.view.scm'"),
+                ("svg:git.svg", "Source Control view."),
+            ),
             BuiltInStep {
                 id: "installGit",
-                title: "Install Git",
-                description: "Install Git to track changes in your projects.\n[Install Git](https://aka.ms/vscode-install-git)\n[Reload window](command:workbench.action.reloadWindow) after installation to complete Git setup.",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.installGit.title"), "Install Git").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.installGit.description.interpolated",
+                        "Install Git to track changes in your projects.\n{0}\n{1}Reload window{2} after installation to complete Git setup.",
+                        &[
+                            &format!(
+                                "[{}](https://aka.ms/vscode-install-git)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#installGit"), "Install Git")
+                            ),
+                            "[",
+                            "](command:workbench.action.reloadWindow)",
+                        ],
+                    )
+                },
                 when: Some("git.missing"),
                 completion_events: &["onContext:git.state == initialized"],
                 media: ("svg:git.svg", "Install Git."),
             },
-            step("tasks", "Automate your project tasks", "Create tasks for your common workflows and enjoy the integrated experience of running scripts and automatically checking results.\n[Run Auto-detected Tasks](command:workbench.action.tasks.runTask)", Some("workspaceFolderCount != 0 && workspacePlatform != 'webworker'"), ("svg:runTask.svg", "Task runner.")),
-            step("shortcuts", "Customize your shortcuts", "Once you have discovered your favorite commands, create custom keyboard shortcuts for instant access.\n[Keyboard Shortcuts](command:toSide:workbench.action.openGlobalKeybindings)", None, ("svg:shortcuts.svg", "Interactive shortcuts.")),
-            step("workspaceTrust", "Safely browse and edit code", "[Workspace Trust](https://code.visualstudio.com/docs/editor/workspace-trust) lets you decide whether your project folders should **allow or restrict** automatic code execution __(required for extensions, debugging, etc)__.\nOpening a file/folder will prompt to grant trust. You can always [enable trust](command:toSide:workbench.trust.manage) later.", Some("workspacePlatform != 'webworker' && !isWorkspaceTrusted && workspaceFolderCount == 0"), ("svg:workspaceTrust.svg", "Workspace Trust editor in Restricted mode and a primary button for switching to Trusted mode.")),
+            step(
+                "tasks",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.tasks.title"), "Automate your project tasks").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.tasks.description.interpolated",
+                        "Create tasks for your common workflows and enjoy the integrated experience of running scripts and automatically checking results.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.tasks.runTask)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#runTasks"), "Run Auto-detected Tasks")
+                        )],
+                    )
+                },
+                Some("workspaceFolderCount != 0 && workspacePlatform != 'webworker'"),
+                ("svg:runTask.svg", "Task runner."),
+            ),
+            step(
+                "shortcuts",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.shortcuts.title"), "Customize your shortcuts").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.shortcuts.description.interpolated",
+                        "Once you have discovered your favorite commands, create custom keyboard shortcuts for instant access.\n{0}",
+                        &[&format!(
+                            "[{}](command:toSide:workbench.action.openGlobalKeybindings)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#keyboardShortcuts"), "Keyboard Shortcuts")
+                        )],
+                    )
+                },
+                None,
+                ("svg:shortcuts.svg", "Interactive shortcuts."),
+            ),
+            step(
+                "workspaceTrust",
+                || {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.workspaceTrust.title"), "Safely browse and edit code")
+                        .into_owned()
+                },
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.workspaceTrust.description.interpolated",
+                        "{0} lets you decide whether your project folders should **allow or restrict** automatic code execution __(required for extensions, debugging, etc)__.\nOpening a file/folder will prompt to grant trust. You can always {1} later.",
+                        &[
+                            &format!(
+                                "[{}](https://code.visualstudio.com/docs/editor/workspace-trust)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#workspaceTrust"), "Workspace Trust")
+                            ),
+                            &format!(
+                                "[{}](command:toSide:workbench.trust.manage)",
+                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#enableTrust"), "enable trust")
+                            ),
+                        ],
+                    )
+                },
+                Some("workspacePlatform != 'webworker' && !isWorkspaceTrusted && workspaceFolderCount == 0"),
+                ("svg:workspaceTrust.svg", "Workspace Trust editor in Restricted mode and a primary button for switching to Trusted mode."),
+            ),
         ],
     },
     BuiltIn {
         id: "notebooks",
-        title: "Customize Notebooks",
-        description: "",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.notebook.title"), "Customize Notebooks").into_owned(),
+        description: String::new,
         is_featured: false,
         icon: "zap",
         when: Some("config.notebook.experimental.openGettingStarted && userHasOpenedNotebook"),
         next: None,
-        page_title: "Notebooks",
+        page_title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.notebook.walkthroughPageTitle"), "Notebooks").into_owned(),
         steps: &[BuiltInStep {
             id: "notebookProfile",
-            title: "Select the layout for your notebooks",
-            description: "Get notebooks to feel just the way you prefer",
+            title: || {
+                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.notebookProfile.title"), "Select the layout for your notebooks")
+                    .into_owned()
+            },
+            description: || {
+                crate::nls::localize_key(
+                    Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.notebookProfile.description"),
+                    "Get notebooks to feel just the way you prefer",
+                )
+                .into_owned()
+            },
             when: Some("userHasOpenedNotebook"),
             completion_events: &["onCommand:notebook.setProfile"],
             media: ("markdown:notebookProfile", ""),
@@ -595,15 +1161,15 @@ pub fn built_in(app_root: &Path) -> Vec<Walkthrough> {
         .enumerate()
         .map(|(index, walkthrough)| Walkthrough {
             id: walkthrough.id.into(),
-            title: branded(walkthrough.title),
-            description: branded(walkthrough.description),
+            title: branded(&(walkthrough.title)()),
+            description: branded(&(walkthrough.description)()),
             is_featured: walkthrough.is_featured,
             next: walkthrough.next.map(Into::into),
             icon: Icon::Codicon(walkthrough.icon),
             when: walkthrough.when.map(Into::into),
-            page_title: branded(walkthrough.page_title),
+            page_title: branded(&(walkthrough.page_title)()),
             order: count - index,
-            source: BUILT_IN_SOURCE.into(),
+            source: crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStartedService#builtin"), "Built-In").into_owned(),
             steps: walkthrough.steps.iter().map(|step| built_in_step(step, &media_root)).collect(),
         })
         .collect()
@@ -618,8 +1184,8 @@ fn built_in_step(step: &BuiltInStep, media_root: &Path) -> Step {
     };
     Step {
         id: step.id.into(),
-        title: branded(step.title),
-        description: parse_description(&branded(step.description)),
+        title: branded(&(step.title)()),
+        description: parse_description(&branded(&(step.description)())),
         when: step.when.map(Into::into),
         completion_events: step.completion_events.iter().map(|event| event.to_string()).collect(),
         media,
@@ -730,17 +1296,17 @@ fn theme_paths(location: &Path, value: &Value) -> ThemePaths {
 }
 
 /// Context keys the walkthrough `when` clauses read that only exist in the web or remote workbench.
-pub fn platform_context(context: &mut HashMap<String, Value>) {
-    context.entry("openFolderWorkspaceSupport".into()).or_insert(json!(true));
-    context.entry("workspacePlatform".into()).or_insert(json!("mac"));
+pub fn platform_context(context: &mut crate::contextkey::KeyContext) {
+    context.insert_if_absent("openFolderWorkspaceSupport".into(), json!(true));
+    context.insert_if_absent("workspacePlatform".into(), json!("mac"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn context(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
-        let mut context: HashMap<String, Value> = pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
+    fn context(pairs: &[(&str, Value)]) -> crate::contextkey::KeyContext {
+        let mut context: crate::contextkey::KeyContext = pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
         platform_context(&mut context);
         context
     }
@@ -817,13 +1383,28 @@ mod tests {
     }
 
     #[test]
+    fn localized_welcome_preserves_start_and_walkthrough_commands() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent": {
+                "gettingStarted.newFile.title": "Nowy plik...",
+                "gettingStarted.pickColor.description.interpolated": "{0}\nWybierz motyw.",
+                "titleID": "Przeglądaj motywy"
+            }
+        }));
+        assert_eq!((START_ENTRIES[0].title)(), "Nowy plik...");
+        assert_eq!(START_ENTRIES[0].command, "command:welcome.showNewFileEntries");
+        let entries = built_in(Path::new(""));
+        assert_eq!(as_button(&entries[0].steps[0].description[0]), Some(("Przeglądaj motywy", "command:workbench.action.selectTheme", None)));
+    }
+
+    #[test]
     fn filters_start_entries_and_steps_by_when() {
-        let shown = |context: &HashMap<String, Value>| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
+        let shown = |context: &crate::contextkey::KeyContext| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
         let open: &[&str] = if cfg!(target_os = "macos") { &["topLevelOpenMac"] } else { &["topLevelOpenFile", "topLevelOpenFolder"] };
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [&["welcome.showNewFileEntries"], open, &["topLevelGitClone"]].concat());
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [&["welcome.showNewFileEntries"], open].concat());
         let beginner = &built_in(Path::new("/app"))[2];
-        let steps = |context: &HashMap<String, Value>| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
+        let steps = |context: &crate::contextkey::KeyContext| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
         let empty_window = context(&[("config.git.enabled", json!(true)), ("workspaceFolderCount", json!(0)), ("isWorkspaceTrusted", json!(false))]);
         assert_eq!(steps(&empty_window), ["extensions", "terminal", "scmClone", "shortcuts", "workspaceTrust"]);
     }

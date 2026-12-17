@@ -101,6 +101,45 @@ fn part_json(state: &PartsLayoutState, part: Part) -> Value {
     state.part_json(part)
 }
 
+/// layoutSettingsFileSystemProvider.ts refresh: another window's write
+/// reloads a clean file, but conflicts with a dirty model on save.
+#[gpui::test]
+fn layout_settings_json_follows_storage_and_detects_conflicting_saves(cx: &mut TestAppContext) {
+    use config::service::layout::{LAYOUT_SETTINGS_SCHEME as SCHEME, layout_settings_path};
+    use super::super::auto_save::SaveReason;
+    let (window, cx) = window("layout-json", &[], cx);
+    let id = create(&window, "Debug", cx);
+    let path = std::path::PathBuf::from(layout_settings_path(&id));
+    run(&window, super::super::preferences::OPEN_LAYOUT_SETTINGS, cx);
+    let first = json!({ "workbench.statusBar.visible": false });
+    store_from_other_window(&window, &id, "settings", &first);
+    window.workbench.update(cx, |workbench, cx| {
+        workbench.named_layouts_changed_elsewhere(cx);
+        let editor = workbench.editors.model(SCHEME, &path).unwrap();
+        assert_eq!(editor.document().lines.join("\n"), first.to_string());
+        assert!(!editor.is_dirty());
+        assert_eq!(workbench.setting("workbench.statusBar.visible"), false);
+        workbench.update_model(SCHEME, &path, "{ /* local */ }", false, cx);
+    });
+    let second = json!({ "workbench.statusBar.visible": true });
+    store_from_other_window(&window, &id, "settings", &second);
+    window.workbench.update(cx, |workbench, cx| {
+        workbench.named_layouts_changed_elsewhere(cx);
+        drop(workbench.save_model(SCHEME.into(), path.clone(), SaveReason::Explicit, cx));
+        let editor = workbench.editors.model(SCHEME, &path).unwrap();
+        assert_eq!(editor.document().lines.join("\n"), "{ /* local */ }");
+        assert!(editor.is_dirty());
+        assert_eq!(stored(&window, &id, "settings"), Some(second.clone()));
+        workbench.read_conflict_resolution_model(SCHEME, &path, cx).unwrap();
+        let other = workbench.editors.model(super::super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &path).unwrap();
+        assert_eq!(other.document().lines.join("\n"), second.to_string());
+        workbench.revert_text_file(SCHEME, &path, cx).unwrap();
+        workbench.update_model(SCHEME, &path, "{}", false, cx);
+        drop(workbench.save_model(SCHEME.into(), path.clone(), SaveReason::Explicit, cx));
+        assert_eq!(stored(&window, &id, "settings"), Some(json!({})));
+    });
+}
+
 #[gpui::test]
 fn creating_a_layout_makes_it_the_active_layout_and_switching_saves_the_layout_that_was_active_and_applies_the_other_one_also_the_default_layout(cx: &mut TestAppContext) {
     let (window, cx) = window("create-switch", &[], cx);
@@ -196,7 +235,7 @@ fn while_named_layouts_are_disabled_the_window_does_not_create_save_switch_renam
     window.workbench.update(cx, |workbench, _| workbench.update_setting(ENABLED_SETTING, json!(false)));
     let results = window.workbench.update_in(cx, |workbench, window, cx| {
         let created = workbench.create_named_layout("Other", window, cx);
-        (created, workbench.save_named_layout(), workbench.switch_named_layout("default", window, cx), workbench.rename_named_layout(&debug, "Renamed"), workbench.delete_named_layout(&debug, window, cx))
+        (created, workbench.save_named_layout(), workbench.switch_named_layout("default", window, cx), workbench.rename_named_layout(&debug, "Renamed", cx), workbench.delete_named_layout(&debug, window, cx))
     });
 
     assert_eq!(results, (None, false, false, false, false));
@@ -224,7 +263,7 @@ fn deleting_the_active_layout_applies_the_default_layout_without_saving_the_dele
         }
     }
     let switched = switch(&window, &debug, cx);
-    let renamed = window.workbench.update(cx, |workbench, _| workbench.rename_named_layout(&debug, "Renamed"));
+    let renamed = window.workbench.update(cx, |workbench, cx| workbench.rename_named_layout(&debug, "Renamed", cx));
     let deleted_elsewhere = (active(&window, cx), names(&window, cx), parts(&window, cx), window.stores.workspace.lock().unwrap().get(DEFAULT_STATE_KEY).map(str::to_owned), switched, renamed);
 
     assert_eq!(deleted, ("Default".to_owned(), vec!["Default".to_owned()], default_parts, None, None));
@@ -236,7 +275,7 @@ fn lists_the_default_layout_first_and_the_others_by_name_also_those_that_another
     let (window, cx) = window("list", &[], cx);
     let default_parts = parts(&window, cx);
     let zeta = create(&window, "Zeta", cx);
-    let renamed = window.workbench.update(cx, |workbench, _| workbench.rename_named_layout(&zeta, "Beta"));
+    let renamed = window.workbench.update(cx, |workbench, cx| workbench.rename_named_layout(&zeta, "Beta", cx));
     let mut other_panel = part_json(&default_parts, Part::Panel);
     other_panel["position"] = json!(Position::Right as i64);
     other_panel["visible"] = json!(true);
@@ -262,6 +301,18 @@ fn lists_the_default_layout_first_and_the_others_by_name_also_those_that_another
     let shown = parts(&window, cx);
     assert_eq!((renamed, layouts), (true, vec!["Default".to_owned(), "Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()]));
     assert_eq!((shown.side_bar, shown.panel.visible, shown.panel_position, editor_groups(&window, cx)), (expected.side_bar, true, Position::Right, single_group));
+}
+
+#[gpui::test]
+fn restored_layout_hides_both_bars_until_the_window_returns_to_default(cx: &mut TestAppContext) {
+    let name = format!("{LAYOUT_PREFIX}restored.name");
+    let settings = format!("{LAYOUT_PREFIX}restored.settings");
+    let hidden = r#"{"workbench.statusBar.visible":false,"workbench.activityBar.location":"hidden"}"#;
+    let (window, cx) = window("restore-bars", &[(&name, "Debug"), (&settings, hidden), (ACTIVE_KEY, "restored")], cx);
+    let bars = |cx: &mut VisualTestContext| window.workbench.read_with(cx, |workbench, _| (workbench.is_status_bar_visible(), workbench.is_part_visible(Part::ActivityBar)));
+    assert_eq!(bars(cx), (false, false));
+    assert!(switch(&window, "default", cx));
+    assert_eq!(bars(cx), (true, true));
 }
 
 #[gpui::test]
@@ -472,4 +523,138 @@ fn a_view_container_that_goes_away_does_not_save_the_pinned_view_containers_of_i
     window.workbench.update(cx, |workbench, _| workbench.save_named_layout_on_shutdown());
 
     assert_eq!(stored(&window, &review, "sideBarPinnedViewContainers"), Some(other_window));
+}
+
+/// namedLayouts.contribution.test.ts `toLabel`: a menu's groups, each entry as its label, ` (checked)` when checked
+/// and ` >` for a submenu.
+fn menu_labels(actions: &[crate::menus::MenuAction]) -> Vec<Vec<String>> {
+    let mut groups = vec![Vec::new()];
+    for action in actions {
+        match action {
+            crate::menus::MenuAction::Separator => groups.push(Vec::new()),
+            crate::menus::MenuAction::Command { title, checked, .. } => groups.last_mut().unwrap().push(format!("{title}{}", if *checked { " (checked)" } else { "" })),
+            crate::menus::MenuAction::Submenu { title, .. } => groups.last_mut().unwrap().push(format!("{title} >")),
+        }
+    }
+    groups
+}
+
+fn named_layouts_menu(window: &Window, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
+    window.workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        menu_labels(&workbench.named_layouts_menu_actions(&context))
+    })
+}
+
+fn set_user_setting(window: &Window, key: &str, value: Value, cx: &mut VisualTestContext) {
+    window.workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::UserLocal, None, &[]).unwrap());
+}
+
+#[gpui::test]
+fn while_named_layouts_are_enabled_the_layout_control_is_a_single_button_which_names_the_active_layout_once_the_window_restored(cx: &mut TestAppContext) {
+    let (window, cx) = window("control", &[], cx);
+    let debug = create(&window, "Debug", cx);
+    let control = |cx: &mut VisualTestContext| window.workbench.read_with(cx, |workbench, _| (workbench.named_layouts_control(), workbench.layout_control_title()));
+    let restored = control(cx);
+    window.workbench.update(cx, |workbench, cx| workbench.rename_named_layout(&debug, "Review", cx));
+    let renamed = control(cx);
+    let before_restored = window.workbench.update(cx, |workbench, _| {
+        let restored = std::mem::take(&mut workbench.named_layouts.baseline);
+        let title = workbench.layout_control_title();
+        workbench.named_layouts.baseline = restored;
+        title
+    });
+    set_user_setting(&window, ENABLED_SETTING, json!(false), cx);
+    let disabled = control(cx).0;
+
+    assert_eq!((before_restored.as_str(), restored), ("Layout", (true, "Layout: Debug".to_owned())));
+    assert_eq!(renamed, (true, "Layout: Review".to_owned()));
+    assert!(!disabled);
+}
+
+#[gpui::test]
+fn the_layouts_menu_lists_the_layouts_with_the_active_one_checked_what_the_window_shows_and_the_actions_that_apply_and_switches_to_a_layout_from_its_entry(cx: &mut TestAppContext) {
+    let (window, cx) = window("menu", &[], cx);
+    set_user_setting(&window, "workbench.experimental.modernUI", json!(true), cx);
+    let debug = create(&window, "Debug", cx);
+    let state = |cx: &mut VisualTestContext| window.workbench.read_with(cx, |workbench, _| [workbench.is_part_visible(Part::SideBar), workbench.is_part_visible(Part::AuxiliaryBar), workbench.is_part_visible(Part::Panel)]);
+    let shown = state(cx);
+    let check = |shown: bool| if shown { " (checked)" } else { "" };
+    let shows = vec![format!("Primary Side Bar{}", check(shown[0])), format!("Secondary Side Bar{}", check(shown[1])), format!("Panel{}", check(shown[2])), "Layout Density >".to_owned()];
+    let debug_active = named_layouts_menu(&window, cx);
+    run(&window, "workbench.action.switchToLayout.default", cx);
+    let default_active = named_layouts_menu(&window, cx);
+    let shown_in_default = state(cx);
+    window.workbench.update_in(cx, |workbench, window, cx| workbench.delete_named_layout(&debug, window, cx));
+    let without_named_layouts = named_layouts_menu(&window, cx);
+    let switch_to_deleted = window.workbench.read_with(cx, |workbench, _| workbench.commands.get(&format!("workbench.action.switchToLayout.{debug}")).is_some());
+    set_user_setting(&window, "workbench.experimental.modernUI", json!(false), cx);
+    let without_modern_ui = named_layouts_menu(&window, cx).remove(1);
+
+    let manage = vec!["New Layout...".to_owned(), "Rename Layout...".to_owned(), "Customize Layout...".to_owned(), "Delete Layout...".to_owned()];
+    assert_eq!(debug_active, vec![vec!["Default".to_owned(), "Debug (checked)".to_owned()], shows.clone(), manage.clone()]);
+    assert_eq!(shown_in_default, shown, "the layouts look the same, so the checks of the menu do");
+    assert_eq!(default_active, vec![vec!["Default (checked)".to_owned(), "Debug".to_owned()], shows.clone(), manage]);
+    assert_eq!(without_named_layouts, vec![vec!["Default (checked)".to_owned()], shows.clone(), vec!["New Layout...".to_owned(), "Customize Layout...".to_owned()]]);
+    assert!(!switch_to_deleted, "a deleted layout has no command");
+    assert_eq!(without_modern_ui, shows[..3].to_vec());
+}
+
+#[gpui::test]
+fn the_layouts_menu_shows_the_names_of_the_layouts_as_they_are_also_with_an_ampersand(cx: &mut TestAppContext) {
+    let (window, cx) = window("ampersand", &[], cx);
+    create(&window, "R&D", cx);
+    create(&window, "RD", cx);
+    let layouts = named_layouts_menu(&window, cx).remove(0);
+    let shown: Vec<String> = layouts.iter().map(|label| crate::menus::mnemonic_menu_label(label)).collect();
+
+    assert_eq!(shown, ["Default", "R&D", "RD (checked)"]);
+}
+
+#[gpui::test]
+fn a_layout_name_cant_be_empty_contain_icon_syntax_or_be_the_name_of_another_layout(cx: &mut TestAppContext) {
+    let (window, cx) = window("names", &[], cx);
+    let debug = create(&window, "Debug", cx);
+    let validate = |value: &str, renamed: bool, cx: &mut VisualTestContext| {
+        window.workbench.read_with(cx, |workbench, _| {
+            let renamed = renamed.then(|| workbench.named_layouts().into_iter().find(|layout| layout.id == debug).unwrap());
+            workbench.layout_name_error(value, renamed.as_ref()).unwrap_or_else(|| "valid".to_owned())
+        })
+    };
+    let icon = "A layout name can't contain icon syntax such as \\$(gear).";
+
+    assert_eq!(validate("  ", false, cx), "Provide a name for the layout.");
+    assert_eq!(validate("$(gear) Setup", false, cx), icon);
+    assert_eq!(validate(" $(gear) ", false, cx), icon);
+    assert_eq!(validate("\\$(gear) Setup", false, cx), "valid");
+    assert_eq!(validate("$ (gear) and $5", false, cx), "valid");
+    assert_eq!(validate("debug", false, cx), "A layout with the name debug already exists.");
+    assert_eq!(validate(" Debug ", true, cx), "valid");
+    assert_eq!(validate("R&D", false, cx), "valid");
+}
+
+/// modernUI.contribution.test.ts: while named layouts are enabled the layout control offers Layout Density, so the
+/// Manage menu does only while the title bar does not show the layout control.
+#[gpui::test]
+fn the_manage_menu_offers_layout_density_while_the_layout_control_does_not(cx: &mut TestAppContext) {
+    let (window, cx) = window("density", &[], cx);
+    set_user_setting(&window, "workbench.experimental.modernUI", json!(true), cx);
+    let manage_has_density = |cx: &mut VisualTestContext| {
+        window.workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            let title_bar = context["titleBarVisible"] == true;
+            let labels = menu_labels(&crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::GlobalActivity, &context));
+            (title_bar, labels.concat().contains(&"Layout Density >".to_owned()))
+        })
+    };
+    let enabled = manage_has_density(cx);
+    set_user_setting(&window, "workbench.layoutControl.enabled", json!(false), cx);
+    let without_control = manage_has_density(cx).1;
+    set_user_setting(&window, "workbench.layoutControl.enabled", json!(true), cx);
+    set_user_setting(&window, ENABLED_SETTING, json!(false), cx);
+    let disabled = manage_has_density(cx).1;
+
+    assert_eq!(enabled, (true, false));
+    assert!(without_control);
+    assert!(disabled);
 }

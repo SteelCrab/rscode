@@ -1,12 +1,18 @@
 name: Windows
 
-# Builds the app on Windows x64 and arm64, runs the app and exthost tests there, the ones that need Windows included
-# (port/tools/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# (port/tools/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
-# updates an installed lower release in place from a local feed and uploads both. Run by hand only; publishing a release stays a manual step (port/notes.md "Update feed").
+# Builds the app on Windows x64, runs the app and exthost tests there, the ones that need Windows included
+# (port/tools/build/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
+# (port/tools/windows/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
+# updates an installed lower release in place from a local feed and uploads both. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
   workflow_dispatch:
     inputs:
+      release:
+        description: Sign release packages on main (version tags always sign)
+        type: boolean
+        default: false
       prerelease:
         description: An Insiders build (quality insider, version <VERSION>-insider)
         type: boolean
@@ -21,15 +27,8 @@ defaults:
 
 jobs:
   windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
-    runs-on: ${{ matrix.runner }}
+    if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
+    runs-on: windows-latest
     timeout-minutes: 240
     steps:
       # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect, and upstream's
@@ -64,12 +63,12 @@ jobs:
         run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
       - name: package
         if: ${{ !cancelled() }}
-        run: bun port/tools/package-windows
+        run: bun port/tools/windows/package-windows
         env:
-          PRERELEASE: ${{ inputs.prerelease && '1' || '' }}
+          PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
         if: ${{ !cancelled() }}
-        run: APP=native/target/RSCode-win32-${{ matrix.arch }}/rscode.exe port/tools/linux/smoke
+        run: APP=native/target/RSCode-win32-x64/rscode.exe port/tools/linux/smoke
       - name: user setup
         if: ${{ !cancelled() }}
         run: |
@@ -84,7 +83,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          $setup = Get-Item native/target/RSCodeUserSetup-${{ matrix.arch }}-*.exe
+          $setup = Get-Item native/target/RSCodeUserSetup-x64-*.exe
           Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -Wait
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
           $version = rscode --version
@@ -101,7 +100,7 @@ jobs:
         timeout-minutes: 25
         shell: pwsh
         run: |
-          $arch = '${{ matrix.arch }}'
+          $arch = 'x64'
           $release = (Get-Content port/product.json | ConvertFrom-Json).release
           $env:OUT = "$env:RUNNER_TEMP\update-base"; $env:RELEASE = $release - 1; $env:UPDATE_URL = 'http://127.0.0.1:47321'
           bun port/tools/windows/user-setup
@@ -114,7 +113,7 @@ jobs:
           $entry.url = 'http://127.0.0.1:47321/setup.exe'
           $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
           $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
-          $server = Start-Process bun -ArgumentList 'port/tools/update-feed', $feed, '47321' -PassThru -NoNewWindow
+          $server = Start-Process bun -ArgumentList 'port/tools/release/update-feed', $feed, '47321' -PassThru -NoNewWindow
           $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
           $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
           if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }
@@ -144,11 +143,115 @@ jobs:
           $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
           if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: success() && (inputs.release || github.ref_type == 'tag')
         with:
-          name: win32-${{ matrix.arch }}
+          name: unsigned-win32-x64
+          retention-days: 1
+          compression-level: 0
           path: |
-            native/target/RSCode-*-win32-${{ matrix.arch }}.zip
-            native/target/RSCodeUserSetup-${{ matrix.arch }}-*.exe
-            native/target/win32-${{ matrix.arch }}*.json
+            native/target/RSCode-*-win32-x64.zip
+            upstream/build/win32/i18n/messages.en.isl
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && !inputs.release && github.ref_type != 'tag' }}
+        with:
+          name: win32-x64
+          path: |
+            native/target/RSCode-*-win32-x64.zip
+            native/target/RSCodeUserSetup-x64-*.exe
+            native/target/win32-x64*.json
+          if-no-files-found: error
+
+  sign:
+    needs: windows
+    if: github.ref_type == 'tag' || (inputs.release && github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    environment: windows-signing
+    concurrency: windows-signing
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-win32-x64
+          path: inputs/unsigned-win32-x64
+      - name: Prepare release packages and pinned signer
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/Le-Syl21/ssign/releases/download/v0.1.12/ssign-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile signer.zip
+          if ((Get-FileHash signer.zip).Hash -ne '3f0b435fc705d3ab9009633abb7ea08f8975decafcf36d704c0f0a12efc461e7') { throw 'Unexpected ssign archive' }
+          Expand-Archive signer.zip signer
+          $inno = 'C:\Program Files (x86)\Inno Setup 6'
+          if (!(Test-Path "$inno\ISCC.exe")) { throw 'Inno Setup 6 missing' }
+          $inno >> $env:GITHUB_PATH
+          bun port/tools/windows/release.ts unpack
+      - name: Sign the application binary
+        shell: pwsh
+        run: ./port/tools/windows/sign.ps1 app
+        env: &certum
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+      - name: Build archives and installers with signed binaries
+        run: bun port/tools/windows/release.ts package
+      - name: Sign the installer
+        shell: pwsh
+        run: ./port/tools/windows/sign.ps1 setup
+        env: *certum
+      - name: Generate feeds from signed packages
+        run: bun port/tools/windows/release.ts feeds
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-x64
+          path: release/x64/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish-installer:
+    needs: [windows, sign]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: windows-installer-branch
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: win32-x64
+          path: ${{ runner.temp }}/windows-installer
+      - name: Push the installer to the windows-installer branch
+        run: |
+          shopt -s globstar nullglob
+          installers=("$RUNNER_TEMP"/windows-installer/**/RSCodeUserSetup-x64-*.exe)
+          if [[ ${#installers[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one x64 installer"
+            exit 1
+          fi
+
+          branch=windows-installer
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git switch -c "$branch" FETCH_HEAD
+          else
+            status=$?
+            if [[ $status -ne 2 ]]; then exit "$status"; fi
+            git switch --orphan "$branch"
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git lfs install --local
+          git lfs track 'RSCodeUserSetup-x64.exe'
+          cp "${installers[0]}" RSCodeUserSetup-x64.exe
+          git add .gitattributes RSCodeUserSetup-x64.exe
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Update Windows x64 installer from $GITHUB_SHA"
+          git push origin "HEAD:refs/heads/$branch"

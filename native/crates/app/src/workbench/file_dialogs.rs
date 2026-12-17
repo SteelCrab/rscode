@@ -67,7 +67,12 @@ impl Workbench {
     /// `pickFileToSave`: the Save As dialog at `default`; a picked file goes into the recently opened list.
     pub(super) fn pick_file_to_save(&mut self, default: PathBuf, cx: &mut Context<Self>) -> oneshot::Receiver<Option<PathBuf>> {
         let filters = save_filters(&self.languages, &default);
-        let dialog = FileDialog { title: Some("Save As".into()), filters, default_path: Some(default), ..FileDialog::default() };
+        let dialog = FileDialog {
+            title: Some(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#saveAsTitle"), "Save As").into()),
+            filters,
+            default_path: Some(default),
+            ..FileDialog::default()
+        };
         let picked = self.show_save_panel(dialog, cx);
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
@@ -87,32 +92,52 @@ impl Workbench {
     /// `pickFileFolderAndOpen`, `pickFileAndOpen`, `pickFolderAndOpen` and `pickWorkspaceAndOpen`: the native dialog
     /// of `doPick`, at the default path the kind of pick takes.
     pub(super) fn pick_to_open(&mut self, pick: Pick, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
-        let (title, default_path) = match pick {
-            Pick::FileFolder => ("Open", self.default_file_path()),
-            Pick::File => ("Open File", self.default_file_path()),
-            Pick::Folder => ("Open Folder", self.default_folder_path()),
-            Pick::Workspace => ("Open Workspace from File", self.default_workspace_path()),
+        self.pick_to_open_with_style(pick, self.uses_simple_file_dialog(), cx)
+    }
+
+    fn pick_to_open_with_style(&mut self, pick: Pick, simple: bool, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        let default_path = match pick {
+            Pick::FileFolder | Pick::File => self.default_file_path(),
+            Pick::Folder => self.default_folder_path(),
+            Pick::Workspace => self.default_workspace_path(),
         };
-        let mut dialog = FileDialog { title: Some(title.into()), default_path: Some(default_path), multiple: true, packages_as_directories: true, ..FileDialog::default() };
-        dialog.files = pick != Pick::Folder;
-        dialog.folders = matches!(pick, Pick::FileFolder | Pick::Folder);
+        let title = if simple {
+            // The `*Simplified` picks: one resource, their own titles and workspace filter name.
+            match pick {
+                Pick::FileFolder => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#openFileOrFolder.title"), "Open File or Folder"),
+                Pick::File => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#openFile.title"), "Open File"),
+                Pick::Folder => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#openFolder.title"), "Open Folder"),
+                Pick::Workspace => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#openWorkspace.title"), "Open Workspace from File"),
+            }
+        } else {
+            match pick {
+                Pick::FileFolder => crate::nls::localize_key(Some("vs/platform/dialogs/electron-main/dialogMainService#open"), "Open"),
+                Pick::File => crate::nls::localize_key(Some("vs/platform/dialogs/electron-main/dialogMainService#openFile"), "Open File"),
+                Pick::Folder => crate::nls::localize_key(Some("vs/platform/dialogs/electron-main/dialogMainService#openFolder"), "Open Folder"),
+                Pick::Workspace => crate::nls::localize_key(Some("vs/platform/dialogs/electron-main/dialogMainService#openWorkspaceTitle"), "Open Workspace from File"),
+            }
+        };
+        let mut dialog = FileDialog {
+            title: Some(title.into()),
+            default_path: Some(default_path),
+            multiple: !simple,
+            packages_as_directories: true,
+            files: pick != Pick::Folder,
+            folders: matches!(pick, Pick::FileFolder | Pick::Folder),
+            ..FileDialog::default()
+        };
         if pick == Pick::Workspace {
-            dialog.button_label = Some("Open".into());
-            dialog.filters = vec![(WORKSPACE_FILTER.0.into(), vec![WORKSPACE_FILTER.1.into()])];
+            let filter = if simple {
+                crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#filterName.workspace"), "Workspace")
+            } else {
+                dialog.button_label = Some(crate::nls::localize_key(Some("vs/platform/dialogs/electron-main/dialogMainService#openWorkspace"), "&&Open").into());
+                crate::nls::localize_key(Some("vs/platform/workspace/common/workspace#codeWorkspace"), "Code Workspace")
+            };
+            dialog.filters = vec![(filter.into(), vec![WORKSPACE_FILTER.1.into()])];
         }
-        if !self.uses_simple_file_dialog() {
-            return file_dialog::show_open_dialog(dialog, cx);
+        if !simple {
+            return self.native_open_dialog(dialog, Some(pick), cx);
         }
-        // The `*Simplified` picks: one resource, their own titles and workspace filter name.
-        let title = match pick {
-            Pick::FileFolder => "Open File or Folder",
-            _ => title,
-        };
-        let filters = match pick {
-            Pick::Workspace => vec![("Workspace".into(), vec![WORKSPACE_FILTER.1.into()])],
-            _ => Vec::new(),
-        };
-        let dialog = FileDialog { title: Some(title.into()), multiple: false, button_label: None, filters, ..dialog };
         self.simple_file_dialog(dialog, false, cx)
     }
 
@@ -141,8 +166,38 @@ impl Workbench {
         }
         match self.uses_simple_file_dialog() {
             true => self.simple_file_dialog(dialog, false, cx),
-            false => file_dialog::show_open_dialog(dialog, cx),
+            false => self.native_open_dialog(dialog, None, cx),
         }
+    }
+
+    /// The native open dialog. On Linux a portal that cannot show a chooser (no xdg-desktop-portal backend runs) falls
+    /// back to the simple dialog: its error alone would read as a cancel and Open Folder would do nothing.
+    fn native_open_dialog(&mut self, dialog: FileDialog, pick: Option<Pick>, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = pick;
+        #[cfg(target_os = "linux")]
+        if !cfg!(test) {
+            let portal = file_dialog::try_show_open_dialog(dialog.clone(), cx);
+            let (sender, receiver) = oneshot::channel();
+            cx.spawn(async move |workbench, cx| {
+                let paths = match portal.await {
+                    Ok(Ok(paths)) => paths,
+                    Ok(Err(error)) => {
+                        eprintln!("[DialogMainService]: the file dialog failed, showing the simple dialog: {error:#}");
+                        let Ok(picked) = workbench.update(cx, |workbench, cx| match pick {
+                            Some(pick) => workbench.pick_to_open_with_style(pick, true, cx),
+                            None => workbench.simple_file_dialog(dialog, false, cx),
+                        }) else { return };
+                        picked.await.unwrap_or_default()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let _ = sender.send(paths);
+            })
+            .detach();
+            return receiver;
+        }
+        file_dialog::show_open_dialog(dialog, cx)
     }
 
     /// fileDialogService.ts `showSaveDialog`, at the default file path unless `dialog` names one.
@@ -223,10 +278,10 @@ fn save_filters(languages: &Languages, default: &Path) -> Vec<(String, Vec<Strin
             (extension.to_uppercase(), vec![extension])
         });
     }
-    let mut filters = vec![("All Files".to_owned(), vec!["*".to_owned()])];
+    let mut filters = vec![(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#allFiles"), "All Files").into_owned(), vec!["*".to_owned()])];
     filters.extend(matching);
     filters.extend(language_filters);
-    filters.push(("No Extension".into(), vec![String::new()]));
+    filters.push((crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#noExt"), "No Extension").into(), vec![String::new()]));
     filters
 }
 
@@ -260,6 +315,18 @@ mod tests {
         assert_eq!(dialog.default_path, Some(PathBuf::from("/tmp/a.txt")));
         assert_eq!(dialog.filters, vec![("Images".to_owned(), vec!["png".to_owned(), "jpg".to_owned()]), ("All".to_owned(), vec!["*".to_owned()])]);
         assert_eq!(api_dialog(&json!({}), "saveLabel"), FileDialog::default());
+    }
+
+    #[test]
+    fn localized_save_filters_leave_extension_supplied_labels_and_patterns_alone() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/dialogs/browser/abstractFileDialogService": { "allFiles": "Wszystkie pliki", "noExt": "Bez rozszerzenia" }
+        }));
+        let filters = save_filters(&Languages::new(&[]), Path::new("/x/a.txt"));
+        assert_eq!(filters[0], ("Wszystkie pliki".into(), vec!["*".into()]));
+        assert_eq!(filters.last().unwrap().0, "Bez rozszerzenia");
+        let dialog = api_dialog(&json!({ "filters": { "All Files": ["*"] } }), "saveLabel");
+        assert_eq!(dialog.filters[0].0, "All Files");
     }
 
     #[test]

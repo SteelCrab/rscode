@@ -448,6 +448,13 @@ mod tests {
         assert!(theme.definitions["_c"].mask.is_none());
         let icon = |id: &str| theme.icon(id, 13., 22., gpui::rgba(0xffffffff));
         assert!(icon("_apple").is_some() && icon("_c").is_some());
+        // 1.151.0 (#352486) gives the color folders a foreground mask. A checkout still on 1.150.0 has not.
+        let folder = &theme.definitions["_folder"];
+        if folder.mask.is_some() {
+            assert!(folder.mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/folder.svg") && mask.exists()));
+            assert!(theme.definitions["_folderOpen"].mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/folder-open.svg") && mask.exists()));
+            assert!(icon("_folder").is_some() && icon("_typescript").is_some() && icon("_javascript").is_some());
+        }
     }
 
     #[test]

@@ -28,12 +28,25 @@ pub const LOG_LANGUAGE: &str = "log";
 pub const WINDOW_LOG_ID: &str = "rendererLog";
 /// log.ts `DEFAULT_LOG_LEVEL`, `LogLevel.Info`.
 pub const DEFAULT_LOG_LEVEL: u8 = 3;
-/// log.ts `LogLevel` from `Off` (0) to `Error` (5), with `LogLevelToString` and `LogLevelToLocalizedString`.
-pub const LOG_LEVELS: [(u8, &str, &str); 6] = [(1, "trace", "Trace"), (2, "debug", "Debug"), (3, "info", "Info"), (4, "warn", "Warning"), (5, "error", "Error"), (0, "off", "Off")];
+/// log.ts `LogLevel` from `Off` (0) to `Error` (5), with `LogLevelToString`.
+pub const LOG_LEVELS: [(u8, &str); 6] = [(1, "trace"), (2, "debug"), (3, "info"), (4, "warn"), (5, "error"), (0, "off")];
 
 /// log.ts `LogLevelToString`.
 pub fn log_level_name(level: u8) -> &'static str {
-    LOG_LEVELS.iter().find(|(known, _, _)| *known == level).expect("a log level").1
+    LOG_LEVELS.iter().find(|(known, _)| *known == level).expect("a log level").1
+}
+
+/// log.ts `LogLevelToLocalizedString`. Keep the lowercase level names for commands and settings.
+pub fn log_level_label(level: u8) -> String {
+    match level {
+        0 => crate::nls::localize_key(Some("vs/platform/log/common/log#off"), "Off").into_owned(),
+        1 => crate::nls::localize_key(Some("vs/platform/log/common/log#trace"), "Trace").into_owned(),
+        2 => crate::nls::localize_key(Some("vs/platform/log/common/log#debug"), "Debug").into_owned(),
+        3 => crate::nls::localize_key(Some("vs/platform/log/common/log#info"), "Info").into_owned(),
+        4 => crate::nls::localize_key(Some("vs/platform/log/common/log#warn"), "Warning").into_owned(),
+        5 => crate::nls::localize_key(Some("vs/platform/log/common/log#error"), "Error").into_owned(),
+        _ => unreachable!("a log level"),
+    }
 }
 
 #[derive(Clone)]
@@ -281,7 +294,7 @@ impl Output {
 
     /// logService.ts: the Window log, `renderer.log` of the window's logs folder.
     pub fn register_window_log(&mut self, file: PathBuf) {
-        let logger = Logger { id: WINDOW_LOG_ID.into(), name: Some("Window".into()), file, hidden: false, extension_id: None, log_level: None };
+        let logger = Logger { id: WINDOW_LOG_ID.into(), name: Some(crate::nls::localize_key(Some("vs/workbench/services/log/common/logConstants#window"), "Window").into_owned()), file, hidden: false, extension_id: None, log_level: None };
         self.register_logger(logger);
     }
 

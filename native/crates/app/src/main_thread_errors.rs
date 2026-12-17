@@ -46,7 +46,9 @@ impl Workbench {
     /// then `hostService.reload`.
     pub(crate) fn register_activation_error_commands(&mut self) {
         self.commands.register(INSTALL_AND_RELOAD, |workbench, args, window, cx| {
-            let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+            let Some(id) = args.first().and_then(Value::as_str) else {
+                return Outcome::error(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required."));
+            };
             let Outcome::Pending(installed) = workbench.install_from_gallery(id.to_owned(), None, false, None, cx) else { return Outcome::done() };
             // A failed install already notified its error.
             cx.spawn_in(window, async move |workbench, cx| {
@@ -58,7 +60,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register(ENABLE_AND_RELOAD, |workbench, args, window, cx| {
-            let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+            let Some(id) = args.first().and_then(Value::as_str) else {
+                return Outcome::error(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required."));
+            };
             let state = if args.get(1) == Some(&json!(true)) { EnablementState::EnabledWorkspace } else { EnablementState::EnabledGlobally };
             match workbench.set_extension_enablement(&[id.to_owned()], state, cx) {
                 Outcome::Ready(Err(error)) => Outcome::Ready(Err(error)),
@@ -98,19 +102,60 @@ impl Workbench {
             crate::workspace_trust::disabled_when_untrusted(local, self.workspace(), &configured)
         };
         let notification = if dependency.enablement.is_enabled() && !disabled_by_trust {
-            let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension, which is not loaded. Would you like to reload the window to load the extension?");
-            with_action(message, "reload", "Reload Window", Run::Command(RELOAD_WINDOW.into(), Vec::new()))
+            let message = crate::nls::localize_args(
+                "vs/workbench/api/browser/mainThreadExtensionService#reload window",
+                "Cannot activate the '{0}' extension because it depends on the '{1}' extension, which is not loaded. Would you like to reload the window to load the extension?",
+                &[name, &dependency_name],
+            );
+            with_action(
+                message,
+                "reload",
+                &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadExtensionService#reload"), "Reload Window"),
+                Run::Command(RELOAD_WINDOW.into(), Vec::new()),
+            )
         } else if dependency.enablement == EnablementState::DisabledByVirtualWorkspace {
-            Notification::new(Severity::Error, format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is not supported in the current workspace"))
+            Notification::new(
+                Severity::Error,
+                crate::nls::localize_args(
+                    "vs/workbench/api/browser/mainThreadExtensionService#notSupportedInWorkspace",
+                    "Cannot activate the '{0}' extension because it depends on the '{1}' extension which is not supported in the current workspace",
+                    &[name, &dependency_name],
+                ),
+            )
         } else if disabled_by_trust {
-            let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is not supported in Restricted Mode");
-            with_action(message, "manageWorkspaceTrust", "Manage Workspace Trust", Run::Command("workbench.trust.manage".into(), Vec::new()))
+            let message = crate::nls::localize_args(
+                "vs/workbench/api/browser/mainThreadExtensionService#restrictedMode",
+                "Cannot activate the '{0}' extension because it depends on the '{1}' extension which is not supported in Restricted Mode",
+                &[name, &dependency_name],
+            );
+            with_action(
+                message,
+                "manageWorkspaceTrust",
+                &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadExtensionService#manageWorkspaceTrust"), "Manage Workspace Trust"),
+                Run::Command("workbench.trust.manage".into(), Vec::new()),
+            )
         } else if self.can_change_enablement(&local.id) {
-            let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is disabled. Would you like to enable the extension and reload the window?");
+            let message = crate::nls::localize_args(
+                "vs/workbench/api/browser/mainThreadExtensionService#disabledDep",
+                "Cannot activate the '{0}' extension because it depends on the '{1}' extension which is disabled. Would you like to enable the extension and reload the window?",
+                &[name, &dependency_name],
+            );
             let workspace = dependency.enablement != EnablementState::DisabledGlobally;
-            with_action(message, "enable", "Enable and Reload", Run::Command(ENABLE_AND_RELOAD.into(), vec![json!(local.id), json!(workspace)]))
+            with_action(
+                message,
+                "enable",
+                &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadExtensionService#enable dep"), "Enable and Reload"),
+                Run::Command(ENABLE_AND_RELOAD.into(), vec![json!(local.id), json!(workspace)]),
+            )
         } else {
-            Notification::new(Severity::Error, format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is disabled."))
+            Notification::new(
+                Severity::Error,
+                crate::nls::localize_args(
+                    "vs/workbench/api/browser/mainThreadExtensionService#disabledDepNoAction",
+                    "Cannot activate the '{0}' extension because it depends on the '{1}' extension which is disabled.",
+                    &[name, &dependency_name],
+                ),
+            )
         };
         self.notify(notification);
     }
@@ -132,13 +177,23 @@ impl Workbench {
 
     pub(crate) fn notify_missing_dependency(&mut self, name: &str, dependency: &str, found: Option<&GalleryExtension>) {
         let Some(found) = found else {
-            return self.notify_error(format!("Cannot activate the '{name}' extension because it depends on an unknown '{dependency}' extension."));
+            return self.notify_error(crate::nls::localize_args(
+                "vs/workbench/api/browser/mainThreadExtensionService#unknownDep",
+                "Cannot activate the '{0}' extension because it depends on an unknown '{1}' extension.",
+                &[name, dependency],
+            ));
         };
-        let message = format!(
-            "Cannot activate the '{name}' extension because it depends on the '{}' extension from '{}', which is not installed. Would you like to install the extension and reload the window?",
-            found.display_name, found.publisher_display_name
+        let message = crate::nls::localize_args(
+            "vs/workbench/api/browser/mainThreadExtensionService#uninstalledDep",
+            "Cannot activate the '{0}' extension because it depends on the '{1}' extension from '{2}', which is not installed. Would you like to install the extension and reload the window?",
+            &[name, &found.display_name, &found.publisher_display_name],
         );
-        self.notify(with_action(message, "install", "Install and Reload", Run::Command(INSTALL_AND_RELOAD.into(), vec![json!(found.id)])));
+        self.notify(with_action(
+            message,
+            "install",
+            &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadExtensionService#install missing dep"), "Install and Reload"),
+            Run::Command(INSTALL_AND_RELOAD.into(), vec![json!(found.id)]),
+        ));
     }
 }
 

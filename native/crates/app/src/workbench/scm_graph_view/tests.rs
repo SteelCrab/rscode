@@ -190,3 +190,29 @@ fn sorts_history_item_changes_by_path_in_list_mode() {
     let sorted: Vec<&str> = changes.iter().map(|change| &change["uri"]["path"].as_str().unwrap()["/repo/".len()..]).collect();
     assert_eq!(sorted, ["alpha.md", "Zeta.md", "docs/readme.md", "Hausgeist/Program.cs", "Hausgeist.UnitTests/Tests.cs"]);
 }
+
+#[test]
+fn scm_graph_localizes_filter_hover_and_change_title_without_translating_refs_or_git_markdown() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scmHistoryViewPane": {
+            "all": "Wszystkie", "allHistoryItemRefs": "Wszystkie odwołania", "auto": "Automatycznie",
+            "items": "Elementy: {0}", "incomingChanges": "Zmiany przychodzące",
+            "scmGraphViewOutdated": "Kliknij {0}, aby odświeżyć wykres."
+        }
+    }));
+    let refs = [reference("refs/heads/All", None), reference("refs/heads/Auto", None)];
+    let current = CurrentRefs::default();
+    assert_eq!(refs_filter_label(&RefsFilter::All, &[], &current), ("Wszystkie".into(), "Wszystkie odwołania".into()));
+    assert_eq!(refs_filter_label(&RefsFilter::Auto, &[], &current).0, "Automatycznie");
+    let filter = RefsFilter::Refs(refs.iter().map(|reference| reference.id.clone()).collect());
+    assert_eq!(refs_filter_label(&filter, &refs, &current), ("Elementy: 2".into(), "All, Auto".into()));
+    let (entries, _, _) = ref_picker::ref_picker_items(refs.to_vec(), &filter);
+    let crate::quick_input::Entry::Item(all) = &entries[0] else { panic!() };
+    assert_eq!((all.label.as_str(), all.description.as_deref()), ("Wszystkie", Some("Wszystkie odwołania")));
+    assert_eq!(outdated_hover(), HoverContent::Markdown(json!({ "value": "Kliknij $(refresh), aby odświeżyć wykres.", "supportThemeIcons": true })));
+    let tooltip = json!([{ "value": "$(account) **All**" }, { "value": "Zmieniono plik Auto" }]);
+    let commit = HistoryItem { message: "All".into(), tooltip: Some(tooltip.clone()), ..item("a", &[]) };
+    assert_eq!(history_item_hover(&commit), HoverContent::Markdown(tooltip));
+    let path = json!({ "path": "/repo/All" });
+    assert_eq!(change_title(&item(SCM_INCOMING_HISTORY_ITEM_ID, &["abc"]), &path, &path), "All (abc) ↔ All (Zmiany przychodzące)");
+}

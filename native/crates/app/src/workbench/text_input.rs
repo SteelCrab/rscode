@@ -222,11 +222,11 @@ impl EntityInputHandler for Workbench {
         };
         let editor = self.editors.active_mut().expect("input goes to the active editor");
         let change = editor.type_replacing(text, previous, next, "type");
-        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         if self.overtype {
             let editor = self.editors.active_mut().expect("input goes to the active editor");
             let change = editor.overtype_composed(text);
-            self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
+            self.editor_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         }
     }
 
@@ -252,7 +252,7 @@ impl EntityInputHandler for Workbench {
         }
         let marked_start = utf16_column(&editor.document().lines[start.line], start.column);
         self.marked_text = (!new_text.is_empty()).then(|| marked_start..marked_start + new_text.encode_utf16().count());
-        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
     }
 
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.

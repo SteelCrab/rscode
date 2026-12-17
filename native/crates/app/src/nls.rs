@@ -1,6 +1,6 @@
 //! The display language (mainImpl.ts, base/node/nls.ts): the locale from `--locale`, argv.json `locale` or the OS,
 //! the language pack it resolves to, and the workbench strings that pack translates. Upstream looks each message up by
-//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/ref-commands), and
+//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/reference/ref-commands), and
 //! its `nlsKeys` give the keys of the menu bar's items and the views' titles; for a palette item without one, the index
 //! of src/vs `localize` calls (build.rs) maps the English message to its module and key. The pack's `vscode`
 //! translation file gives the text.
@@ -110,31 +110,25 @@ static TEMPLATES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 });
 
 /// The `{n}` of `text` as (start, end, n).
-fn placeholders(text: &str) -> Vec<(usize, usize, usize)> {
-    let mut found = Vec::new();
-    let mut rest = 0;
-    while let Some(open) = text[rest..].find('{').map(|at| rest + at) {
-        let digits = text[open + 1..].bytes().take_while(u8::is_ascii_digit).count();
-        let close = open + 1 + digits;
-        match text[open + 1..close].parse() {
-            Ok(index) if text[close..].starts_with('}') => {
-                found.push((open, close + 1, index));
-                rest = close + 1;
-            }
-            _ => rest = open + 1,
+fn placeholders(text: &str) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+    text.match_indices('{').filter_map(move |(open, _)| {
+        let start = open + 1;
+        let close = start + text[start..].bytes().take_while(u8::is_ascii_digit).count();
+        if text.as_bytes().get(close) != Some(&b'}') {
+            return None;
         }
-    }
-    found
+        Some((open, close + 1, text[start..close].parse().ok()?))
+    })
 }
 
 fn has_argument(text: &str) -> bool {
-    !placeholders(text).is_empty()
+    placeholders(text).next().is_some()
 }
 
 /// The arguments `formatted` has at `template`'s `{n}`: each is the shortest text up to the literal after it, the
 /// last one the rest. None when the literals do not line up or an `{n}` repeats with another text.
 fn arguments(template: &str, formatted: &str) -> Option<Vec<String>> {
-    let holes = placeholders(template);
+    let holes: Vec<_> = placeholders(template).collect();
     let mut arguments: Vec<Option<String>> = Vec::new();
     let mut rest = formatted.strip_prefix(&template[..holes.first()?.0])?;
     for (position, &(_, end, index)) in holes.iter().enumerate() {
@@ -153,20 +147,25 @@ fn arguments(template: &str, formatted: &str) -> Option<Vec<String>> {
     arguments.into_iter().collect()
 }
 
+/// src/vs/nls.ts `localize` and `_format`: substitute once after lookup. A path containing `{1}` stays literal.
+pub fn localize_args(key: &str, english: &str, arguments: &[&str]) -> String {
+    format(&localize_key(Some(key), english), arguments)
+}
+
 /// strings.ts `format`: each `{n}` of `message` replaced by argument n; one without an argument stays.
-fn format(message: &str, arguments: &[String]) -> String {
+fn format(message: &str, arguments: &[impl AsRef<str>]) -> String {
     let mut text = String::with_capacity(message.len());
     let mut copied = 0;
     for (start, end, index) in placeholders(message) {
         text.push_str(&message[copied..start]);
-        text.push_str(arguments.get(index).map_or(&message[start..end], String::as_str));
+        text.push_str(arguments.get(index).map_or(&message[start..end], AsRef::as_ref));
         copied = end;
     }
     text + &message[copied..]
 }
 
 /// `localize` of a menu bar item or a view title: the reference's key for `english` in `scope` (a menu bar menu, view
-/// or view container id; port/tools/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
+/// or view container id; port/tools/reference/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
 /// such as a folder's name or an extension's view, stays as it is.
 pub fn localize_in<'a>(scope: &str, english: &'a str) -> Cow<'a, str> {
     #[cfg(test)]
@@ -179,17 +178,17 @@ pub fn localize_in<'a>(scope: &str, english: &'a str) -> Cow<'a, str> {
     }
 }
 
-fn scoped<'a>(contents: &Value, scope: &str, english: &'a str) -> Cow<'a, str> {
+fn scoped<'a>(contents: &'a Value, scope: &str, english: &'a str) -> Cow<'a, str> {
     match crate::command_palette::REFERENCE["nlsKeys"][scope][english].as_str() {
         Some(key) => keyed(contents, key, english),
         None => Cow::Borrowed(english),
     }
 }
 
-fn keyed<'a>(contents: &Value, key: &str, english: &'a str) -> Cow<'a, str> {
+fn keyed<'a>(contents: &'a Value, key: &str, english: &'a str) -> Cow<'a, str> {
     let (module, key) = key.split_once('#').expect("a module#key");
     match contents[module][key].as_str().filter(|translated| !translated.is_empty()) {
-        Some(translated) => Cow::Owned(translated.to_owned()),
+        Some(translated) => Cow::Borrowed(translated),
         None => Cow::Borrowed(english),
     }
 }
@@ -197,7 +196,7 @@ fn keyed<'a>(contents: &Value, key: &str, english: &'a str) -> Cow<'a, str> {
 /// `localize`: the active language pack's text for an English workbench message.
 fn localize(english: &str) -> Cow<'_, str> {
     match TRANSLATIONS.get().and_then(|translations| translations.get(english)) {
-        Some(translated) => Cow::Owned(translated.clone()),
+        Some(translated) => Cow::Borrowed(translated),
         None => Cow::Borrowed(english),
     }
 }
@@ -276,17 +275,18 @@ pub fn write_argv_locale(argv_file: &Path, locale: Option<&str>, options: impl F
 #[cfg(test)]
 pub mod test_pack {
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     use serde_json::Value;
 
     thread_local! {
-        pub(super) static CONTENTS: RefCell<Option<Value>> = const { RefCell::new(None) };
+        pub(super) static CONTENTS: RefCell<Option<Rc<Value>>> = const { RefCell::new(None) };
     }
 
     /// Answers `localize_key` and `localize_in` from the pack's `contents` on this thread (gpui tests run on one)
     /// until the guard drops.
     pub fn set(contents: Value) -> impl Drop {
-        CONTENTS.set(Some(contents));
+        CONTENTS.set(Some(Rc::new(contents)));
         Reset
     }
 

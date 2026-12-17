@@ -50,7 +50,7 @@ impl Workbench {
     }
 
     /// `cancellableOperation` of the active editor.
-    pub(super) fn cancellable_operation_context(&self, context: &mut std::collections::HashMap<String, serde_json::Value>) {
+    pub(super) fn cancellable_operation_context(&self, context: &mut crate::contextkey::KeyContext) {
         let pending = self.editors.active_tab().is_some_and(|editor| self.cancellable_operations.live(editor.model_id).next().is_some());
         context.insert("cancellableOperation".into(), json!(pending));
     }

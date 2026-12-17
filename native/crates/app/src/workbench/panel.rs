@@ -140,6 +140,7 @@ impl Workbench {
             Outcome::done()
         });
         self.panel.views.push(view);
+        *self.movable_views_cache.borrow_mut() = None;
     }
 
     /// panelActions.ts and auxiliaryBarActions.ts.
@@ -165,7 +166,7 @@ impl Workbench {
         self.commands.register("workbench.action.toggleMaximizedPanel", |workbench, _, _, cx| {
             let arrangement = workbench.arrangement();
             if arrangement.alignment != Alignment::Center && arrangement.panel.is_horizontal() {
-                workbench.notify_warning("Maximizing the panel is only supported when it is center aligned.");
+                workbench.notify_warning(crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelActions#panelMaxNotSupported"), "Maximizing the panel is only supported when it is center aligned.").into_owned());
                 return Outcome::done();
             }
             if !workbench.is_part_visible(Part::Panel) {
@@ -207,7 +208,7 @@ impl Workbench {
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         let at_default = part == self.default_container_location(id) && !is_generated_container(id);
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         match at_default {
             true => drop(locations.remove(id)),
@@ -288,7 +289,7 @@ impl Workbench {
         if !self.panel_view_visible(id) {
             return;
         }
-        let container = match self.moved_panel_view(id).and_then(|view| self.movable_views().into_iter().find(|movable| movable.id == view)) {
+        let container = match self.moved_panel_view(id).and_then(|view| self.movable_view(view)) {
             Some(view) => self.view_container(&view),
             None => id,
         };
@@ -322,7 +323,7 @@ impl Workbench {
         }
         let active = self.is_part_visible(source).then(|| self.active_container_in(source)).flatten();
         let destination_was_empty = self.part_containers(destination).is_empty();
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         for tab in moving {
             // Only moved containers keep an entry (`saveViewCustomizations` skips the default location).
@@ -354,10 +355,14 @@ impl Workbench {
         self.part_composites(part).into_iter().filter(|tab| !unpinned.iter().any(|id| id == tab.id) || Some(tab.id) == active).collect()
     }
 
+    fn panel_tab_visible(&self, tab: &CompositeTab) -> bool {
+        self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))
+    }
+
     /// The part's composite bar items, pinned or not (`visibleItems`): the built-in containers by registration order
     /// while their view is in them, then the generated ones.
     pub(super) fn part_composites(&self, part: Part) -> Vec<CompositeTab> {
-        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect();
+        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel_tab_visible(tab)).collect();
         self.in_bar_order(part, tabs, |tab| tab.id)
     }
 
@@ -366,7 +371,7 @@ impl Workbench {
         let mut tabs = Vec::new();
         for view in &self.panel.views {
             if self.container_location(view.id) == part && self.moved_panel_view(view.id).is_none() {
-                tabs.push(CompositeTab { id: view.id, title: view.title, view: view.view_id });
+                tabs.push(CompositeTab { id: view.id, title: super::activity_bar_menu::composite_label(view.id, view.title), view: view.view_id });
             }
         }
         // viewsExtensionPoint.ts: an extension's panel containers order after the built-in ones and `hideIfEmpty`.
@@ -378,10 +383,10 @@ impl Workbench {
         }
         // The side bar's Extensions and Testing moved here.
         if self.container_location(super::extensions_view::VIEWLET_ID) == part {
-            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: "Extensions", view: super::extensions_view::VIEW_IDS[0] });
+            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: super::activity_bar_menu::composite_label(super::extensions_view::VIEWLET_ID, "Extensions"), view: super::extensions_view::VIEW_IDS[0] });
         }
         if self.testing_container_shown() && self.container_location(super::view_locations::TESTING_CONTAINER) == part {
-            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: "Testing", view: super::testing_view::TESTING_VIEW });
+            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: super::activity_bar_menu::composite_label(super::view_locations::TESTING_CONTAINER, "Testing"), view: super::testing_view::TESTING_VIEW });
         }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
@@ -395,8 +400,9 @@ impl Workbench {
         self.tree_views.containers.iter().filter(|container| container.location == Part::Panel).map(|container| container.id).collect()
     }
 
-    /// The part's last active view, else its default: Terminal in the panel (terminal.contribution.ts registers it
-    /// with `isDefault`), the first container in the secondary side bar.
+    /// The part's last active view, else Terminal when no panel container was active yet or the first container with
+    /// views when the last active one has none (`layout.ts` `setPanelHidden(false)`), and the first container in the
+    /// secondary side bar.
     pub(super) fn active_container_in(&self, part: Part) -> Option<&'static str> {
         let (active, key) = match part {
             Part::AuxiliaryBar => (self.panel.auxiliary_active, ACTIVE_AUXILIARY_BAR_KEY),
@@ -407,9 +413,17 @@ impl Workbench {
         let containers = self.part_containers(part);
         let default = match part {
             Part::AuxiliaryBar => containers.first(),
-            _ => containers.iter().find(|tab| Some(tab.id) == default_view_container(Part::Panel)),
+            _ if id.is_none() => containers
+                .iter()
+                .find(|tab| Some(tab.id) == default_view_container(Part::Panel))
+                .or_else(|| containers.iter().find(|tab| self.panel_tab_visible(tab))),
+            _ => containers.iter().find(|tab| self.panel_tab_visible(tab)),
         };
-        containers.iter().find(|tab| Some(tab.id) == id.as_deref()).or(default).map(|tab| tab.id)
+        containers
+            .iter()
+            .find(|tab| Some(tab.id) == id.as_deref() && (part == Part::AuxiliaryBar || self.panel_tab_visible(tab)))
+            .or(default)
+            .map(|tab| tab.id)
     }
 
     /// panelpart.css: a left, right or top panel turns its split and maximize icons to face the editor.
@@ -771,6 +785,8 @@ impl Workbench {
         });
         div()
             .id(id)
+            .role(gpui::Role::Tab)
+            .aria_label(view.title)
             .relative()
             .h_full()
             .flex_none()
@@ -998,7 +1014,7 @@ impl Workbench {
             .justify_center()
             .text_color(self.foreground_or("foreground"))
             .when(drop_feedback, |message| message.bg(self.color("editorGroup.dropBackground")))
-            .child("Drag a view here to display.")
+            .child(crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositePart#pane.emptyMessage"), "Drag a view here to display.").into_owned())
     }
 }
 
@@ -1045,7 +1061,7 @@ impl Workbench {
 /// compositeBarActions.ts `getActions`: a tab's name with its number badge, "{0} ({1})".
 fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
     match workbench.tab_badge(view) {
-        Some(badge) => format!("{} ({})", view.title, badge.number),
+        Some(badge) => crate::nls::localize_args("vs/workbench/browser/parts/compositeBarActions#numberBadge", "{0} ({1})", &[view.title, &badge.number.to_string()]),
         None => view.title.to_string(),
     }
 }
@@ -1146,7 +1162,7 @@ mod tests {
     #[test]
     fn the_focused_filter_takes_the_room_the_tabs_leave() {
         // The reference at 1024x768: a 710px title, Problems, Output and Debug Console, the "..." item, the filter's
-        // 4px margin, two actions, the separator and the global actions (port/results/problems.md).
+        // 4px margin, two actions, the separator and the global actions (port/results/workbench/problems.md).
         assert_eq!(filter_room(710., 306., true, 113.), 255.);
     }
 
@@ -1197,7 +1213,7 @@ mod tests {
     }
 
     /// connectedPaneTabs.css `.title:first-child { border-top-left-radius: inherit }`: the title rounds its top corners
-    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/corners.md panel-tl).
+    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/appearance/corners.md panel-tl).
     #[gpui::test]
     fn the_title_inherits_the_cards_radius(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-title-corners", "");

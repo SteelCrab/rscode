@@ -120,7 +120,7 @@ index 0000000..285144f
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
-+// Run with `bun test` from out-exthost/build after port/tools/build-exthost.
++// Run with `bun test` from out-exthost/build after port/tools/build/build-exthost.
 +import { expect, test } from 'bun:test';
 +import { guardFs, uncAccessError } from '../../node/uncFsGuard.js';
 +

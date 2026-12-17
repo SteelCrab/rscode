@@ -126,12 +126,12 @@ impl Workbench {
     /// devCommands.ts of browser/ and electron-browser/.
     fn register_merge_dev_commands(&mut self) {
         self.commands.register("merge.dev.copyContentsJson", |workbench, _, _, cx| {
-            let Some(contents) = workbench.merge_contents() else { return workbench.merge_info("No active merge editor") };
+            let Some(contents) = workbench.merge_contents() else { return workbench.merge_info(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/devCommands#mergeEditor.noActiveMergeEditor"), "No active merge editor")) };
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(pretty_json(&contents)));
-            workbench.merge_info("Successfully copied merge editor state")
+            workbench.merge_info(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/devCommands#mergeEditor.successfullyCopiedMergeEditorContents"), "Successfully copied merge editor state"))
         });
         self.commands.register("merge.dev.saveContentsToFolder", |workbench, _, window, cx| {
-            let Some(contents) = workbench.merge_contents() else { return workbench.merge_info("No active merge editor") };
+            let Some(contents) = workbench.merge_contents() else { return workbench.merge_info(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/devCommands#mergeEditor.noActiveMergeEditor"), "No active merge editor")) };
             let extension = workbench.merge_result().and_then(|result| result.document().path.extension().map(|extension| format!(".{}", extension.to_string_lossy()))).unwrap_or_default();
             let picked = workbench.show_open_dialog(select_folder_dialog(), cx);
             cx.spawn_in(window, async move |workbench, cx| {
@@ -140,7 +140,7 @@ impl Workbench {
                 let written: std::io::Result<()> = ["base", "input1", "input2", "result", "initialResult"].into_iter().try_for_each(|name| std::fs::write(folder.join(format!("{name}{extension}")), contents[name].as_str().unwrap_or_default()));
                 drop(workbench.update(cx, |workbench, cx| {
                     match written {
-                        Ok(()) => drop(workbench.merge_info("Successfully saved merge editor state to folder")),
+                        Ok(()) => drop(workbench.merge_info(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/devCommands#mergeEditor.successfullySavedMergeEditorContentsToFolder"), "Successfully saved merge editor state to folder"))),
                         Err(error) => workbench.notify_error(error.to_string()),
                     }
                     cx.notify();
@@ -180,7 +180,7 @@ impl Workbench {
                 return Outcome::done();
             }
             let mut input = QuickInput::new(0, Kind::InputBox);
-            input.prompt = Some("Enter JSON".into());
+            input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/electron-browser/devCommands#mergeEditor.enterJSON"), "Enter JSON").into_owned());
             input.set_value(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default());
             let answer = workbench.ask_input(input, window, cx);
             cx.spawn_in(window, async move |workbench, cx| {
@@ -495,8 +495,9 @@ impl Workbench {
         let model = |side: &Side| self.editors.model(&side.scheme, &side.path);
         let synced = if let (Some(base), Some(input1), Some(input2), Some(result)) = (model(&merge.base), model(&merge.input1.side), model(&merge.input2.side), model(&merge.result)) {
             let versions = (base.text_model().version_id, input1.text_model().version_id, input2.text_model().version_id);
-            if merge.model.as_ref().is_none_or(|model| model.versions != versions) {
-                let mut new = MergeModel::new(versions, base.document().lines.clone(), input1.document().lines.clone(), input2.document().lines.clone());
+            let algorithm = crate::diff_editor::diff_algorithm(&self.setting("mergeEditor.diffAlgorithm"));
+            if merge.model.as_ref().is_none_or(|model| model.versions != versions || model.algorithm != algorithm) {
+                let mut new = MergeModel::new(versions, base.document().lines.clone(), input1.document().lines.clone(), input2.document().lines.clone(), algorithm);
                 new.alternative_version_id = result.alternative_version_id();
                 merge.model = Some(new);
             }
@@ -566,7 +567,7 @@ impl Workbench {
             return;
         }
         let element = UndoElement::MergeHandled { scheme: merge.result.scheme.clone(), path: merge.result.path.clone(), index, input, handled: true };
-        self.editors.undo_redo.borrow_mut().push("Set Input Handled".into(), element.resources(), files::operations::new_undo_group(), 0, false, element);
+        self.editors.undo_redo.borrow_mut().push(crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/model/mergeEditorModel#setInputHandled"), "Set Input Handled").into_owned(), element.resources(), files::operations::new_undo_group(), 0, false, element);
         self.active_merge_model_mut().expect("checked above").set_input_handled(index, input, true);
         cx.notify();
     }
@@ -617,7 +618,7 @@ impl Workbench {
     /// `toggleActiveConflict`.
     fn toggle_active_conflict(&mut self, input: Input, cx: &mut Context<Self>) -> Outcome {
         self.sync_merge();
-        let Some(index) = self.active_merge_range() else { return Outcome::error("There is currently no conflict focused that can be toggled.") };
+        let Some(index) = self.active_merge_range() else { return Outcome::error(crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/viewModel#noConflictMessage"), "There is currently no conflict focused that can be toggled.").into_owned()) };
         let state = self.active_merge_model().expect("found a range").accepted[index].toggle(input);
         self.set_merge_state(index, state, cx);
         Outcome::done()
@@ -657,9 +658,9 @@ impl Workbench {
         let unhandled = merge.model.as_ref().is_some_and(|model| model.unhandled_count() > 0);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let message = format!("Do you want to complete the merge of {}?", result.name());
-            let detail = Some("The file contains unhandled conflicts.".to_string());
-            if unhandled && !crate::workbench::explorer_actions::confirm(&workbench, cx, gpui::PromptLevel::Info, message, detail, "Complete with Conflicts").await {
+            let message = crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/commands/commands#mergeEditor.acceptMerge.unhandledConflicts.message", "Do you want to complete the merge of {0}?", &[&result.name()]);
+            let detail = Some(crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#mergeEditor.acceptMerge.unhandledConflicts.detail"), "The file contains unhandled conflicts.").into_owned());
+            if unhandled && !crate::workbench::explorer_actions::confirm(&workbench, cx, gpui::PromptLevel::Info, message, detail, &crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#mergeEditor.acceptMerge.unhandledConflicts.accept"), "&&Complete with Conflicts"))).await {
                 drop(sender.send(Ok(json!({ "successful": false }))));
                 return;
             }
@@ -681,7 +682,7 @@ impl Workbench {
     }
 
     /// The context keys of an active merge editor (mergeEditor.ts `_ctx*`, common/mergeEditor.ts).
-    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut std::collections::HashMap<String, Value>, window: &Window) {
+    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let Some(merge) = self.editors.active_merge() else { return };
         let layout = self.merge_layout();
         context.insert("activeEditor".into(), json!("mergeEditor"));
@@ -727,16 +728,16 @@ impl Workbench {
     pub(in crate::workbench) fn merge_more_actions(&self) -> Vec<MenuAction> {
         let layout = self.merge_layout();
         let item = |id: &str, title: &str, checked: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked, alt: None };
-        let mut actions = vec![item("merge.mixedLayout", "Mixed Layout", !layout.columns), item("merge.columnLayout", "Column Layout", layout.columns), MenuAction::Separator];
+        let mut actions = vec![item("merge.mixedLayout", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#layout.mixed"), "Mixed Layout"), !layout.columns), item("merge.columnLayout", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#layout.column"), "Column Layout"), layout.columns), MenuAction::Separator];
         match layout.columns {
-            true => actions.push(item("merge.showBase", "Show Base", layout.show_base)),
+            true => actions.push(item("merge.showBase", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#layout.showBase"), "Show Base"), layout.show_base)),
             false => {
-                actions.push(item("merge.showBaseTop", "Show Base Top", layout.show_base && layout.show_base_at_top));
-                actions.push(item("merge.showBaseCenter", "Show Base Center", layout.show_base && !layout.show_base_at_top));
+                actions.push(item("merge.showBaseTop", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#layout.showBaseTop"), "Show Base Top"), layout.show_base && layout.show_base_at_top));
+                actions.push(item("merge.showBaseCenter", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#layout.showBaseCenter"), "Show Base Center"), layout.show_base && !layout.show_base_at_top));
             }
         }
         actions.push(MenuAction::Separator);
-        actions.push(item("merge.showNonConflictingChanges", "Show Non-Conflicting Changes", self.merge_show_non_conflicting()));
+        actions.push(item("merge.showNonConflictingChanges", &crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/commands#showNonConflictingChanges"), "Show Non-Conflicting Changes"), self.merge_show_non_conflicting()));
         actions
     }
 
@@ -871,11 +872,11 @@ impl Workbench {
     /// Merge is git's `git.acceptMerge` in the result's `editor/content` floating menu.
     fn merge_result_title(&self, merge: &MergeInput, result: &OpenEditor, window: &Window, cx: &mut Context<Self>) -> Div {
         let count = merge.model.as_ref().map_or(0, MergeModel::unhandled_count);
-        let counter = if count == 1 { "1 Conflict Remaining".to_string() } else { format!("{count} Conflicts Remaining") };
+        let counter = if count == 1 { crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/editors/resultCodeEditorView#mergeEditor.remainingConflicts", "{0} Conflict Remaining", &["1"]) } else { crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/editors/resultCodeEditorView#mergeEditor.remainingConflict", "{0} Conflicts Remaining ", &[&count.to_string()]) };
         let path = self.merge_result_path(result);
         // mergeEditor.css `.code-view.result > .header > .description`: the path alone shrinks, cut with an ellipsis.
         let path = div().debug_selector(|| "merge-result-path".into()).min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.)).text_color(self.color("descriptionForeground")).child(path);
-        self.merge_title("Result", None, None)
+        self.merge_title(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/resultCodeEditorView#result"), "Result"), None, None)
             .child(path)
             .child(
                 // The counter is an ActionBar's `.action-label`: 11px with 3px of padding (actionbar.css).
@@ -925,7 +926,7 @@ impl Workbench {
                 .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-                .child(self.hover_target("merge-result-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+                .child(self.hover_target("merge-result-more-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
@@ -1094,8 +1095,8 @@ impl Workbench {
 
     /// baseCodeEditorView.ts: the title bar over base's read-only lines, its zones and range blocks.
     fn merge_base_pane(&self, merge: &MergeInput, zones: &[Zone], scroll_top: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let comparing = merge.focused_input.map(|input| format!("Comparing with {}", input_title(merge, input)));
-        let container = div().flex().flex_col().child(self.merge_title("Base", comparing.as_deref(), None));
+        let comparing = merge.focused_input.map(|input| crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/editors/baseCodeEditorView#compareWith", "Comparing with {0}", &[&input_title(merge, input)]));
+        let container = div().flex().flex_col().child(self.merge_title(&crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/baseCodeEditorView#base"), "Base"), comparing.as_deref(), None));
         let (Some(editor), Some(model)) = (self.editors.model(&merge.base.scheme, &merge.base.path), merge.model.as_ref()) else { return container };
         container.child(self.merge_base_lines(model, editor, zones, scroll_top, window, cx))
     }
@@ -1157,6 +1158,7 @@ impl Workbench {
             .bg(self.color("editor.background"))
             .text_color(self.color("editor.foreground"))
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_pinch(self.editor_pinch(editor.model_id, cx))
             .children(rows)
     }
 
@@ -1167,9 +1169,9 @@ impl Workbench {
         let checked = state.includes(input);
         let second = matches!(state, State::Both { first, .. } if first != input) && model.is_order_relevant(index);
         let (icon, title) = match (checked, second) {
-            (false, _) => (None, "Accept"),
-            (true, false) => (Some("check"), "Undo accept"),
-            (true, true) => (Some("check-all"), "Undo accept (currently second)"),
+            (false, _) => (None, crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#accept.excluded"), "Accept")),
+            (true, false) => (Some("check"), crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#accept.first"), "Undo accept")),
+            (true, true) => (Some("check-all"), crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#accept.second"), "Undo accept (currently second)")),
         };
         let size = 18.;
         let border = if focused || !handled { self.merge_block(handled, focused) } else { div().absolute().border_color(self.color("checkbox.border")).border_2() };
@@ -1223,7 +1225,7 @@ const CLOSE_WITH_CONFLICTS_KEY: &str = "mergeEditorCloseWithConflicts";
 /// `JSON.stringify(contents, undefined, 4)`.
 /// devCommands.ts's folder picker, of both commands.
 fn select_folder_dialog() -> crate::file_dialog::FileDialog {
-    crate::file_dialog::FileDialog { title: Some("Select folder to save to".into()), folders: true, ..Default::default() }
+    crate::file_dialog::FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/commands/devCommands#mergeEditor.selectFolderToSaveTo"), "Select folder to save to").into_owned()), folders: true, ..Default::default() }
 }
 
 fn pretty_json(value: &Value) -> String {
@@ -1280,8 +1282,10 @@ fn range_in_editor(model: &MergeModel, focused_input: Option<Input>, index: usiz
 
 /// `MergeEditorInputData.title`, else "Input 1" or "Input 2".
 fn input_title(merge: &MergeInput, input: Input) -> String {
-    let (data, fallback) = if input == Input::One { (&merge.input1, "Input 1") } else { (&merge.input2, "Input 2") };
-    data.title.clone().unwrap_or_else(|| fallback.into())
+    match input {
+        Input::One => merge.input1.title.clone().unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#input1"), "Input 1").into_owned()),
+        Input::Two => merge.input2.title.clone().unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/editors/inputCodeEditorView#input2"), "Input 2").into_owned()),
+    }
 }
 
 /// conflictActions.ts `getItemsInput`: Accept (or Append), Accept Combination, Ignore.
@@ -1294,13 +1298,13 @@ fn input_actions(merge: &MergeInput, model: &MergeModel, input: Input, index: us
     }
     let title = input_title(merge, input);
     // `shouldUseAppendInsteadOfAccept` is off by default: the other input's acceptance shows Accept, not Append.
-    actions.push((format!("Accept {title}"), Some(MergeAction::SetState(index, state.with_input(input, true, false)))));
+    actions.push((crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#accept", "Accept {0}", &[&title]), Some(MergeAction::SetState(index, state.with_input(input, true, false)))));
     if model.can_be_combined(index) {
-        let label = if model.is_order_relevant(index) { format!("Accept Combination ({title} First)") } else { "Accept Combination".into() };
+        let label = if model.is_order_relevant(index) { crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#acceptBoth0First", "Accept Combination ({0} First)", &[&title]) } else { crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#acceptBoth"), "Accept Combination").into_owned() };
         actions.push((label, Some(MergeAction::SetState(index, State::Base.with_input(input, true, false).with_input(input.other(), true, true)))));
     }
     if !handled {
-        actions.push(("Ignore".into(), Some(MergeAction::Ignore(index, input))));
+        actions.push((crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#ignore"), "Ignore").into_owned(), Some(MergeAction::Ignore(index, input))));
     }
     actions
 }
@@ -1314,17 +1318,17 @@ fn result_actions(merge: &MergeInput, model: &MergeModel, index: usize) -> Vec<A
         inputs.reverse();
     }
     match state {
-        State::Unrecognized => actions.push(("Manual Resolution".into(), None)),
-        State::Base => actions.push(("No Changes Accepted".into(), None)),
+        State::Unrecognized => actions.push((crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#manualResolution"), "Manual Resolution").into_owned(), None)),
+        State::Base => actions.push((crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#noChangesAccepted"), "No Changes Accepted").into_owned(), None)),
         _ => actions.push((inputs.iter().filter(|input| state.includes(**input)).map(|input| input_title(merge, *input)).collect::<Vec<_>>().join(" + "), None)),
     }
     for input in inputs {
         if state.includes(input) {
-            actions.push((format!("Remove {}", input_title(merge, input)), Some(MergeAction::SetState(index, state.with_input(input, false, false)))));
+            actions.push((crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#remove", "Remove {0}", &[&input_title(merge, input)]), Some(MergeAction::SetState(index, state.with_input(input, false, false)))));
         }
     }
     if state == State::Unrecognized {
-        actions.push(("Reset to base".into(), Some(MergeAction::SetState(index, State::Base))));
+        actions.push((crate::nls::localize_key(Some("vs/workbench/contrib/mergeEditor/browser/view/conflictActions#resetToBase"), "Reset to base").into_owned(), Some(MergeAction::SetState(index, State::Base))));
     }
     actions
 }

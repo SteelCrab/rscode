@@ -110,7 +110,7 @@ impl Registry {
                 failed |= messages.iter().any(|(severity, _)| *severity == Severity::Error);
                 messages.into_iter().for_each(report);
                 if failed {
-                    report((Severity::Error, "Invalid problem pattern. The pattern will be ignored.".into()));
+                    report((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternRegistry.error"), "Invalid problem pattern. The pattern will be ignored.").into_owned()));
                     report((Severity::Error, json_stringify(pattern)));
                 } else if let Some(patterns) = patterns {
                     registry.patterns.insert(name.to_owned(), patterns);
@@ -146,11 +146,11 @@ impl Registry {
     /// `ProblemMatcherParser.parse`: an object matcher, possibly based on a named one (`base`).
     pub fn parse(&self, description: &Value, messages: &mut Messages) -> Option<ProblemMatcher> {
         let Some(mut result) = self.create_problem_matcher(description, messages) else {
-            messages.push((Severity::Error, format!("Error: the description can't be converted into a problem matcher:\n{}\n", json_stringify(description))));
+            messages.push((Severity::Error, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.noProblemMatcher", "Error: the description can't be converted into a problem matcher:\n{0}\n", &[&json_stringify(description)])));
             return None;
         };
         if result.owner.is_empty() {
-            messages.push((Severity::Error, format!("Error: the description doesn't define an owner:\n{}\n", json_stringify(description))));
+            messages.push((Severity::Error, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.noOwner", "Error: the description doesn't define an owner:\n{0}\n", &[&json_stringify(description)])));
             return None;
         }
         if let Some(watching) = parse_watching(description, messages) {
@@ -173,14 +173,14 @@ impl Registry {
             Value::String(name) if name.len() > 1 && name.starts_with('$') => {
                 let patterns = self.patterns.get(&name[1..]).cloned();
                 if patterns.is_none() {
-                    messages.push((Severity::Error, format!("Error: the pattern with the identifier {name} doesn't exist.")));
+                    messages.push((Severity::Error, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.noDefinedPatter", "Error: the pattern with the identifier {0} doesn't exist.", &[name])));
                 }
                 patterns
             }
             // An empty string is falsy: upstream does not parse it.
             Value::String(name) if name.is_empty() => None,
             Value::String(name) => {
-                messages.push((Severity::Error, format!("Error: the pattern property {name} is not a valid pattern variable name.")));
+                messages.push((Severity::Error, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.noValidIdentifier", "Error: the pattern property {0} is not a valid pattern variable name.", &[name])));
                 None
             }
             pattern if truthy(Some(pattern)) => parse_problem_pattern(pattern, messages),
@@ -188,7 +188,7 @@ impl Registry {
         };
         let severity = description["severity"].as_str().filter(|severity| !severity.is_empty()).map(|severity| {
             severity_from_value(severity).unwrap_or_else(|| {
-                messages.push((Severity::Info, format!("Info: unknown severity {severity}. Valid values are error, warning and info.\n")));
+                messages.push((Severity::Info, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.unknownSeverity", "Info: unknown severity {0}. Valid values are error, warning and info.\n", &[severity])));
                 SEVERITY_ERROR
             })
         });
@@ -264,14 +264,14 @@ impl Registry {
         );
         self.add_pattern("go", single(r"^([^:]*: )?((.:)?[^:]*):(\d+)(:(\d+))?: (.*)$", &[("file", 2), ("line", 4), ("character", 6), ("message", 7)]));
         let defaults = [
-            ("msCompile", "Microsoft compiler problems", "msCompile", "cpp", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
-            ("lessCompile", "Less problems", "lessCompile", "less", ApplyTo::AllDocuments, FileLocation::Absolute, None, Some(SEVERITY_ERROR)),
-            ("gulp-tsc", "Gulp TSC Problems", "typescript", "ts", ApplyTo::ClosedDocuments, FileLocation::Relative, Some("${workspaceFolder}"), None),
-            ("jshint", "JSHint problems", "jshint", "jshint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
-            ("jshint-stylish", "JSHint stylish problems", "jshint", "jshint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
-            ("eslint-compact", "ESLint compact problems", "eslint", "eslint", ApplyTo::AllDocuments, FileLocation::Absolute, Some("${workspaceFolder}"), None),
-            ("eslint-stylish", "ESLint stylish problems", "eslint", "eslint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
-            ("go", "Go problems", "go", "go", ApplyTo::AllDocuments, FileLocation::Relative, Some("${workspaceFolder}"), None),
+            ("msCompile", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#msCompile"), "Microsoft compiler problems"), "msCompile", "cpp", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
+            ("lessCompile", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#lessCompile"), "Less problems"), "lessCompile", "less", ApplyTo::AllDocuments, FileLocation::Absolute, None, Some(SEVERITY_ERROR)),
+            ("gulp-tsc", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#gulp-tsc"), "Gulp TSC Problems"), "typescript", "ts", ApplyTo::ClosedDocuments, FileLocation::Relative, Some("${workspaceFolder}"), None),
+            ("jshint", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#jshint"), "JSHint problems"), "jshint", "jshint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
+            ("jshint-stylish", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#jshint-stylish"), "JSHint stylish problems"), "jshint", "jshint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
+            ("eslint-compact", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#eslint-compact"), "ESLint compact problems"), "eslint", "eslint", ApplyTo::AllDocuments, FileLocation::Absolute, Some("${workspaceFolder}"), None),
+            ("eslint-stylish", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#eslint-stylish"), "ESLint stylish problems"), "eslint", "eslint", ApplyTo::AllDocuments, FileLocation::Absolute, None, None),
+            ("go", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#go"), "Go problems"), "go", "go", ApplyTo::AllDocuments, FileLocation::Relative, Some("${workspaceFolder}"), None),
         ];
         for (name, label, owner, source, apply_to, file_location, file_prefix, severity) in defaults {
             let matcher = ProblemMatcher {
@@ -347,7 +347,7 @@ fn parse_problem_pattern(value: &Value, messages: &mut Messages) -> Option<Vec<P
         let pattern = parse_pattern(value, true, messages)?;
         return validate_patterns(std::slice::from_ref(&pattern), messages).then(|| vec![pattern]);
     }
-    messages.push((Severity::Error, "The problem pattern is missing a regular expression.".into()));
+    messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.problemPattern.missingRegExp"), "The problem pattern is missing a regular expression.").into_owned()));
     None
 }
 
@@ -358,12 +358,12 @@ fn parse_multi_line_pattern(values: &[Value], messages: &mut Messages) -> Option
         let mut pattern = parse_pattern(value, false, messages)?;
         if index + 1 < values.len() && pattern.loop_ {
             pattern.loop_ = false;
-            messages.push((Severity::Error, "The loop property is only supported on the last line matcher.".into()));
+            messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.loopProperty.notLast"), "The loop property is only supported on the last line matcher.").into_owned()));
         }
         patterns.push(pattern);
     }
     if patterns.is_empty() {
-        messages.push((Severity::Error, "The problem pattern is invalid. It must contain at least one pattern.".into()));
+        messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.problemPattern.emptyPattern"), "The problem pattern is invalid. It must contain at least one pattern.").into_owned()));
         return None;
     }
     validate_patterns(&patterns, messages).then_some(patterns)
@@ -374,7 +374,7 @@ fn validate_patterns(patterns: &[Pattern], messages: &mut Messages) -> bool {
     let (mut file, mut message, mut location, mut line) = (false, false, false, false);
     for (index, pattern) in patterns.iter().enumerate() {
         if index != 0 && pattern.location_kind {
-            messages.push((Severity::Error, "The problem pattern is invalid. The kind property must be provided only in the first element".into()));
+            messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.problemPattern.kindProperty.notFirst"), "The problem pattern is invalid. The kind property must be provided only in the first element").into_owned()));
         }
         file |= pattern.file.is_some();
         message |= pattern.message.is_some();
@@ -382,11 +382,11 @@ fn validate_patterns(patterns: &[Pattern], messages: &mut Messages) -> bool {
         line |= pattern.line.is_some();
     }
     if !(file && message) {
-        messages.push((Severity::Error, "The problem pattern is invalid. It must have at least have a file and a message.".into()));
+        messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.problemPattern.missingProperty"), "The problem pattern is invalid. It must have at least have a file and a message.").into_owned()));
         return false;
     }
     if !patterns[0].file_kind && !(location || line) {
-        messages.push((Severity::Error, "The problem pattern is invalid. It must either have kind: \"file\" or have a line or location match group.".into()));
+        messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.problemPattern.missingLocation"), "The problem pattern is invalid. It must either have kind: \"file\" or have a line or location match group.").into_owned()));
         return false;
     }
     true
@@ -397,7 +397,7 @@ fn regular_expression(value: &str, messages: &mut Messages) -> Option<Arc<onig::
     match onig::Regex::new(value) {
         Ok(regexp) => Some(Arc::new(regexp)),
         Err(_) => {
-            messages.push((Severity::Error, format!("Error: The string {value} is not a valid regular expression.\n")));
+            messages.push((Severity::Error, crate::nls::localize_args("vs/workbench/contrib/tasks/common/problemMatcher#ProblemPatternParser.invalidRegexp", "Error: The string {0} is not a valid regular expression.\n", &[value])));
             None
         }
     }
@@ -496,7 +496,7 @@ fn parse_watching(description: &Value, messages: &mut Messages) -> Option<Watchi
         (Some(begins), Some(ends)) => Some(Watching { active_on_start: monitor["activeOnStart"] == true, begins, ends }),
         (None, None) => None,
         _ => {
-            messages.push((Severity::Error, "A problem matcher must define both a begin pattern and an end pattern for watching.".into()));
+            messages.push((Severity::Error, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/common/problemMatcher#ProblemMatcherParser.problemPattern.watchingMatcher"), "A problem matcher must define both a begin pattern and an end pattern for watching.").into_owned()));
             None
         }
     }

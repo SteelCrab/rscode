@@ -547,7 +547,7 @@ impl Workbench {
         let marker_for_fixes = marker.clone();
         let mut actions = div().w_full().flex().px(px(8.)).bg(self.color("editorHoverWidget.statusBarBackground"));
         if matches!(marker.severity, ERROR | WARNING | INFO) {
-            let label = self.hover_action_label("View Problem", "editor.action.marker.next", window);
+            let label = self.hover_action_label(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#view problem"), "View Problem"), "editor.action.marker.next", window);
             let action = div()
                 .id("content-hover-view-problem")
                 .relative()
@@ -569,7 +569,7 @@ impl Workbench {
             actions = match self.marker_quick_fix_status(&marker_for_fixes) {
                 super::code_actions::QuickFixStatus::Text(text) => actions.child(div().child(text)),
                 super::code_actions::QuickFixStatus::QuickFix => {
-                    let label = self.hover_action_label("Quick Fix...", "editor.action.quickFix", window);
+                    let label = self.hover_action_label(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#quick fixes"), "Quick Fix..."), "editor.action.quickFix", window);
                     let bounds = self.code_actions.marker_fixes.label_bounds.clone();
                     let measure = gpui::canvas(move |element_bounds, _, _| bounds.set(element_bounds.map(f32::from)), |_, _, _, _| ()).absolute().inset_0();
                     let action = div()
@@ -609,17 +609,17 @@ impl Workbench {
     pub(super) fn marker_status_bar_accessible_content(&self, marker: &Marker, window: &Window) -> String {
         let mut actions = Vec::new();
         if matches!(marker.severity, ERROR | WARNING | INFO) {
-            actions.push(("View Problem", "editor.action.marker.next"));
+            actions.push((crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#view problem"), "View Problem"), "editor.action.marker.next"));
         }
         if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
-            actions.push(("Quick Fix...", "editor.action.quickFix"));
+            actions.push((crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#quick fixes"), "Quick Fix..."), "editor.action.quickFix"));
         }
         let context = self.key_context(window);
-        let mut description = vec!["This is a hover status bar.".to_owned()];
+        let mut description = vec![crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/contentHoverRendered#hoverAccessibilityStatusBar"), "This is a hover status bar.").into_owned()];
         for (label, command) in actions {
             description.push(match self.keybindings.resolver.lookup_primary_keybinding(command, &context) {
-                Some(item) => format!("It has an action with label {label} and keybinding {}.", crate::keybindings::label(&item.keybinding)),
-                None => format!("It has an action with label {label}."),
+                Some(item) => crate::nls::localize_args("vs/editor/contrib/hover/browser/contentHoverRendered#hoverAccessibilityStatusBarActionWithKeybinding", "It has an action with label {0} and keybinding {1}.", &[&label, &crate::keybindings::label(&item.keybinding)]),
+                None => crate::nls::localize_args("vs/editor/contrib/hover/browser/contentHoverRendered#hoverAccessibilityStatusBarActionWithoutKeybinding", "It has an action with label {0}.", &[&label]),
             });
         }
         description.join("\n")
@@ -671,17 +671,28 @@ fn highlight_range(parts: &[Part]) -> Option<(Position, Position)> {
 /// markerHoverParticipant.ts `getAccessibleContent`.
 pub(super) fn marker_accessible_content(marker: &Marker) -> String {
     let severity = match marker.severity {
-        ERROR => "Error",
-        WARNING => "Warning",
-        INFO => "Info",
-        HINT => "Hint",
-        _ => "",
+        ERROR => crate::nls::localize_key(Some("vs/platform/markers/common/markers#sev.error"), "Error"),
+        WARNING => crate::nls::localize_key(Some("vs/platform/markers/common/markers#sev.warning"), "Warning"),
+        INFO => crate::nls::localize_key(Some("vs/platform/markers/common/markers#sev.info"), "Info"),
+        HINT => crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#hint"), "Hint"),
+        _ => std::borrow::Cow::Borrowed(""),
     };
-    let mut lines = vec![format!("{severity}: {}", marker.message)];
+    let mut lines = vec![crate::nls::localize_args("vs/editor/contrib/hover/browser/markerHoverParticipant#diagnosticMessage", "{0}: {1}", &[&severity, &marker.message])];
     for related in marker.related_information.as_array().into_iter().flatten() {
         let resource = super::host_requests::uri_parts(&related["resource"]).ok().map(|(scheme, path)| crate::editor::uri_string(scheme, &path));
         let basename = resource.as_deref().and_then(|uri| uri.rsplit('/').next()).unwrap_or_default().to_string();
         lines.push(format!("{basename}({}, {}): {}", related["startLineNumber"], related["startColumn"], related["message"].as_str().unwrap_or_default()));
     }
     lines.join("\n")
+}
+
+#[test]
+fn editor_localization_hover_keeps_the_provider_diagnostic() {
+    let marker = Marker::new("example", "file:///test", &serde_json::json!({"message": "Find {0}", "severity": ERROR})).unwrap();
+    assert_eq!(marker_accessible_content(&marker), "Error: Find {0}");
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/platform/markers/common/markers": {"sev.error": "Błąd"},
+        "vs/editor/contrib/hover/browser/markerHoverParticipant": {"diagnosticMessage": "{1} ({0})"}
+    }));
+    assert_eq!(marker_accessible_content(&marker), "Find {0} (Błąd)");
 }

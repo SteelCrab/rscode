@@ -32,7 +32,7 @@ RSCode is Rust, so memory safety is the default. It stops being the default in t
 
 ## Inventory
 
-Every file of `native/crates` that has `unsafe` code, with what it calls and the facts its blocks rely on. The per-block fact is the `SAFETY` comment in the file. If this table and the code disagree on the set of files, `bun port/tools/docs-check.ts` fails.
+Every file of `native/crates` that has `unsafe` code, with what it calls and the facts its blocks rely on. The per-block fact is the `SAFETY` comment in the file. If this table and the code disagree on the set of files, `bun port/tools/ci/docs-check.ts` fails.
 
 | File | Calls | Relies on |
 |---|---|---|
@@ -63,9 +63,11 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/terminal/profiles.rs` | `getpwuid_r` | The buffer belongs to the caller, so the call is safe on any thread. |
 | `app/src/terminal/pty.rs` | `openpty`, termios, `ioctl`, `kill`, `proc_pidinfo`, `pre_exec` | The fds are owned once. Kernel structs are valid when zeroed. Only async-signal-safe calls between fork and exec. |
 | `app/src/terminal/pty/conpty.rs` | ConPTY, pipes, `CreateProcessW` | Each handle is closed once. The attribute list outlives the process start. |
+| `app/src/touch_bar.rs` | `-[NSObject removeObserver:forKeyPath:]` and `removeObserver:forKeyPath:context:` replaced at run time, Objective-C exceptions caught | The replacements have the signatures of the originals, which are stored before the replacements are installed, and call them with the caller's arguments. Only an `NSRangeException` of a `_NSTouchBarFinderObservation` observer is caught; every other exception is thrown again. |
 | `app/src/update.rs` | `NSProcessInfo` activity token | The token is the one `beginActivity` returned. |
 | `app/src/update/install.rs` | libc `access`, `kill` with signal 0 | A NUL-terminated path. Signal 0 only tests for the process. |
 | `app/src/webview/linux.rs` | WebKitGTK and GTK through `ffi`, synthesized GDK events | GTK calls on the GTK thread. Boxed callback data is taken back once. |
+| `app/src/webview/linux/pump.rs` | GLib's poll fds (`g_main_context_prepare`/`query`/`check`), an eventfd and `poll(2)` on the pump's doorbell thread | GLib's prepare, query and check with the default context acquired; the check keeps GDK's Wayland source from holding its announced display read past the call. The doorbell's thread only polls descriptor numbers and never closes them; a descriptor closed meanwhile reads as ready (`POLLNVAL`), which rings once. |
 | `app/src/webview/macos.rs` | WKWebView, its scheme and message handlers, three Objective-C classes, a method swizzle, a WKWebView attached as a GPUI `NativeView` | Main thread. WebKit retains the handlers. A scheme task is answered only before WebKit stops it. The swizzled method keeps the original signature. An attached view is in no other hierarchy, and GPUI alone sets its frame, hidden state and superview. |
 | `app/src/webview/windows.rs` | WebView2 through COM, child windows | The controller and its window are used on their thread while the webview lives. |
 | `app/src/win32.rs` | Window style and z-order of an `HWND` | The window is alive. |
@@ -74,6 +76,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/workbench/menubar.rs` | `NSMenuItem` with a selector | The selectors are ones AppKit answers. Main thread. |
 | `app/src/workbench/process_explorer.rs` | libc `kill`, `sysconf` | The pid is a row of the process list. |
 | `app/src/workbench/terminal_quick_fix.rs` | libc `kill` | The pid is a field of digits from `lsof`, never 0 or negative (`capture_pid`). |
+| `exthost/src/job.rs` | Windows job creation, limits and process assignment. Tests query the console and wait for a process. | Each unnamed job has a single non-inheritable owned handle. The limit buffer and both handles stay live through their calls. |
 | `exthost/src/main_thread_secret_state/windows.rs` | Credential Manager | Credentials that the system allocates are freed once with `CredFree`. |
 | `exthost/src/pipe.rs` | Named pipes with overlapped I/O | A buffer and its `OVERLAPPED` outlive the operation: the function returns only after the operation ends. |
 | `exthost/src/request/macos.rs` | NSURLSession, CFNetwork proxies and PAC, GSS | Copy-rule objects are released once. The PAC callback writes into a slot that outlives its run loop. |
@@ -88,17 +91,17 @@ Each check fails on a violation. "Shown red" names the planted violation that pr
 | No `unsafe` in the nine pure crates | `#![forbid(unsafe_code)]` at each crate root | Every build | An `unsafe` block added to `diff/src/lib.rs` stops the build. |
 | An unsafe operation in an `unsafe fn` needs its own block | `unsafe_op_in_unsafe_fn = "deny"` in `native/Cargo.toml` | Every build | A raw pointer read without a block in an `unsafe fn` of `exthost` stops the build. |
 | Each block has a `SAFETY` comment | `clippy::undocumented_unsafe_blocks = "deny"` in `native/Cargo.toml` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, in the `safety` jobs of `.github/workflows/ci.yml` | A block without a comment in `exthost/src/utc.rs` fails clippy. |
-| `unsafe` only in the listed files | `bun port/tools/docs-check.ts` | Seconds, anywhere, and in the `checks` job of `.github/workflows/ci.yml` | A file with `unsafe` that is not in the inventory fails the check. |
+| `unsafe` only in the listed files | `bun port/tools/ci/docs-check.ts` | Seconds, anywhere, and in the `checks` job of `.github/workflows/ci.yml` | A file with `unsafe` that is not in the inventory fails the check. |
 | No known vulnerable dependency | `cargo deny --locked check advisories` with `native/deny.toml` | Seconds, needs the advisory database. In the `checks` job of `.github/workflows/ci.yml` | The first run on the lock file failed on four advisories. |
 
 Notes on the checks:
 
 - Clippy sees only the code of the OS it builds for, so the gate is one run per OS. `native/Cargo.toml` turns the other clippy lints off except a few that catch leftovers (`dbg!`, `todo!`, a lock held across `.await`, an `allow` without a reason), and `-D warnings` fails the run on any rustc warning. All three run from a laptop through the Studio:
-  - macOS: `port/tools/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`
-  - Windows: `port/tools/windows-build 'cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings'`
-  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
+  - macOS: `port/tools/infra/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`
+  - Windows: `port/tools/build/windows-build 'cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings'`
+  - Linux: `port/tools/build/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
 - An ignored advisory in `native/deny.toml` has a reason. If the reason no longer holds, remove the entry.
-- `.github/workflows/ci.yml` runs clippy in its own `safety` job on macOS arm64 and Linux x64 and arm64, none of them expected red, so a missing SAFETY comment fails the run on each. Windows is paused and out of ci.yml: there the `port/tools/windows-build` command of this list is the gate.
+- `.github/workflows/ci.yml` runs clippy in its own `safety` job on macOS arm64 and Linux x64 and arm64, none of them expected red, so a missing SAFETY comment fails the run on each. Windows is paused and out of ci.yml: there the `port/tools/build/windows-build` command of this list is the gate.
 
 ## What the checks do not prove
 
@@ -113,3 +116,4 @@ Notes on the checks:
 - `app/src/main.rs::apply_shell_env` and `use_shared_memory_webview_frames` call `set_var` while the `launch` thread already runs. The thread reads no environment variable, so there is no race today. The fact is fragile: a later change to `app/src/launch.rs::listen` can break it without a compile error.
 - `app/src/terminal/pty.rs::kill` signals the stored pid. After the shell exits, the OS can give that pid to a different process.
 - `app/src/workbench/accessibility.rs` sends `boolValue` to the value an accessibility client sets. A client that sends an object without that method stops the app with an exception.
+- `app/src/touch_bar.rs` catches the `NSRangeException` KVO raises when a Touch Bar finder observation removes an observation the view does not hold. It relies on KVO raising that exception before it changes any observation and after it releases its registration lock, which Apple does not document. Protective libraries for iOS (XXShield, JJException) wrap the same method the same way, and the Touch Bar Macs of rscode#337 ran on after the catch.

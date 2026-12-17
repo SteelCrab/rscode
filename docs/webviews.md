@@ -37,7 +37,9 @@ On macOS the webview of a panel, a custom editor or a webview view is a GPUI ele
 
 A webview that must sit inside scrolling GPUI content uses a `ClipView` (`app/src/webview/macos.rs::ClipView` and its two siblings): the notebook back layer and editor insets. The clip view shows the webview inside its own bounds only, passes presses to the webview only inside the given hit rectangles, and can cut a hole where a GPUI widget must stay visible and pressable (the notebook find widget). `ClipView::new` has two call sites.
 
-Keyboard focus is explicit. The host page's `did-focus` makes the view take the keyboard and blurs GPUI (`window.blur`); when GPUI focuses one of its own elements again, `update_webview_panels` calls `release_keyboard`. The host page forwards each keydown of its frame as `did-keydown`; all but a lone modifier go through GPUI's keybindings (`app/src/workbench/webview_panels.rs::keystroke`), deferred, because the keystroke interceptors update the workbench the handler is already updating. On Linux GPUI receives the window's keys first and the view with the keyboard takes them (`app/src/webview/linux.rs::pump_gtk`); the workbench's keybindings skip a key the view takes (`page_takes_keystroke`), as they get it back through `did-keydown`. GPUI runs every keystroke interceptor whatever an earlier one does, so the view's `stop_propagation` alone left them dispatching it a second time: Ctrl+V pasted twice, Ctrl+Z undid twice.
+The Markdown Editor also prevents its generated host shortcuts in the frame. On WebKit, `app/src/workbench/webview_panels.rs` `markdown_forwarded_keys` reads that platform's bindings from the extension manifest once. With the Markdown Editor focused, `did-keydown` sends these keys through the workbench resolver, so user bindings still apply. Ordinary text stays in the frame.
+
+Keyboard focus is explicit. The host page's `did-focus` makes the view take the keyboard and blurs GPUI (`window.blur`); when GPUI focuses one of its own elements again, `update_webview_panels` calls `release_keyboard`. The host page forwards each keydown of its frame as `did-keydown`; all but a lone modifier go through GPUI's keybindings (`app/src/workbench/webview_panels.rs::keystroke`), deferred, because the keystroke interceptors update the workbench the handler is already updating. On Linux GPUI receives the window's keys first and the view with the keyboard takes them (`app/src/webview/linux.rs::pump_gtk`); one view of a window has it at a time, so a view that takes it makes the others give it up (`release_other_views`); the workbench's keybindings skip a key the view takes (`page_takes_keystroke`), as they get it back through `did-keydown`. GPUI runs every keystroke interceptor whatever an earlier one does, so the view's `stop_propagation` alone left them dispatching it a second time: Ctrl+V pasted twice, Ctrl+Z undid twice.
 
 ## The message path
 
@@ -71,7 +73,7 @@ The roots come from the extension host, which already added the defaults (`app/s
 Three more rules sit outside `serve`:
 
 - Plain `http` loads only from loopback on WebKit (`app/src/webview.rs::HTTP_LOOPBACK_ONLY_RULES`), which is what Chromium allows in an https page.
-- The Linux proxy answers only connections of its own user (`app/src/webview/linux.rs::is_own_connection`): any local user can reach a loopback port.
+- The Linux proxy answers connections of its own user (`app/src/webview/linux.rs::is_own_connection`), or falls back to a per-proxy `Proxy-Authorization` token when a transparent local proxy rewrites the loopback socket UID (`app/src/webview/linux.rs::proxy_credentials`): any local user can reach a loopback port.
 - Cut, Copy, Paste, Select All, Undo and Redo on WebKit run the view's own editing actions (`Webview::edit_command`). The host page's `execCommand` would need a clipboard setting that every page in the webview would get. They run in the webview whose context menu ran them, else in the one that has the keyboard (`run_in_webview`, upstream's `overrideCommandForWebview`): index.html prevents their keys but Select All's in the page and forwards them as `did-keydown`, and WebKit leaves Cmd+A to the app, so without that the keys do nothing in a webview. Undo and Redo reach it after the editor, the explorer, a custom editor and a notebook decline them, as upstream's priorities order them; a webview panel that is not a custom editor declines them in `custom_text_editor_undo`. WKWebView does not answer `undo:` and `redo:` (sending them throws), so the port runs its `undoManager`.
 
 ## Lifetime
@@ -86,9 +88,9 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 
 ## Traps
 
-- A unit test never has a native view: `supported` is false, so tests cover the panel state, the protocol functions and `serve`, not the page. What the page does is checked by `port/tools/webview-check` against the reference app.
+- A unit test never has a native view: `supported` is false, so tests cover the panel state, the protocol functions and `serve`, not the page. What the page does is checked by `port/tools/extensions/webview-check` against the reference app.
 - `BRIDGE_SCRIPT` talks to `window.webkit.messageHandlers`. Windows wraps it with a shim of that shape for the top frame only (`app/src/webview/windows.rs::bridge_script`); keep the script free of engine-specific calls.
-- `BRIDGE_SCRIPT` ends with `app/src/webview/edit_context.js`, the EditContext WebKit lacks, put at the head of each extension frame through `DOMParser`. The Markdown Editor depends on it; a change to it runs `port/tools/edit-context-check` (typing, IME composition, selection) on the Studio's host lane.
+- `BRIDGE_SCRIPT` ends with `app/src/webview/edit_context.js`, the EditContext WebKit lacks and Chromium's `isComposing` on the keydown that commits an IME candidate (WebKit sends it after `compositionend`, rscode#1045), put at the head of each extension frame through `DOMParser`. The Markdown Editor and chat composers depend on it; a change to it runs `port/tools/extensions/edit-context-check` (typing, IME composition, the commit's keydown, selection) on the Studio's host lane.
 - A late `did-focus` arrives up to 250 ms after the fact, because the host page polls its focus. `handle_webview_event` sets `focused` but does not take the keyboard or blur GPUI while the same webview's context menu is open; another focus-stealing overlay needs the same care.
 - The find widget is HTML inside the host page (`FIND_SCRIPT`), not a GPUI widget, because GPUI cannot draw over the view.
 - WebKit on macOS clears the page's selection when the view loses the keyboard, and puts the caret at the start of a `contenteditable` when it gets it back; Chromium keeps the selection. A webview's context menu takes the keyboard, so `did-context-menu` saves the selection (`Webview::save_selection`) and the menu's hiding restores it before its command runs. A textarea or input restores its own caret, so only a `contenteditable`'s is saved.
@@ -96,8 +98,8 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 
 ## Check a change
 
-- `port/tools/cargo-test -p app webview::tests`: the protocol and the boundary (`serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_https_urls_as_nsurl_does`).
-- `port/tools/cargo-test -p app webview_panels`: panels, restore, the context menu, resource reads through the file service.
-- `port/tools/cargo-test -p app webview_views` and `port/tools/cargo-test -p app custom_documents`: the other panel kinds.
-- `port/tools/studio --lane 'port/tools/webview-check'`: the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference, one line per check. It covers messages with ArrayBuffers both ways and resource loads in a real view.
+- `port/tools/checks/cargo-test -p app webview::tests`: the protocol and the boundary (`serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_https_urls_as_nsurl_does`).
+- `port/tools/checks/cargo-test -p app webview_panels`: panels, restore, the context menu, resource reads through the file service.
+- `port/tools/checks/cargo-test -p app webview_views` and `port/tools/checks/cargo-test -p app custom_documents`: the other panel kinds.
+- `port/tools/infra/studio --lane 'port/tools/extensions/webview-check'`: the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference, one line per check. It covers messages with ArrayBuffers both ways and resource loads in a real view.
 - `cargo gc clippy --workspace --all-targets --locked -- -D warnings` after a change to `unsafe` code.

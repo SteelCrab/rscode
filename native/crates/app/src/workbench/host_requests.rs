@@ -50,7 +50,7 @@ impl Workbench {
 
     // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
     pub(crate) fn show_host_editor(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
-        let Some(group) = self.host_editor_group(args[0].as_str().unwrap_or_default()) else { return Ok(Value::Null) };
+        let Some(group) = self.host_editor_group(args.first().and_then(Value::as_str).unwrap_or_default()) else { return Ok(Value::Null) };
         let uri = self.editors.group_active(group).expect("found above").0.document().uri();
         let position = args.get(1).cloned().unwrap_or(Value::Null);
         self.try_show_text_document(&uri, &json!({ "position": position, "preserveFocus": false }), window, cx)?;
@@ -58,7 +58,7 @@ impl Workbench {
     }
 
     pub(crate) fn hide_host_editor(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
-        let Some(group) = self.host_editor_group(args[0].as_str().unwrap_or_default()) else { return Ok(Value::Null) };
+        let Some(group) = self.host_editor_group(args.first().and_then(Value::as_str).unwrap_or_default()) else { return Ok(Value::Null) };
         self.focus_group(group, window, cx);
         let index = self.editors.active_index().expect("the group shows the editor");
         // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
@@ -68,7 +68,7 @@ impl Workbench {
 
     /// Runs `run` with the host's text editor `args[0]` active: a group's active editor or a peek widget's editor.
     pub(crate) fn with_host_editor(&mut self, args: &[Value], run: impl FnOnce(&mut Self) -> HostResult) -> HostResult {
-        let id = args[0].as_str().unwrap_or_default();
+        let id = args.first().and_then(Value::as_str).unwrap_or_default();
         let group = self.host_editor_group(id);
         let peek = self.editors.peek_editors.iter().map(|peek| &peek.editor).find(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
         match (group, peek) {
@@ -101,7 +101,8 @@ impl Workbench {
         editor.text_decorations.extend(decorations);
         let injections = self.decoration_content_text(self.editors.active().expect("found above"));
         self.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
-        cx.notify();
+        // The editor draws its decorations: the parts that show it draw again, not the whole Workbench.
+        self.notify_active_editor_parts(cx);
         Ok(Value::Null)
     }
 
@@ -156,8 +157,12 @@ impl Workbench {
                 return self.try_open_document(&uri, options, provider_content, false, cx);
             }
         }
+        let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
         let requested = options["encoding"].as_str();
         if let Some(model) = self.editors.model_mut(scheme, path) {
+            if model.document().too_large_for_syncing {
+                return Err(too_large());
+            }
             model.text_model_mut().add_host_reference(Instant::now());
             if let Some(requested) = requested {
                 let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
@@ -167,6 +172,7 @@ impl Workbench {
             return Ok(uri.clone());
         }
         let document = match (scheme, provider_content) {
+            (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
             (_, Value::Array(_)) => {
                 let bytes: Vec<u8> = serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs");
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
@@ -198,6 +204,9 @@ impl Workbench {
             }
             _ => return Err(serialized_error(&format!("cannot open {scheme}:{}. Detail: Unable to resolve resource {scheme}:{}", path.display(), path.display()))),
         };
+        if document.too_large_for_syncing {
+            return Err(too_large());
+        }
         let index = self.editors.open_model(document);
         let model = &mut self.editors.models[index];
         model.text_model_mut().add_host_reference(Instant::now());
@@ -439,15 +448,17 @@ impl Workbench {
             return shown;
         }
         let (scheme, ref path) = uri_parts(uri)?;
-        self.activate_column(&options["position"], Some((scheme, path)));
-        let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
-        if let Some(group) = revealed {
-            self.activate_group(group);
-        } else if !super::editor_groups::explicit_group(&options["position"]) {
-            self.enter_modal_group_for_all(window, cx);
-        }
-        if revealed.is_none() && !options["position"].as_i64().is_some_and(|column| column >= 0) {
-            self.leave_locked_group(scheme, path);
+        if !self.enter_requested_modal_group(&options["position"], window, cx) {
+            self.activate_column(&options["position"], Some((scheme, path)));
+            let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
+            if let Some(group) = revealed {
+                self.activate_group(group);
+            } else if !super::editor_groups::explicit_group(&options["position"]) {
+                self.enter_modal_group_for_all(window, cx);
+            }
+            if revealed.is_none() && !options["position"].as_i64().is_some_and(|column| column >= 0) {
+                self.leave_locked_group(scheme, path);
+            }
         }
         let pinned = options["pinned"] == json!(true);
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(scheme, path)) {
@@ -459,6 +470,9 @@ impl Workbench {
             // editorGroupView.ts pins a dirty editor when it opens.
             let preview = !pinned && !self.editors.models[index].is_dirty();
             self.editors.show_model(index, preview);
+        } else if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            let document = self.layout_settings_document(path).map_err(|error| serialized_error(&error))?;
+            self.editors.open(document, !pinned);
         } else if on_disk(scheme) {
             let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
             self.editors.open(document, !pinned);
@@ -520,7 +534,7 @@ impl Workbench {
         if let Some(link) = resource.as_str() {
             // extHostApiCommands.ts lets only http and https strings through; the opener service shows them in the browser.
             if !matches!(link.split(':').next(), Some("http" | "https")) {
-                return Err(serialized_error(&format!("Unable to open '{link}'")));
+                return Err(serialized_error(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorPanes#editorOpenErrorDialog", "Unable to open '{0}'", &[link])));
             }
             drop(self.open_link(super::opener::Target::Text(link.to_owned()), super::opener::OpenOptions::default(), window, cx));
             return Ok(Value::Null);
@@ -559,8 +573,7 @@ impl Workbench {
             return Ok(Value::Null);
         }
         editor.set_selections(selections);
-        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
-        cx.notify();
+        self.editor_cursor_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         Ok(Value::Null)
     }
 
@@ -627,8 +640,9 @@ impl Workbench {
         }
         let editor = self.editors.active().expect("with_host_editor made it active");
         let options = self.host_editor_options(editor);
+        // The editor draws the cursor style and the line numbers, the status bar the indentation.
         if self.host.send_options(editor, options) {
-            cx.notify();
+            self.notify_active_editor_parts(cx);
         }
         Ok(Value::Null)
     }
@@ -640,7 +654,7 @@ impl Workbench {
             return Ok(json!(false));
         }
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
-            self.model_content_changed(Some(eol_change), Cursor::model_change(), cx);
+            self.editor_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let edits = edits
@@ -660,7 +674,7 @@ impl Workbench {
             editor.push_undo_stop();
         }
         if change.is_some() {
-            self.model_content_changed(change, Cursor { moved: true, source: "MainThreadTextEditor", reveal: Reveal::All }, cx);
+            self.editor_content_changed(change, Cursor { moved: true, source: "MainThreadTextEditor", reveal: Reveal::All }, cx);
         }
         Ok(json!(true))
     }

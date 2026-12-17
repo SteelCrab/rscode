@@ -67,6 +67,28 @@ fn groups(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (V
 }
 
 #[gpui::test]
+fn closing_an_already_closed_tab_in_an_empty_group_is_a_no_op(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-twice", &["a.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.close_editors(vec![0], window, cx));
+        assert!(workbench.editors.editors.is_empty());
+        drop(workbench.close_editors(vec![0], window, cx));
+        assert!(workbench.editors.editors.is_empty());
+    });
+}
+
+#[gpui::test]
+fn closing_tabs_skips_missing_indices_and_closes_each_editor_once(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-missing", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.close_editors(vec![2], window, cx));
+        drop(workbench.close_editors(vec![0, 2, 0], window, cx));
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
+#[gpui::test]
 fn split_editor_shows_the_same_model_in_a_new_group_to_the_right(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("split", &["a.txt"], cx);
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(Position::new(1, 3), false));
@@ -210,6 +232,25 @@ fn the_output_view_shows_in_the_panel_and_takes_the_focus_from_the_groups(cx: &m
 }
 
 #[gpui::test]
+fn a_file_opens_in_an_editor_group_while_the_output_panel_has_the_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("output-panel-open", &["a.txt"], cx);
+    std::fs::write(dir.join("renderer.log"), "started\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.output.register_window_log(dir.join("renderer.log"));
+        workbench.show_output_channel(crate::output::WINDOW_LOG_ID, false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.editors.id, crate::editor::PANEL_GROUP);
+        workbench.open_disk_resource("file", dir.join("b.txt"), false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_ne!(workbench.editors.id, crate::editor::PANEL_GROUP));
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string(), "b.txt".to_string()]], 0));
+}
+
+#[gpui::test]
 fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close-others", &["a.txt"], cx);
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
@@ -313,8 +354,7 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     workbench.update_in(cx, |workbench, window, cx| {
         let group = workbench.editor_group_id();
         workbench.editor_groups.drop_target = Some((group, Some(crate::editor_grid::Direction::Right)));
-        let target = workbench.drop_target_group(group).unwrap();
-        workbench.drop_external_paths(vec![dropped.clone()], target, window, cx);
+        workbench.drop_external_paths(vec![dropped.clone()], group, window, cx);
     });
     cx.run_until_parked();
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_owned()], vec!["b.txt".to_owned()]], 1));
@@ -563,7 +603,7 @@ fn the_workspace_watermark_fills_up_from_the_other_entries(cx: &mut TestAppConte
     use super::super::editor_group_watermark::OTHER_ENTRIES;
     let registered = workbench.read_with(cx, |workbench, _| OTHER_ENTRIES.iter().filter(|entry| workbench.commands.get(entry.1).is_some()).count());
     assert_eq!(registered, 5, "every other entry's command is registered");
-    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run")));
+    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.startDebugging")));
 }
 
 /// editorDropTarget.ts `dropIntoPromptElement`: a drag over the middle of a group with a code editor says how to drop
@@ -793,6 +833,10 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("other-group-model-commands", &["a.txt"], cx);
     move_active_editor_to_another_group(&workbench, cx);
     let uri = exthost::scan::file_uri(&dir.join("a.txt"));
+    // smartSelect.ts answers synchronously for the model when there are no providers.
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri.clone(), json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
+    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
+    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     let (highlights, symbols) = workbench.update_in(cx, |workbench, window, cx| {
         let highlights = workbench.execute_command("_executeDocumentHighlights", vec![uri.clone(), json!({ "lineNumber": 1, "column": 1 })], window, cx);
         let symbols = workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx);
@@ -812,19 +856,6 @@ fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppConte
     move_active_editor_to_another_group(&workbench, cx);
     let dirty = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["dirtyWorkingCopies"].clone());
     assert_eq!(dirty, json!(true));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// smartSelect.ts `_executeSelectionRangeProvider` takes the model from `modelService.getModel(resource)`: a file
-/// shown only in another group answers its ranges, not an empty list.
-#[gpui::test]
-fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with("other-group-selection-ranges", &["a.txt"], cx);
-    move_active_editor_to_another_group(&workbench, cx);
-    let uri = exthost::scan::file_uri(&dir.join("a.txt"));
-    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
-    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
-    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -901,5 +932,51 @@ fn closing_the_breakpoint_widget_in_another_group_removes_its_zone(cx: &mut Test
     move_active_editor_to_another_group(&workbench, cx);
     workbench.update_in(cx, |workbench, window, cx| workbench.close_breakpoint_widget(window, cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorActions.ts: the default shortcuts repeat across changes of focus, with the original group still active
+/// when it moves. Plain arrows return to the editor after a Focus chord.
+#[gpui::test]
+fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("group-repeat", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToRightGroup", cx);
+    let press = |keys: &str, cx: &mut VisualTestContext| cx.simulate_keystrokes(&crate::keybindings::primary_keys(keys));
+    press("secondary-k secondary-left", cx);
+    assert_eq!(groups(&workbench, cx).1, 0);
+    press("secondary-right", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("left", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("secondary-k left", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["b.txt".to_string()], vec!["a.txt".to_string()]], 0));
+    press("right", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiEditorTabsControl.ts handles a tab's events for the editor it drew: a tab of an earlier frame whose neighbor
+/// closed since acts on its own editor, and one closed since does nothing (rscode#867, rscode#905).
+#[gpui::test]
+fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let (dir, workbench, cx) = workbench_with("stale-tab-click", &["a.txt", "b.txt", "c.txt"], cx);
+    let second = cx.debug_bounds("tab-name-1").expect("the second tab").center();
+    let name = |workbench: &Workbench| workbench.editors.active().unwrap().document().path.file_name().unwrap().to_string_lossy().into_owned();
+    let press = |position, button, click_count, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseDownEvent { position, modifiers: Modifiers::none(), button, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { position, modifiers: Modifiers::none(), button, click_count });
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.activate(0);
+        workbench.editors.close(0);
+    });
+    press(second, MouseButton::Left, 2, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(name(workbench), "b.txt"));
+    let last = cx.debug_bounds("tab-name-1").expect("c.txt's tab").center();
+    workbench.update(cx, |workbench, _| workbench.editors.close(1));
+    press(last, MouseButton::Left, 2, cx);
+    press(last, MouseButton::Middle, 1, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
     std::fs::remove_dir_all(dir).unwrap();
 }

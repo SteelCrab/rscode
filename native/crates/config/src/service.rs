@@ -17,6 +17,8 @@ use crate::model::{Change, ConfigurationModel, ParseFilter, compare, is_override
 use crate::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, PROFILE_SCOPES, Registry, Scope, WORKSPACE_SCOPES};
 use crate::workspace::Workspace;
 
+pub mod layout;
+
 /// `ConfigurationTarget` of platform/configuration/common/configuration.ts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -28,6 +30,8 @@ pub enum Target {
     WorkspaceFolder = 6,
     Default = 7,
     Memory = 8,
+    /// `LAYOUT` (1.151.0): the settings of the named layout active in the window.
+    Layout = 9,
 }
 
 impl Target {
@@ -41,6 +45,7 @@ impl Target {
             6 => Target::WorkspaceFolder,
             7 => Target::Default,
             8 => Target::Memory,
+            9 => Target::Layout,
             _ => return None,
         })
     }
@@ -102,6 +107,11 @@ pub struct Settings {
     policy_values: PolicyValues,
     /// The settings, tasks, launch and mcp files of each folder of another scheme, as its provider last read them.
     provider_folders: HashMap<PathBuf, HashMap<String, String>>,
+    /// `layoutSettings` (1.151.0): the named layout active in the window.
+    layout: Option<layout::LayoutSettings>,
+    /// The application storage of the named layouts, where their settings are read and written.
+    layout_store: Option<std::sync::Arc<dyn layout::LayoutSettingsStore>>,
+    layout_files: HashMap<String, layout::LayoutFile>,
 }
 
 impl Settings {
@@ -117,7 +127,7 @@ impl Settings {
         let default_context_keys = registry.cached_context_keys();
         let has_workspace = workspace.is_some();
         let configuration = Configuration { defaults, has_workspace, default_context_keys, ..Configuration::default() };
-        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new() };
+        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new(), layout: None, layout_store: None, layout_files: HashMap::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
         // `FolderConfiguration` reads a folder's files through the file service: a folder of another scheme has no
@@ -144,6 +154,10 @@ impl Settings {
         // The application and profile layers are parsed against the registry's scopes.
         if self.user_files.default_settings.is_some() {
             changes.push(self.reload_user_layers());
+        }
+        // The settings of the active named layout ignore settings that were not registered when they were read.
+        if self.layout.is_some() {
+            changes.push(self.reload_layout_settings());
         }
         merge_changes(&changes)
     }
@@ -320,6 +334,7 @@ impl Settings {
             Target::Application | Target::User | Target::UserLocal => Editable::UserLocal,
             Target::Workspace => Editable::Workspace,
             Target::WorkspaceFolder => Editable::WorkspaceFolder,
+            Target::Layout => return self.update_layout_value(key, value, None, override_identifiers),
             Target::UserRemote | Target::Default | Target::Memory => return Err("Invalid configuration target".into()),
         };
         let operation = self.edit_operation(editable, key, resource, override_identifiers);
@@ -329,12 +344,17 @@ impl Settings {
         Ok(self.reload_after_write(editable))
     }
 
-    /// `updateValue(key, value)` without a target, as the workbench calls it: written where the key is already
-    /// set (`deriveConfigurationTargets`), else into user settings, where the default value removes the key.
+    /// `updateValue(key, value)` without a target, as the workbench calls it: into the active named layout when it can
+    /// define the key, else where the key is already set (`deriveConfigurationTargets`), else into user settings,
+    /// where the default value removes the key.
     pub fn update_value_derived(&mut self, key: &str, value: Option<&Value>) -> Result<Change, String> {
         let inspected = self.configuration.inspect(key, &Overrides::default());
         if value.cloned() == inspected.value {
             return Ok(Change::default());
+        }
+        // Changes of a setting the active named layout can define belong to that layout.
+        if let Some(result) = self.update_layout_value_derived(key, value, &inspected) {
+            return result;
         }
         let mut targets = Vec::new();
         if inspected.workspace_folder.value.is_some() {
@@ -866,6 +886,9 @@ fn stringify(value: &Value, options: &FormattingOptions) -> String {
 mod profile_tests;
 
 #[cfg(test)]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -936,6 +959,24 @@ mod tests {
         assert_eq!(fixture.settings.configuration.context_keys()[key], json!("isSet"));
         fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::User).unwrap();
         assert_eq!(fixture.settings.configuration.context_keys()[key], json!("written"));
+    }
+
+    /// rscode#498: the workbench asks for the keys several times a frame, so the map is handed out shared, and a write
+    /// drops it with the merged models instead of handing out the keys of the layer before.
+    #[test]
+    fn context_keys_are_shared_until_a_layer_changes() {
+        let mut fixture = Fixture::new("context-keys-shared", false);
+        let key = "config.configurationEditing.service.testSetting";
+        let keys = fixture.settings.configuration.context_keys();
+        assert!(std::sync::Arc::ptr_eq(&keys, &fixture.settings.configuration.context_keys()), "the same map, not a copy of it");
+        fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::User).unwrap();
+        let written = fixture.settings.configuration.context_keys();
+        assert!(!std::sync::Arc::ptr_eq(&keys, &written), "dropped by the write");
+        assert_eq!(written[key], json!("written"));
+        // The same keys as before the write, one value changed.
+        assert_eq!(written.len(), keys.len());
+        assert!(written.keys().all(|name| keys.contains_key(name)));
+        assert_eq!(written.iter().filter(|(name, value)| keys.get(*name) != Some(*value)).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [key]);
     }
 
     #[test]

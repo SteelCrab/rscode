@@ -119,7 +119,7 @@ impl Workbench {
     }
 
     /// `codeActionMenuVisible` and `codeActionMenuFilterFocused`.
-    pub(super) fn action_widget_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn action_widget_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("codeActionMenuVisible".into(), json!(self.action_widget.shown.is_some()));
         context.insert("codeActionMenuFilterFocused".into(), json!(self.action_widget.shown.as_ref().is_some_and(|shown| shown.list.filter_focused)));
     }

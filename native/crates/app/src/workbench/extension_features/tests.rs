@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::{Cell, ColumnWidths, FeatureData, feature_data, features, table_column_widths};
 
-fn rows(data: FeatureData) -> (Vec<&'static str>, Vec<Vec<Cell>>) {
+fn rows(data: FeatureData) -> (Vec<std::borrow::Cow<'static, str>>, Vec<Vec<Cell>>) {
     match data {
         FeatureData::Table { headers, rows } => (headers, rows),
         FeatureData::Markdown(markdown) => panic!("a table, not markdown {markdown:?}"),
@@ -170,4 +170,33 @@ fn a_table_that_fits_lays_its_columns_out_naturally() {
     assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 400.), [100., 300.]);
     assert_eq!(table_column_widths(&columns(&[(10., 110.), (10., 10.)]), 70.), [60., 10.]);
     assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 0.), [50., 150.], "not laid out yet");
+}
+
+#[test]
+fn language_pack_feature_translates_headers_and_keeps_manifest_values() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/localization/common/localization.contribution": {
+            "localizations": "Pakiety językowe", "language id": "Identyfikator", "localizations language name": "Język"
+        }
+    }));
+    let manifest = json!({"contributes": {"localizations": [{"languageId": "de", "languageName": "German", "localizedLanguageName": "Deutsch"}]}});
+    let features = features(&manifest, false);
+    assert_eq!(features[0].1, "Pakiety językowe");
+    let (headers, cells) = rows(feature_data(&manifest, features[0].0));
+    assert_eq!(headers, ["Identyfikator", "Język", "Language Name (Localized)"]);
+    assert_eq!(cells[0], [text("de"), text("German"), text("Deutsch")]);
+}
+
+#[test]
+fn commands_handle_a_non_array_command_palette_menu() {
+    for invalid in [json!(null), json!({}), json!(false)] {
+        let manifest = json!({ "contributes": {
+            "commands": [{ "command": "a.run", "title": "Run" }],
+            "menus": { "commandPalette": invalid },
+        } });
+        let (_, rows) = rows(feature_data(&manifest, "commands"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], markdown("`a.run`"));
+        assert_eq!(rows[0][3], markdown("`commandPalette`"));
+    }
 }

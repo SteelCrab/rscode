@@ -4,6 +4,28 @@ use serde_json::json;
 use crate::editor::Position;
 use crate::workbench::goto_symbol::tests::{answer, open};
 
+/// commands.test.ts opens sc:a and sc:b with vscode.diff. A root has no path items,
+/// but the first component of a relative URI is itself a breadcrumb.
+#[gpui::test]
+fn breadcrumbs_keep_relative_uri_paths_and_skip_empty_roots(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, _dir) = open(cx, "breadcrumbs-relative", "text\n");
+    for (path, expected) in [("/", vec![]), ("b", vec!["b"]), ("dir/b", vec!["dir", "b"])] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let path = std::path::Path::new(path);
+            assert_eq!(workbench.breadcrumb_file_segments("sc", path).0, expected);
+            let mut document = crate::editor::TextDocument::untitled(path, "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+            document.scheme = "sc".into();
+            workbench.editors.open(document, false);
+            assert_eq!(workbench.breadcrumb_elements().len(), expected.len());
+            workbench.execute_command("breadcrumbs.focus", Vec::new(), window, cx);
+            assert_eq!(workbench.breadcrumbs_focused(), expected.len().checked_sub(1));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("breadcrumb-item-0").is_some(), !expected.is_empty());
+    }
+}
+
 /// breadcrumbsControl.ts: Focus Breadcrumbs focuses the last item, Left and Right move the focus and stop at the
 /// ends, Space reveals the focused symbol in the editor, and Escape gives the editor the focus back.
 #[gpui::test]
@@ -174,12 +196,13 @@ fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
 /// `breadcrumbs.useQuickPick` a selection opens Quick Open, `@` for a symbol, instead of a picker.
 #[gpui::test]
 fn toggle_to_on_and_use_quick_pick(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver, dir) = open(cx, "breadcrumbs-toggle-to-on", "text\n");
+    let (workbench, cx, _receiver, _) = open(cx, "breadcrumbs-toggle-to-on", "text\n");
     workbench.update(cx, |workbench, cx| {
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
+        let user = workbench.settings.lock().unwrap().user_home().to_path_buf();
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
         // useQuickPick has no schema (breadcrumbs.ts `BreadcrumbsConfig`), so only settings.json sets it.
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "breadcrumbs.enabled": false, "breadcrumbs.useQuickPick": true }"#).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("settings.json"), r#"{ "breadcrumbs.enabled": false, "breadcrumbs.useQuickPick": true }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
     });
     cx.run_until_parked();
@@ -204,6 +227,7 @@ fn a_custom_editor_on_a_debug_memory_resource_has_breadcrumbs(cx: &mut TestAppCo
             resolved: true,
             backup_id: None,
             navigation: crate::workbench::custom_editors::Navigation::None,
+            outline: None,
             diff: None,
         };
         workbench.add_custom_document_editor("hexEditor.hexedit", "memory.bin".into(), &json!({}), false, Some(custom), false);

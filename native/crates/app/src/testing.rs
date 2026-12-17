@@ -2,8 +2,8 @@
 //! (mainThreadTestCollection.ts, testTypes.ts `TestsDiffOp`), the run profiles (testProfileService.ts) and the
 //! results of the runs (testResult.ts `LiveTestResult`, testingStates.ts, getComputedState.ts).
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use serde_json::{Value, json};
 
@@ -133,21 +133,49 @@ impl TestItem {
         self.item["range"]["startLineNumber"].as_u64().map(|line| line as u32)
     }
 
+    fn sort_text(&self) -> Option<&str> {
+        self.item["sortText"].as_str().filter(|text| !text.is_empty())
+    }
+
+    fn sort_name(&self) -> &str {
+        self.sort_text().unwrap_or(self.label())
+    }
 }
 
-/// testingExplorerView.ts `TreeSorter` by location: tests in one file with ranges by start line, then by sortText or
-/// label, except that two of them at one location without sortText keep the extension's order (#163449).
-pub(crate) fn compare_tests(a: &TestItem, b: &TestItem) -> Ordering {
-    let (uri_a, uri_b) = (&a.item["uri"], &b.item["uri"]);
-    let in_same_location = !uri_a.is_null() && uri_a == uri_b && !a.item["range"].is_null() && !b.item["range"].is_null();
-    if in_same_location && a.start_line() != b.start_line() {
-        return a.start_line().cmp(&b.start_line());
+/// testingExplorerView.ts `TreeSorter` by location: tests by sortText or label, except that those with ranges in one
+/// file go by start line, and at one location without sortText they keep the extension's order (#163449). As a
+/// comparison of two tests, as upstream has it, that is no total order once a file's tests mix with others, and
+/// `sort_by` can panic on it. So the tests sort by name, then each file's tests take the places they got by line. The
+/// order is upstream's wherever its comparison is consistent.
+pub(crate) fn sort_tests(ids: &mut Vec<String>, items: &HashMap<String, TestItem>) {
+    if ids.len() < 2 {
+        return;
     }
-    let (sort_a, sort_b) = (a.item["sortText"].as_str().filter(|text| !text.is_empty()), b.item["sortText"].as_str().filter(|text| !text.is_empty()));
-    if in_same_location && sort_a.is_none() && sort_b.is_none() {
-        return Ordering::Equal;
+    let tests: Vec<&TestItem> = ids.iter().map(|id| &items[id]).collect();
+    let file = |index: usize| Some(&tests[index].item["uri"]).filter(|uri| !uri.is_null() && !tests[index].item["range"].is_null());
+    let unsorted_location = |index: usize| file(index).filter(|_| tests[index].sort_text().is_none()).map(|uri| (uri, tests[index].start_line()));
+    let mut order: Vec<usize> = (0..tests.len()).collect();
+    order.sort_by(|a, b| compare_file_names(tests[*a].sort_name(), tests[*b].sort_name()));
+    sort_within_groups(&mut order, unsorted_location, |group| group.sort_unstable());
+    sort_within_groups(&mut order, file, |group| group.sort_by_key(|index| tests[*index].start_line()));
+    *ids = order.into_iter().map(|index| std::mem::take(&mut ids[index])).collect();
+}
+
+/// Sorts the members of each group among the places the group has in `order`; the rest stay where they are.
+fn sort_within_groups<K: Eq + Hash>(order: &mut [usize], group_of: impl Fn(usize) -> Option<K>, sort: impl Fn(&mut [usize])) {
+    let mut groups: HashMap<K, Vec<usize>> = HashMap::new();
+    for (place, index) in order.iter().enumerate() {
+        if let Some(group) = group_of(*index) {
+            groups.entry(group).or_default().push(place);
+        }
     }
-    compare_file_names(sort_a.unwrap_or(a.label()), sort_b.unwrap_or(b.label()))
+    for places in groups.into_values().filter(|places| places.len() > 1) {
+        let mut members: Vec<usize> = places.iter().map(|place| order[*place]).collect();
+        sort(&mut members);
+        for (place, index) in places.into_iter().zip(members) {
+            order[place] = index;
+        }
+    }
 }
 
 /// The items every controller published, by id, with each one's children (mainThreadTestCollection.ts).
@@ -203,7 +231,7 @@ impl TestCollection {
         }
         let items = &self.items;
         for children in self.children.values_mut().chain([&mut self.roots]) {
-            children.sort_by(|a, b| compare_tests(&items[a], &items[b]));
+            sort_tests(children, items);
         }
         expandable_roots
     }

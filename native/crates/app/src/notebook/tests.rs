@@ -74,6 +74,15 @@ fn transient_changes_leave_the_notebook_clean() {
 }
 
 #[test]
+fn notebook_output_metadata_is_optional_in_the_dto() {
+    let output: Output = serde_json::from_value(json!({ "outputId": "o1", "items": [] })).unwrap();
+    assert!(output.dto().get("metadata").is_none());
+
+    let output: Output = serde_json::from_value(json!({ "outputId": "o1", "items": [], "metadata": { "custom": true } })).unwrap();
+    assert_eq!(output.dto()["metadata"], json!({ "custom": true }));
+}
+
+#[test]
 fn output_items_find_their_cell_by_output_id() {
     let mut model = notebook(&["a", "b"]);
     let output = json!({ "outputId": "o1", "items": [{ "mime": "text/plain", "valueBytes": [1] }] });
@@ -85,6 +94,21 @@ fn output_items_find_their_cell_by_output_id() {
     // An output no cell has any more drops the edit.
     let applied = model.apply_edits(&[json!({ "editType": 7, "outputId": "gone", "items": [] })]).unwrap();
     assert!(applied.event.is_none());
+}
+
+#[test]
+fn output_items_ignore_missing_output_with_explicit_index() {
+    let mut model = notebook(&["a"]);
+    // notebookCellTextModel.ts changeOutputItems ignores a missing output even when the cell is known.
+    for edit in [
+        json!({ "editType": 7, "index": 0, "outputId": "gone", "items": [] }),
+        json!({ "editType": 7, "index": 0, "items": [] }),
+    ] {
+        let applied = model.apply_edits(&[edit]).unwrap();
+        assert!(applied.event.is_none());
+        assert_eq!(model.version_id, 0);
+        assert!(!model.dirty);
+    }
 }
 
 #[test]

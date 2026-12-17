@@ -15,6 +15,7 @@ use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 struct LayoutItem {
     command: &'static str,
     active: &'static str,
+    key: &'static str,
     label: &'static str,
     icon: VisualIcon,
     toggle: bool,
@@ -29,45 +30,45 @@ enum VisualIcon {
 const SIDE_BAR_LEFT: &str = "config.workbench.sideBar.location == 'left'";
 const MODERN_UI: &str = "config.workbench.experimental.modernUI == true";
 
-const fn toggle(command: &'static str, active: &'static str, label: &'static str, icon: VisualIcon) -> LayoutItem {
-    LayoutItem { command, active, label, icon, toggle: true }
+const fn toggle(command: &'static str, active: &'static str, key: &'static str, label: &'static str, icon: VisualIcon) -> LayoutItem {
+    LayoutItem { command, active, key, label, icon, toggle: true }
 }
 
-const fn option(command: &'static str, active: &'static str, label: &'static str, icon: &'static str) -> LayoutItem {
-    LayoutItem { command, active, label, icon: VisualIcon::Fixed(icon), toggle: false }
+const fn option(command: &'static str, active: &'static str, key: &'static str, label: &'static str, icon: &'static str) -> LayoutItem {
+    LayoutItem { command, active, key, label, icon: VisualIcon::Fixed(icon), toggle: false }
 }
 
 /// The sections in `getItems` order; the Menu Bar toggle is left out on native macOS, as upstream does.
-const SECTIONS: &[(&str, &[LayoutItem])] = &[
-    ("Visibility", &[
-        toggle("workbench.action.toggleActivityBarVisibility", "config.workbench.activityBar.location != 'hidden'", "Activity Bar", VisualIcon::BySideBar { left: "layout-activitybar-left", right: "layout-activitybar-right" }),
-        toggle("workbench.action.toggleSidebarVisibility", "sideBarVisible", "Primary Side Bar", VisualIcon::BySideBar { left: "layout-sidebar-left", right: "layout-sidebar-right" }),
-        toggle("workbench.action.toggleAuxiliaryBar", "auxiliaryBarVisible", "Secondary Side Bar", VisualIcon::BySideBar { left: "layout-sidebar-right", right: "layout-sidebar-left" }),
-        toggle("workbench.action.togglePanel", "panelVisible", "Panel", VisualIcon::Fixed("layout-panel")),
-        toggle("workbench.action.toggleStatusbarVisibility", "config.workbench.statusBar.visible == true", "Status Bar", VisualIcon::Fixed("layout-statusbar")),
+const SECTIONS: &[(&str, &str, &[LayoutItem])] = &[
+    ("vs/workbench/browser/actions/layoutActions#toggleVisibility", "Visibility", &[
+        toggle("workbench.action.toggleActivityBarVisibility", "config.workbench.activityBar.location != 'hidden'", "vs/workbench/browser/actions/layoutActions#activityBar", "Activity Bar", VisualIcon::BySideBar { left: "layout-activitybar-left", right: "layout-activitybar-right" }),
+        toggle("workbench.action.toggleSidebarVisibility", "sideBarVisible", "vs/workbench/browser/actions/layoutActions#sideBar", "Primary Side Bar", VisualIcon::BySideBar { left: "layout-sidebar-left", right: "layout-sidebar-right" }),
+        toggle("workbench.action.toggleAuxiliaryBar", "auxiliaryBarVisible", "vs/workbench/browser/actions/layoutActions#secondarySideBar", "Secondary Side Bar", VisualIcon::BySideBar { left: "layout-sidebar-right", right: "layout-sidebar-left" }),
+        toggle("workbench.action.togglePanel", "panelVisible", "vs/workbench/browser/actions/layoutActions#panel", "Panel", VisualIcon::Fixed("layout-panel")),
+        toggle("workbench.action.toggleStatusbarVisibility", "config.workbench.statusBar.visible == true", "vs/workbench/browser/actions/layoutActions#statusBar", "Status Bar", VisualIcon::Fixed("layout-statusbar")),
     ]),
-    ("Primary Side Bar Position", &[
-        option("workbench.action.moveSideBarLeft", SIDE_BAR_LEFT, "Left", "layout-sidebar-left"),
-        option("workbench.action.moveSideBarRight", "config.workbench.sideBar.location == 'right'", "Right", "layout-sidebar-right"),
+    ("vs/workbench/browser/actions/layoutActions#sideBarPosition", "Primary Side Bar Position", &[
+        option("workbench.action.moveSideBarLeft", SIDE_BAR_LEFT, "vs/workbench/browser/actions/layoutActions#leftSideBar", "Left", "layout-sidebar-left"),
+        option("workbench.action.moveSideBarRight", "config.workbench.sideBar.location == 'right'", "vs/workbench/browser/actions/layoutActions#rightSideBar", "Right", "layout-sidebar-right"),
     ]),
-    ("Panel Alignment", &[
-        option("workbench.action.alignPanelLeft", "panelAlignment == 'left'", "Left", "layout-panel-left"),
-        option("workbench.action.alignPanelRight", "panelAlignment == 'right'", "Right", "layout-panel-right"),
-        option("workbench.action.alignPanelCenter", "panelAlignment == 'center'", "Center", "layout-panel-center"),
-        option("workbench.action.alignPanelJustify", "panelAlignment == 'justify'", "Justify", "layout-panel-justify"),
+    ("vs/workbench/browser/actions/layoutActions#panelAlignment", "Panel Alignment", &[
+        option("workbench.action.alignPanelLeft", "panelAlignment == 'left'", "vs/workbench/browser/actions/layoutActions#leftPanel", "Left", "layout-panel-left"),
+        option("workbench.action.alignPanelRight", "panelAlignment == 'right'", "vs/workbench/browser/actions/layoutActions#rightPanel", "Right", "layout-panel-right"),
+        option("workbench.action.alignPanelCenter", "panelAlignment == 'center'", "vs/workbench/browser/actions/layoutActions#centerPanel", "Center", "layout-panel-center"),
+        option("workbench.action.alignPanelJustify", "panelAlignment == 'justify'", "vs/workbench/browser/actions/layoutActions#justifyPanel", "Justify", "layout-panel-justify"),
     ]),
-    ("Quick Input Position", &[
-        option("workbench.action.alignQuickInputTop", "quickInputAlignment == 'top'", "Top", "arrow-up"),
-        option("workbench.action.alignQuickInputCenter", "quickInputAlignment == 'center'", "Center", "circle"),
+    ("vs/workbench/browser/actions/layoutActions#quickOpen", "Quick Input Position", &[
+        option("workbench.action.alignQuickInputTop", "quickInputAlignment == 'top'", "vs/workbench/browser/actions/layoutActions#top", "Top", "arrow-up"),
+        option("workbench.action.alignQuickInputCenter", "quickInputAlignment == 'center'", "vs/workbench/browser/actions/layoutActions#center", "Center", "circle"),
     ]),
-    ("Layout Density", &[
-        option("workbench.action.setLayoutDensity.default", "config.window.density.layout == 'default'", "Default", "layout-density-default"),
-        option("workbench.action.setLayoutDensity.compact", "config.window.density.layout == 'compact'", "Compact", "layout-density-compact"),
+    ("vs/workbench/browser/actions/layoutActions#layoutDensity", "Layout Density", &[
+        option("workbench.action.setLayoutDensity.default", "config.window.density.layout == 'default'", "vs/workbench/browser/actions/layoutActions#layoutDensityDefault", "Default", "layout-density-default"),
+        option("workbench.action.setLayoutDensity.compact", "config.window.density.layout == 'compact'", "vs/workbench/browser/actions/layoutActions#layoutDensityCompact", "Compact", "layout-density-compact"),
     ]),
-    ("Modes", &[
-        option("workbench.action.toggleFullScreen", "isFullscreen", "Full Screen", "screen-full"),
-        option("workbench.action.toggleZenMode", "inZenMode", "Zen Mode", "target"),
-        option("workbench.action.toggleCenteredLayout", "isCenteredLayout", "Centered Layout", "layout-centered"),
+    ("vs/workbench/browser/actions/layoutActions#layoutModes", "Modes", &[
+        option("workbench.action.toggleFullScreen", "isFullscreen", "vs/workbench/browser/actions/layoutActions#fullscreen", "Full Screen", "screen-full"),
+        option("workbench.action.toggleZenMode", "inZenMode", "vs/workbench/browser/actions/layoutActions#zenMode", "Zen Mode", "target"),
+        option("workbench.action.toggleCenteredLayout", "isCenteredLayout", "vs/workbench/browser/actions/layoutActions#centeredLayout", "Centered Layout", "layout-centered"),
     ]),
 ];
 
@@ -136,12 +137,12 @@ impl Workbench {
             return self.dispose_quick_input(id, window, cx);
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some("Customize Layout".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#customizeLayoutQuickPickTitle"), "Customize Layout").into_owned());
         input.ignore_focus_out = true;
         input.hide_input = true;
         input.buttons = vec![
-            Button { handle: RESET_BUTTON, codicon: Some("discard".into()), tooltip: Some("Restore Defaults".into()), always_visible: true, ..Button::default() },
-            Button { handle: CLOSE_BUTTON, codicon: Some("close".into()), tooltip: Some("Close".into()), always_visible: true, ..Button::default() },
+            Button { handle: RESET_BUTTON, codicon: Some("discard".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#restore defaults"), "Restore Defaults").into_owned()), always_visible: true, ..Button::default() },
+            Button { handle: CLOSE_BUTTON, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#close"), "Close").into_owned()), always_visible: true, ..Button::default() },
         ];
         input.set_items(self.customize_layout_entries(window));
         let id = self.quick_inputs.add(input, Owner::CustomizeLayout(CustomizeLayoutPicker { selected: None }));
@@ -155,25 +156,26 @@ impl Workbench {
         let holds = |expression: &str| Expr::deserialize(expression).is_some_and(|expression| expression.evaluate(&context));
         let mut entries = Vec::new();
         let mut handle = 0;
-        for (section, items) in SECTIONS {
-            if *section == "Layout Density" && !holds(MODERN_UI) {
+        for (section_key, section, items) in SECTIONS {
+            if *section_key == "vs/workbench/browser/actions/layoutActions#layoutDensity" && !holds(MODERN_UI) {
                 handle += items.len() as i64;
                 continue;
             }
-            entries.push(Entry::Separator(Some((*section).into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some(section_key), section).into_owned())));
             for item in *items {
                 let active = holds(item.active);
                 let icon = match item.icon {
                     VisualIcon::Fixed(icon) => icon,
                     VisualIcon::BySideBar { left, right } => if holds(SIDE_BAR_LEFT) { left } else { right },
                 };
+                let label = crate::nls::localize_key(Some(item.key), item.label);
                 let (label, buttons) = match (item.toggle, active) {
                     (true, _) => {
-                        let (eye, aria) = if active { ("eye", "Select to Hide") } else { ("eye-closed", "Select to Show") };
-                        (format!("$({icon}) {}", item.label), vec![Button { handle: 0, codicon: Some(eye.into()), tooltip: Some(format!("{} ({aria})", item.label)), ..Button::default() }])
+                        let (eye, aria) = if active { ("eye", crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#selectToHide"), "Select to Hide")) } else { ("eye-closed", crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#selectToShow"), "Select to Show")) };
+                        (format!("$({icon}) {}", label), vec![Button { handle: 0, codicon: Some(eye.into()), tooltip: Some(format!("{} ({aria})", label)), ..Button::default() }])
                     }
-                    (false, true) => (format!("$({icon}) {} $(check)", item.label), Vec::new()),
-                    (false, false) => (format!("$({icon}) {}", item.label), Vec::new()),
+                    (false, true) => (format!("$({icon}) {} $(check)", label), Vec::new()),
+                    (false, false) => (format!("$({icon}) {}", label), Vec::new()),
                 };
                 let keybinding = self.keybindings.resolver.lookup_primary_keybinding(item.command, &context);
                 let keybinding = keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default();
@@ -219,7 +221,7 @@ impl Workbench {
         if let Some(Owner::CustomizeLayout(picker)) = self.quick_inputs.owner_mut(id) {
             picker.selected = Some(handle);
         }
-        let command = SECTIONS.iter().flat_map(|(_, items)| items.iter()).nth(handle as usize).expect("an item of the picker").command;
+        let command = SECTIONS.iter().flat_map(|(_, _, items)| items.iter()).nth(handle as usize).expect("an item of the picker").command;
         drop(self.execute_command(command, Vec::new(), window, cx));
         cx.notify();
     }

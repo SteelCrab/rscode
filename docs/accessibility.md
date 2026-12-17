@@ -43,7 +43,7 @@ Text has no element per line. `app/src/workbench/accessibility.rs::editor_access
 
 `accessibility_frame` runs on every render of the workbench. It notices the mode change (status entry "Screen Reader Optimized", the prompt once per window, accessibilityStatus.ts) and runs `line_signals`. It is a hot path: `line_signals` compares the cursor and the model version, and while a line or position signal is enabled it also reads the watched properties (markers, folds, breakpoints) at the cursor on every frame. Add no other work to it.
 
-**Trap:** the GUI tools drive the app with cua-driver, which sets `AXManualAccessibility` or `AXEnhancedUserInterface` (`port/notes.md`), so the port and the reference both detect a screen reader under them. `port/tools/ui-pair` writes `editor.accessibilitySupport: off` unless `SETTINGS` sets it. A frame that differs only under a tool is this.
+**Trap:** the GUI tools drive the app with cua-driver, which sets `AXManualAccessibility` or `AXEnhancedUserInterface` (`port/notes.md`), so the port and the reference both detect a screen reader under them. `port/tools/ui/ui-pair` writes `editor.accessibilitySupport: off` unless `SETTINGS` sets it. A frame that differs only under a tool is this.
 
 ## Announcements and signals
 
@@ -94,11 +94,11 @@ Everything a mouse can do, a key can do. The general rules are in [ARCHITECTURE.
 
 ## Check a change
 
-- `port/tools/cargo-test -p app accessible_view`: Alt+F1 and Alt+F2 providers, keys, keybinding resolution.
-- `port/tools/cargo-test -p app accessibility`: the screen reader page, line and position signals, `is_enabled`, the sound files, inlay hint reading.
-- `port/tools/cargo-test -p app accessible_buffer`: the terminal's lines.
-- `port/tools/cargo-test -p app part_navigation` and `port/tools/cargo-test -p app in_tab_focus_mode`: F6, Tab order, Tab leaving the editor and the terminal.
-- `port/tools/cargo-test -p app the_host_color_scheme_picks_the_preferred_theme_setting`: High Contrast detection.
-- `port/tools/studio --lane 'port/tools/a11y-check'`: what VoiceOver reads. It dumps the window's AX tree after each step and fails when the Explorer tree, its rows, the editor text area or the help text are missing. Run it with `REF_APP=1` to see the reference's tree: that run skips the help step and asserts nothing. A new view with roles gets its assertion here.
-- `port/tools/ui-pair` with `port/fixtures/ui-steps/screen-reader-detection.json` and `SETTINGS='{"editor.accessibilitySupport":"auto"}'`: the detection prompt and status entry beside the reference.
-- `THEMES="hc hclight" port/tools/pixel-check` for a change to a border or focus outline.
+- `port/tools/checks/cargo-test -p app accessible_view`: Alt+F1 and Alt+F2 providers, keys, keybinding resolution.
+- `port/tools/checks/cargo-test -p app accessibility`: the screen reader page, line and position signals, `is_enabled`, the sound files, inlay hint reading.
+- `port/tools/checks/cargo-test -p app accessible_buffer`: the terminal's lines.
+- `port/tools/checks/cargo-test -p app part_navigation` and `port/tools/checks/cargo-test -p app in_tab_focus_mode`: F6, Tab order, Tab leaving the editor and the terminal.
+- `port/tools/checks/cargo-test -p app the_host_color_scheme_picks_the_preferred_theme_setting`: High Contrast detection.
+- `port/tools/infra/studio --lane 'port/tools/ui/a11y-check'`: what VoiceOver reads. It dumps the window's AX tree after each step and fails when the Explorer tree, its rows, the editor text area or the help text are missing. Run it with `REF_APP=1` to see the reference's tree: that run skips the help step and asserts nothing. A new view with roles gets its assertion here.
+- `port/tools/ui/ui-pair` with `port/fixtures/ui-steps/screen-reader-detection.json` and `SETTINGS='{"editor.accessibilitySupport":"auto"}'`: the detection prompt and status entry beside the reference.
+- `THEMES="hc hclight" port/tools/ui/pixel-check` for a change to a border or focus outline.

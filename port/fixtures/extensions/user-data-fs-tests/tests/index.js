@@ -1,5 +1,5 @@
 // workspace.fs on `vscode-userdata` resources: MainThreadFileSystem serves them from FileUserDataProvider.
-// Run by port/tools/user-data-fs-check.
+// Run by port/tools/checks/user-data-fs-check.
 const assert = require('assert');
 const vscode = require('vscode');
 

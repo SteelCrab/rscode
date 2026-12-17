@@ -150,7 +150,7 @@ impl Workbench {
         let focus = self.color("focusBorder");
         let dragged = input.unchanged_drag.filter(|drag| drag.region == index);
         let bar = |top: bool| {
-            let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
+            let title = if top { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.top"), "Click or drag to show more above") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.bottom"), "Click or drag to show more below") };
             let fill = div().absolute().left_0().right_0().top(px(4.)).h(px(4.));
             let fill = match dragged.filter(|drag| drag.top == top) {
                 Some(_) => fill.bg(focus),
@@ -200,7 +200,7 @@ impl Workbench {
                 .cursor_pointer()
                 .child(self.icon("unfold", 16., 16., self.color("diffEditor.unchangedRegionForeground")))
                 .hover(|link| link.text_color(self.color("editorLink.activeForeground")))
-                .child(self.hover_target(id("unfold-hover"), HoverContent::Text("Show Unchanged Region".into()), HoverOptions::mouse()))
+                .child(self.hover_target(id("unfold-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#showUnchangedRegion"), "Show Unchanged Region").into_owned()), HoverOptions::mouse()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
@@ -211,8 +211,8 @@ impl Workbench {
             let hidden_count = region.hidden_modified().len();
             let label = div()
                 .id(id("label"))
-                .child(format!("{hidden_count} hidden lines"))
-                .child(self.hover_target(id("label-hover"), HoverContent::Text("Double click to unfold".into()), HoverOptions::mouse()))
+                .child(crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]))
+                .child(self.hover_target(id("label-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expandAll"), "Double click to unfold").into_owned()), HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() == 2 {
                         workbench.change_unchanged_regions(|input| input.unchanged[index].show_all(), cx);

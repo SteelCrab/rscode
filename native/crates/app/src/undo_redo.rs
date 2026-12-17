@@ -528,7 +528,10 @@ impl<E: Split> UndoRedoService<E> {
             return Next::Done;
         }
         if self.stacks[key].locked {
-            self.warnings.push(format!("Could not {} '{}' because there is already an undo or redo operation running.", verb(direction), element.label));
+            self.warnings.push(match direction {
+                Direction::Undo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotResourceUndoDueToInProgressUndoRedo", "Could not undo '{0}' because there is already an undo or redo operation running.", &[&element.label]),
+                Direction::Redo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotResourceRedoDueToInProgressUndoRedo", "Could not redo '{0}' because there is already an undo or redo operation running.", &[&element.label]),
+            });
             return Next::Done;
         }
         self.move_element(key, id, direction);
@@ -579,13 +582,15 @@ impl<E: Split> UndoRedoService<E> {
     fn check_workspace(&mut self, key: &str, id: u64, snapshot: &[(String, Option<u64>)], direction: Direction, check_invalidated: bool) -> Option<Next<E>> {
         let element = &self.elements[&id];
         let Kind::Workspace { removed, invalidated } = &element.kind else { unreachable!("a resource element is not checked across files") };
-        let (verb, label) = (verb(direction), element.label.clone());
-        if !removed.is_empty() {
-            let (message, ignore) = (format!("Could not {verb} '{label}' across all files. {}", removed_message(removed)), removed.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>());
-            return Some(self.try_to_split(key, id, direction, &ignore, message));
-        }
-        if check_invalidated && !invalidated.is_empty() {
-            let (message, ignore) = (format!("Could not {verb} '{label}' across all files. {}", removed_message(invalidated)), invalidated.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>());
+        let label = element.label.as_str();
+        let unavailable = if removed.is_empty() && check_invalidated { invalidated } else { removed };
+        if !unavailable.is_empty() {
+            let detail = removed_message(unavailable);
+            let message = match direction {
+                Direction::Undo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceUndo", "Could not undo '{0}' across all files. {1}", &[label, &detail]),
+                Direction::Redo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceRedo", "Could not redo '{0}' across all files. {1}", &[label, &detail]),
+            };
+            let ignore = unavailable.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>();
             return Some(self.try_to_split(key, id, direction, &ignore, message));
         }
         // `missingEditStack`: a stack that went is locked and has no label.
@@ -597,17 +602,26 @@ impl<E: Split> UndoRedoService<E> {
         let stack_label = |stack: &Option<&ResourceEditStack>| stack.map(|stack| stack.label.clone()).unwrap_or_default();
         let changed: Vec<String> = stacks.iter().filter(|stack| stack.and_then(closest) != Some(id)).map(stack_label).collect();
         if !changed.is_empty() {
-            let message = format!("Could not {verb} '{label}' across all files because changes were made to {}", changed.join(", "));
+            let message = match direction {
+                Direction::Undo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceUndoDueToChanges", "Could not undo '{0}' across all files because changes were made to {1}", &[label, &changed.join(", ")]),
+                Direction::Redo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceRedoDueToChanges", "Could not redo '{0}' across all files because changes were made to {1}", &[label, &changed.join(", ")]),
+            };
             return Some(self.try_to_split(key, id, direction, &[], message));
         }
         let locked: Vec<String> = stacks.iter().filter(|stack| stack.is_none_or(|stack| stack.locked)).map(stack_label).collect();
         if !locked.is_empty() {
-            let message = format!("Could not {verb} '{label}' across all files because there is already an undo or redo operation running on {}", locked.join(", "));
+            let message = match direction {
+                Direction::Undo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceUndoDueToInProgressUndoRedo", "Could not undo '{0}' across all files because there is already an undo or redo operation running on {1}", &[label, &locked.join(", ")]),
+                Direction::Redo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceRedoDueToInProgressUndoRedo", "Could not redo '{0}' across all files because there is already an undo or redo operation running on {1}", &[label, &locked.join(", ")]),
+            };
             return Some(self.try_to_split(key, id, direction, &[], message));
         }
         let changed_meanwhile = snapshot.iter().any(|(key, version)| version.is_some() && self.stacks.get(key).map(|stack| stack.version) != *version);
         if changed_meanwhile {
-            let message = format!("Could not {verb} '{label}' across all files because an undo or redo operation occurred in the meantime");
+            let message = match direction {
+                Direction::Undo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceUndoDueToInMeantimeUndoRedo", "Could not undo '{0}' across all files because an undo or redo operation occurred in the meantime", &[label]),
+                Direction::Redo => crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#cannotWorkspaceRedoDueToInMeantimeUndoRedo", "Could not redo '{0}' across all files because an undo or redo operation occurred in the meantime", &[label]),
+            };
             return Some(self.try_to_split(key, id, direction, &[], message));
         }
         None
@@ -728,6 +742,7 @@ impl<E: Split> UndoRedoService<E> {
     }
 }
 
+#[cfg(test)]
 fn verb(direction: Direction) -> &'static str {
     match direction {
         Direction::Undo => "undo",
@@ -741,10 +756,10 @@ fn removed_message(removed: &[(String, String, RemovedResourceReason)]) -> Strin
     let (external, no_parallel) = (labels(RemovedResourceReason::ExternalRemoval), labels(RemovedResourceReason::NoParallelUniverses));
     let mut messages = Vec::new();
     if !external.is_empty() {
-        messages.push(format!("The following files have been closed and modified on disk: {external}."));
+        messages.push(crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#externalRemoval", "The following files have been closed and modified on disk: {0}.", &[&external]));
     }
     if !no_parallel.is_empty() {
-        messages.push(format!("The following files have been modified in an incompatible way: {no_parallel}."));
+        messages.push(crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#noParallelUniverses", "The following files have been modified in an incompatible way: {0}.", &[&no_parallel]));
     }
     messages.join("\n")
 }

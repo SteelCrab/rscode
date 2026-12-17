@@ -4,13 +4,22 @@ The port's bar is "the same as VS Code", so most checks compare with upstream: i
 
 ## Where tests run
 
-Builds and tests run on the build machine (the Studio), not on a laptop: `port/tools/studio 'port/tools/cargo-test <name>'`. The tool mirrors the checkout, uncommitted changes included, and runs the command there. A tool that opens a window runs in a GUI lane: `port/tools/studio --lane '<command>'`. `port/tools/linux-build` and `port/tools/windows-build` run a command for the other two systems.
+With SSH access to the Studio, run builds and tests through `port/tools/infra/studio`. It mirrors the checkout, including uncommitted changes, and runs the command there.
 
-`port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both. Use it on any machine, through `port/tools/studio` too.
+If you don't have SSH access or the Studio is unreachable, follow the setup in [CONTRIBUTING.md](../CONTRIBUTING.md) to build and run non-GUI tests locally. For example, choose the command below that matches your setup to run the notebook model tests from the repository root.
+
+| Where | Command |
+|---|---|
+| Local checkout | `port/tools/checks/cargo-test -p app notebook::tests::` |
+| Studio | `port/tools/infra/studio 'port/tools/checks/cargo-test -p app notebook::tests::'` |
+
+Tools that open a window run in a GUI lane on the Studio with `port/tools/infra/studio --lane '<command>'`. `port/tools/build/linux-build` and `port/tools/build/windows-build` run a command for the other two systems.
+
+`port/tools/checks/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both.
 
 `.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, plus licenses and advisories when dependency files change or on `main`), clippy's SAFETY check, and `cargo test --workspace --lib --bins --tests`. Pull requests run Linux x64 (plus macOS arm64 when macOS-specific, build, Cargo or CI files change); `push` to `main` and `workflow_dispatch` run both Linux x64 and macOS arm64 including the smoke runs (`port/tools/linux/smoke`: the app starts in a window, git and emmet activate, an edit saves to disk). Windows (M24) is paused and runs by hand in `windows.yml`. The checks that need the reference app and a window do not run there.
 
-The workspace has about 4000 tests. The `app` suite takes about a minute after the build.
+The Linux and macOS Rust test jobs use the pinned upstream source, built-in extension sources and the standalone npm assets listed in `.github/actions/setup/test-packages.ts`. If a test starts reading another bundled asset, include it in that setup. Smoke and packaging jobs use the full upstream install.
 
 ## The kinds of check
 
@@ -18,12 +27,12 @@ The workspace has about 4000 tests. The `app` suite takes about a minute after t
 |---|---|---|
 | Unit tests of a model | The logic matches upstream's test cases. | `#[test]` beside the module, in a `tests.rs` file or a `tests` module |
 | Workbench tests | A feature works through keys, clicks and commands in a window. | `#[gpui::test]` in `app/src/workbench` |
-| Extension host tests | The protocol and the session without a host. | `port/tools/cargo-test -p exthost` |
-| API tests | The extension API behaves as in VS Code. | `port/tools/api-tests`, `port/tools/extension-tests` |
-| Pixel checks | A still window looks the same. | `port/tools/pixel-check` |
-| Paired UI runs | A state reached by input looks the same. | `port/tools/ui-pair` with step files in `port/fixtures/ui-steps` |
-| Performance gates | Frame times and startup stay in budget. | ignored tests and `port/tools/bench` ([performance.md](performance.md)) |
-| Repository checks | The ledger, the licenses and the documents agree with the code. | `port/tools/ledger-check.ts`, `port/tools/check-licenses`, `port/tools/docs-check.ts` |
+| Extension host tests | The protocol and the session without a host. | `port/tools/checks/cargo-test -p exthost` |
+| API tests | The extension API behaves as in VS Code. | `port/tools/extensions/api-tests`, `port/tools/extensions/extension-tests` |
+| Pixel checks | A still window looks the same. | `port/tools/ui/pixel-check` |
+| Paired UI runs | A state reached by input looks the same. | `port/tools/ui/ui-pair` with step files in `port/fixtures/ui-steps` |
+| Performance gates | Frame times and startup stay in budget. | ignored tests and `port/tools/perf/bench` ([performance.md](performance.md)) |
+| Repository checks | The ledger, the licenses and the documents agree with the code. | `port/tools/ledger/ledger-check.ts`, `port/tools/ci/check-licenses`, `port/tools/ci/docs-check.ts` |
 
 Each unit row of `port/ledger/units` names the narrowest check that proves the unit. Run that one first.
 
@@ -47,7 +56,7 @@ The skill in `.agents/skills/gpui-test` has the seed and iteration variables for
 
 **Do not** wait for workbench work with `std::thread::sleep` or the real clock. Advance the test clock. A test that waits for the real file system or for a child process is the exception.
 
-**Do not** assert on a full element tree or a screenshot in a unit test. Pixels are the job of `port/tools/pixel-check`.
+**Do not** assert on a full element tree or a screenshot in a unit test. Pixels are the job of `port/tools/ui/pixel-check`.
 
 ## Tests that need more than a test window
 
@@ -55,21 +64,21 @@ Some tests are `#[ignore]` because they need something a normal run does not hav
 
 - A real extension host: `live_host` in `app/src/host_sync.rs`.
 - A release build and a quiet machine: the performance gates in `app/src/syntax.rs` and `app/src/workbench/scroll_frame_time.rs`.
-- Signed packages: the update tests in `app/src/update/install/tests.rs`, fed by `port/tools/update-check`.
+- Signed packages: the update tests in `app/src/update/install/tests.rs`, fed by `port/tools/release/update-check`.
 
 A test with `#[ignore = "test.skip upstream"]` mirrors a test that upstream skips.
 
 ## Comparing with VS Code
 
-- `port/tools/pixel-check` captures the reference window and the port's window in the same state and diffs them with the `pixeldiff` crate. Differences that stay are listed with their cause in `port/results`.
-- `port/tools/ui-pair` drives both apps through one step file and saves both screenshots, for states a still frame cannot reach: a drag, an inline editor, a dialog.
-- `port/tools/ref-dom`, `port/tools/ref-hover` and `port/tools/ref-contextmenu` read boxes and computed styles from the reference. Use them to get a size before you write it.
-- `port/tools/api-tests` writes its result to `port/results/api-tests.md`.
+- `port/tools/ui/pixel-check` captures the reference window and the port's window in the same state and diffs them with the `pixeldiff` crate. Differences that stay are listed with their cause in `port/results`.
+- `port/tools/ui/ui-pair` drives both apps through one step file and saves both screenshots, for states a still frame cannot reach: a drag, an inline editor, a dialog.
+- `port/tools/reference/ref-dom`, `port/tools/reference/ref-hover` and `port/tools/reference/ref-contextmenu` read boxes and computed styles from the reference. Use them to get a size before you write it.
+- `port/tools/extensions/api-tests` writes its result to `port/results/extensions/api-tests.md`.
 
 ## Before a report or a commit
 
 1. The narrowest check of the unit you changed.
-2. `port/tools/cargo-test -p <crate>` for each crate you touched.
-3. `bun port/tools/ledger-check.ts` and `bun port/tools/docs-check.ts`.
+2. `port/tools/checks/cargo-test -p <crate>` for each crate you touched.
+3. `bun port/tools/ledger/ledger-check.ts` and `bun port/tools/ci/docs-check.ts`.
 4. For `unsafe` code: the checks of [memory-safety.md](memory-safety.md).
 5. For a hot path: the gate of [performance.md](performance.md), before and after.

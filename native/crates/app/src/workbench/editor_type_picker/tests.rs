@@ -189,3 +189,75 @@ fn the_chevron_follows_the_label_without_whole_pixel_rounding(cx: &mut TestAppCo
     // The test text system shapes 0.6em per glyph: 4 * 6.6 = 26.4, then layout snaps up to the 2x device pixel.
     assert_eq!(chevron_x.get(), px(26.5));
 }
+
+// editorTypePicker.test.ts 'returns undefined when the active editor is not among the matched editors' (1.151.0, #352734).
+#[test]
+fn returns_none_when_the_active_editor_is_not_among_the_matched_editors() {
+    let editors = || vec![editor("default", false), editor("test.markdownEditor", false)];
+    assert_eq!(ids(available_editors(editors(), "luna.editor", &[])), None);
+}
+
+/// An untitled file (1.151.0): openWithEditorPicker.test.ts 'excludes editors that cannot open untitled resources when
+/// picking for an untitled file' (#352732), editorTypePicker.test.ts 'set default submenu is omitted for extensionless
+/// resources' and contextkeys.test.ts 'canSwitchUntitledEditor distinguishes text-backed editors from binary custom
+/// editors' (#352734).
+#[gpui::test]
+fn an_untitled_file_offers_only_the_editors_that_can_open_it(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let editors = json!([
+        { "viewType": "test.markdownEditor", "displayName": "Markdown Editor", "selector": [{ "filenamePattern": "*.md" }] },
+        { "viewType": "test.textOption", "displayName": "Text Option", "priority": "option", "selector": [{ "filenamePattern": "*.txt" }] },
+        { "viewType": "test.schemeOnlyEditor", "displayName": "Scheme Only Editor", "selector": [{ "filenamePattern": "custom-scheme:/**" }] },
+        { "viewType": "test.emptyGlobEditor", "displayName": "Empty Glob Editor", "priority": "option", "selector": [{ "filenamePattern": " " }] },
+        { "viewType": "test.untitledOnly", "displayName": "Untitled Only", "priority": "option", "selector": [{ "filenamePattern": "untitled:/**" }] },
+    ]);
+    let description = json!({ "displayName": "Test Editors", "contributes": { "customEditors": editors } });
+    let extension = exthost::scan::ScannedExtension { id: "pub.test-editors".into(), location: app_root.clone(), description: description.into() };
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.extensions = vec![extension];
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_untitled(None, window, cx));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_active_editor_with(None, window, cx)));
+    let (placeholder, items) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        let items: Vec<String> = input
+            .items()
+            .iter()
+            .map(|entry| match entry {
+                crate::quick_input::Entry::Item(item) => format!("{}: {}", item.label, item.description.clone().unwrap_or_default()),
+                _ => "---".into(),
+            })
+            .collect();
+        (input.placeholder.clone(), items)
+    });
+    assert_eq!(placeholder.as_deref(), Some("Select editor for 'Untitled-1'"));
+    // customEditors.ts gives every contributed editor `createUntitledEditorInput`, so the media previews' `*.png`
+    // globs apply to an untitled file too; the scheme-only and empty globs do not.
+    assert_eq!(items, ["Text Editor: Active and Default", "Markdown Editor: ", "Image Preview: ", "Video Preview: ", "Audio Preview: ", "Text Option: ", "Untitled Only: "]);
+    cx.simulate_keystrokes("escape");
+
+    // The breadcrumbs' picker of the plain text untitled file: no "Set Default for '*.txt'" for a resource without an extension.
+    let actions = workbench.update_in(cx, |workbench, _, _| workbench.available_editor_types(&[]).map(|types| (types.editors.len(), types.resource)));
+    let (count, resource) = actions.expect("the text editor and the *.txt option editor");
+    assert_eq!(count, 2);
+    let titles = workbench.update_in(cx, |workbench, _, _| {
+        let types = workbench.available_editor_types(&[]).unwrap();
+        titles(&workbench.editor_type_actions(types))
+    });
+    assert_eq!(titles, ["Text Editor *", "Text Option - Test Editors"]);
+
+    // `canSwitchUntitledEditor`: the text editor, or a custom editor backed by the text model while the model is there.
+    let can_switch = workbench.read_with(cx, |workbench, _| {
+        let file = json!({ "scheme": "file", "path": "/workspace/example.txt" });
+        [
+            workbench.can_switch_untitled_editor(&resource, "default"),
+            workbench.can_switch_untitled_editor(&resource, "luna.editor"),
+            workbench.can_switch_untitled_editor(&file, "luna.editor"),
+        ]
+    });
+    assert_eq!(can_switch, [true, false, true]);
+}

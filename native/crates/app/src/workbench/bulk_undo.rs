@@ -24,7 +24,7 @@ impl Workbench {
         }
         let group = undo.group;
         let element = UndoElement::File(undo);
-        self.editors.undo_redo.borrow_mut().push("Workspace Edit".into(), element.resources(), group, 0, false, element);
+        self.editors.undo_redo.borrow_mut().push(crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/bulkEditService#workspaceEdit"), "Workspace Edit").into_owned(), element.resources(), group, 0, false, element);
     }
 
     /// `UndoCommand` / `RedoCommand` in a text editor: `undo(model.uri)` / `redo(model.uri)`.
@@ -129,15 +129,17 @@ async fn continue_undo_steps(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWi
         next = match next {
             Next::Done => return,
             Next::Confirm(prompt) => {
-                if !confirm(workbench, cx, PromptLevel::Info, format!("Would you like to undo '{}'?", prompt.label), None, "Yes").await {
+                if !confirm(workbench, cx, PromptLevel::Info, crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#confirmDifferentSource", "Would you like to undo '{0}'?", &[&prompt.label]), None, &crate::nls::localize_key(Some("vs/platform/undoRedo/common/undoRedoService#confirmDifferentSource.yes"), "&&Yes")).await {
                     return;
                 }
                 service.borrow_mut().confirm_undo(prompt)
             }
             Next::ConfirmWorkspace(prompt) => {
-                let message = format!("Would you like to undo '{}' across all files?", prompt.label);
-                let all_files = format!("Undo in {} Files", prompt.files);
-                let buttons = [all_files.as_str(), "Undo this File", "Cancel"];
+                let message = crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#confirmWorkspace", "Would you like to undo '{0}' across all files?", &[&prompt.label]);
+                let all_files = crate::nls::localize_args("vs/platform/undoRedo/common/undoRedoService#ok", "&&Undo in {0} Files", &[&prompt.files.to_string()]);
+                let this_file = crate::nls::localize_key(Some("vs/platform/undoRedo/common/undoRedoService#nok"), "Undo this &&File");
+                let cancel = crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel");
+                let buttons = [all_files.as_str(), &this_file, &cancel];
                 let Ok(answer) = workbench.update_in(cx, |_, window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, None, &buttons, None, cx)) else { return };
                 match answer.await {
                     Ok((0, _)) => service.borrow_mut().undo_in_all_files(prompt),

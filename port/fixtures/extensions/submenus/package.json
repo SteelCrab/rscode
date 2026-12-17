@@ -2,7 +2,7 @@
 	"name": "submenus",
 	"publisher": "port",
 	"version": "0.0.1",
-	"description": "A contributed submenu in the Explorer context menu, for port/tools/ui-pair (port/results/contextmenu.md).",
+	"description": "A contributed submenu in the Explorer context menu, for port/tools/ui/ui-pair (port/results/workbench/contextmenu.md).",
 	"engines": { "vscode": "^1.90.0" },
 	"contributes": {
 		"commands": [

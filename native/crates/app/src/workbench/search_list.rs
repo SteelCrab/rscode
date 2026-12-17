@@ -2,10 +2,9 @@
 //! selection (`multipleSelectionSupport: true`) from the mouse and the keyboard, the focus moves that ignore
 //! filters, the parent, and collapsing to the focus.
 
-use std::collections::HashMap;
 
 use gpui::{Context, Modifiers, Window};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::search_view::{ResultRow, RowKey, RowKind};
@@ -14,7 +13,7 @@ use crate::list_tree::parent;
 impl Workbench {
     /// listService.ts `WorkbenchListSupportsMultiSelectContextKey`, `WorkbenchListHasSelectionOrFocus` and the tree's
     /// `WorkbenchTreeElement*` keys of the focused row, while the results have the focus.
-    pub(super) fn search_list_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn search_list_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("listSupportsMultiselect".into(), json!(true));
         context.insert("listHasSelectionOrFocus".into(), json!(self.search.focused.is_some() || !self.search.selected.is_empty()));
         context.insert("listDoubleSelection".into(), json!(self.search.selected.len() == 2));
@@ -49,7 +48,7 @@ impl Workbench {
     /// A click with the multi-select modifier toggles the row in the selection, with Shift selects the range from
     /// the anchor (`isSelectionChangeEvent`); returns false for a plain click, which selects and opens.
     pub(super) fn search_selection_click(&mut self, key: &RowKey, modifiers: Modifiers, cx: &mut Context<Self>) -> bool {
-        let multi = if self.list_click_mode().alt_multi_select { modifiers.alt } else { modifiers.platform };
+        let multi = self.list_click_mode().multi_select(modifiers);
         if !multi && !modifiers.shift {
             return false;
         }
@@ -107,16 +106,11 @@ impl Workbench {
                     (Some(index), true) => (index + 1).min(last),
                     (Some(index), false) => index.saturating_sub(1),
                 };
-                // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
                 if focus == Some(next) {
                     return;
                 }
-                let key = rows[next].key.clone();
-                match self.search.selected.contains(&key) {
-                    true => self.search.selected.retain(|selected| Some(selected) != focus.map(|index| &rows[index].key)),
-                    false => self.search.selected.push(key.clone()),
-                }
-                self.search.focused = Some(key);
+                crate::list_tree::expand_multi_selection(&mut self.search.selected, focus.map(|index| &rows[index].key), &rows[next].key);
+                self.search.focused = Some(rows[next].key.clone());
                 self.search.scroll.scroll_to_item(next, gpui::ScrollStrategy::Top);
             }
             "list.selectAll" => self.select_all_search_rows(&rows),

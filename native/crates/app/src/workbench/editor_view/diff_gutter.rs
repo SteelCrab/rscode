@@ -2,7 +2,6 @@
 //! and the `diffEditor/gutter/hunk` actions of extensions (git's Stage Block), shown for the change at the cursor
 //! and for every change while the pointer is over the column. The text diff editor and each multi diff file have one.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -67,7 +66,7 @@ impl Workbench {
     }
 
     fn diff_hunk_actions(&self, input: &DiffInput, menu: MenuId) -> Vec<HunkAction> {
-        let mut context = HashMap::new();
+        let mut context = crate::contextkey::KeyContext::default();
         self.insert_diff_editor_context(&mut context);
         self.hunk_actions(menu, Some(&input.modified), input.inline_now, &context)
     }
@@ -76,11 +75,11 @@ impl Workbench {
     /// Block or Revert Selection where the modified side is writable (diffEditor.contribution.ts, an arrow side by side
     /// and a discard icon inline), then the extensions' `primary` items. A missing modified side is an empty read-only
     /// model (multiDiffEditorInput.ts `getReadonlyConfiguration`).
-    pub(super) fn hunk_actions(&self, menu: MenuId, modified: Option<&Side>, inline: bool, context: &HashMap<String, Value>) -> Vec<HunkAction> {
+    pub(super) fn hunk_actions(&self, menu: MenuId, modified: Option<&Side>, inline: bool, context: &crate::contextkey::KeyContext) -> Vec<HunkAction> {
         let mut actions = Vec::new();
         if modified.is_some_and(|modified| self.readonly(&modified.scheme, &modified.path).is_none()) {
             let icon = if inline { "discard" } else { "arrow-right" };
-            let title = if menu == MenuId::DiffEditorSelectionToolbar { "Revert Selection" } else { "Revert Block" };
+            let title = if menu == MenuId::DiffEditorSelectionToolbar { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/diffEditor.contribution#revertSelection"), "Revert Selection") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/diffEditor.contribution#revertHunk"), "Revert Block") };
             actions.push(HunkAction { command: REVERT.into(), icon: icon.into(), title: title.into() });
         }
         for action in menu_actions(&self.menus, menu, context) {
@@ -153,7 +152,7 @@ impl Workbench {
             if !overflow.is_empty() {
                 let overflow = overflow.to_vec();
                 let context = item.context.clone();
-                buttons = buttons.child(self.hunk_button(&key, "ellipsis", "More Actions...", "", Value::Null, cx).on_mouse_down(
+                buttons = buttons.child(self.hunk_button(&key, "ellipsis", &crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions..."), "", Value::Null, cx).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();

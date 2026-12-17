@@ -65,8 +65,8 @@ Outputs and markdown previews are HTML, so they draw in one webview per notebook
 
 ## Check a change
 
-- `port/tools/cargo-test notebook::`: the model, layout, kernels, renderers, outline.
-- `port/tools/cargo-test notebook_editor`: undo, focus, find, drag and drop, view state.
-- `port/tools/cargo-test the_interactive_window` and `port/tools/cargo-test a_dirty_notebook_backs_up`: the interactive window and backups.
-- `MOCHA_GREP="Notebook|ipynb|Interactive Window" port/tools/api-tests`: the extension API against the port ([testing.md](testing.md)).
-- `port/tools/ui-pair` with a step file of `port/fixtures/ui-pair/m17`, for example `notebook-open.json` or `notebook-output-toolbar.json`.
+- `port/tools/checks/cargo-test notebook::`: the model, layout, kernels, renderers, outline.
+- `port/tools/checks/cargo-test notebook_editor`: undo, focus, find, drag and drop, view state.
+- `port/tools/checks/cargo-test the_interactive_window` and `port/tools/checks/cargo-test a_dirty_notebook_backs_up`: the interactive window and backups.
+- `MOCHA_GREP="Notebook|ipynb|Interactive Window" port/tools/extensions/api-tests`: the extension API against the port ([testing.md](testing.md)).
+- `port/tools/ui/ui-pair` with a step file of `port/fixtures/ui-pair/m17`, for example `notebook-open.json` or `notebook-output-toolbar.json`.

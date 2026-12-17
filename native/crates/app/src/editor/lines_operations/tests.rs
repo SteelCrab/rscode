@@ -390,6 +390,10 @@ fn reverse_lines_action() {
     assert_eq!(selections(&reversed(&["alice", "bob", "charlie"], &[(3, 3, 3, 3)])), [(1, 3, 1, 3)]);
     // preserves cursor on empty last line
     assert_eq!(selections(&reversed(&["alice", "bob", "charlie", ""], &[(4, 1, 4, 1)])), [(4, 1, 4, 1)]);
+    // does not duplicate a line when another cursor is on the empty last line
+    assert_eq!(reversed(&["alice", "bob", "charlie", ""], &[(1, 1, 2, 4), (4, 1, 4, 1)]).document().lines, ["bob", "alice", "charlie", ""]);
+    // is a no-op on an empty document
+    assert_eq!(reversed(&[""], &[]).document().lines, [""]);
     // preserves selected text when selections do not span lines
     let model = reversed(&["alice", "bob", "charlie", ""], &[(1, 1, 1, 3), (2, 1, 2, 4), (3, 1, 3, 5)]);
     let selected: Vec<String> = model.selections.iter().map(|s| text_between(&model.document().lines, s.start(), s.end())).collect();

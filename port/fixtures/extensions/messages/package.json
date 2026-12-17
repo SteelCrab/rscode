@@ -3,7 +3,7 @@
 	"publisher": "port",
 	"displayName": "Port Messages",
 	"version": "0.0.1",
-	"description": "Shows notifications, progress and status bar items for port/tools/ui-pair and port/tools/ref-dom.",
+	"description": "Shows notifications, progress and status bar items for port/tools/ui/ui-pair and port/tools/reference/ref-dom.",
 	"engines": { "vscode": "^1.100.0" },
 	"main": "./extension.js",
 	"activationEvents": ["onStartupFinished"],

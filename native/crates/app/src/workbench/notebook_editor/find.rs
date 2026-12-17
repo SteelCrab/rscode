@@ -703,7 +703,7 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_notebook_find_filters(event.position, window, cx);
             }))
-            .child(self.hover_target("notebook-find-filters-hover", super::HoverContent::Text("Find Filters".into()), super::HoverOptions::mouse()));
+            .child(self.hover_target("notebook-find-filters-hover", super::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#notebook.find.filter.filterAction"), "Find Filters").into_owned()), super::HoverOptions::mouse()));
         let state = &find.state;
         let find_controls = div()
             .flex()
@@ -717,7 +717,7 @@ impl Workbench {
             .p(px(4.))
             .flex()
             .items_center()
-            .child(input(InputId::NotebookFind, "Find", &find.find_focus, find_controls, cx))
+            .child(input(InputId::NotebookFind, &crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#placeholder.find"), "Find"), &find.find_focus, find_controls, cx))
             .child(div().min_w(px(69.)).flex().justify_center().whitespace_nowrap().text_color(label_color).child(label))
             .child(button("arrow-up", total > 0, |workbench, window, cx| workbench.notebook_find_move(true, window, cx), cx))
             .child(button("arrow-down", total > 0, |workbench, window, cx| workbench.notebook_find_move(false, window, cx), cx))
@@ -737,7 +737,7 @@ impl Workbench {
                 .p(px(4.))
                 .flex()
                 .items_center()
-                .child(input(InputId::NotebookReplace, "Replace", &find.replace_focus, preserve, cx))
+                .child(input(InputId::NotebookReplace, &crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#placeholder.replace"), "Replace"), &find.replace_focus, preserve, cx))
                 .child(button("replace", current_is_source, |workbench, window, cx| workbench.notebook_find_replace_one(window, cx), cx))
                 .child(button("replace-all", total > 0 && !any_webview, |workbench, _, cx| workbench.notebook_find_replace_all(cx), cx))
         });
@@ -793,11 +793,11 @@ impl Workbench {
     pub(in crate::workbench) fn notebook_find_count_label(&self) -> String {
         let find = &self.notebook_views.find;
         match find.total() {
-            0 => "No results".to_owned(),
+            0 => crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.noResults"), "No results").into_owned(),
             count => {
                 let position = find.current.map_or("?".to_owned(), |current| (current + 1).to_string());
                 let plus = if count >= MATCHES_LIMIT { "+" } else { "" };
-                format!("{position} of {count}{plus}")
+                crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#label.matchesLocation", "{0} of {1}", &[&position, &format!("{count}{plus}")])
             }
         }
     }
@@ -817,9 +817,14 @@ impl Workbench {
     /// `NotebookFindFilterActionViewItem`: the filters as checked menu items.
     fn show_notebook_find_filters(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let filters = self.notebook_views.find.filters;
-        let actions = [("markupSource", "Markdown Source", filters.markup_source), ("markupPreview", "Rendered Markdown", filters.markup_preview), ("codeSource", "Code Cell Source", filters.code_source), ("codeOutput", "Code Cell Output", filters.code_output)]
+        let actions = [
+            ("markupSource", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#notebook.find.filter.findInMarkupInput"), "Markdown Source"), filters.markup_source),
+            ("markupPreview", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#notebook.find.filter.findInMarkupPreview"), "Rendered Markdown"), filters.markup_preview),
+            ("codeSource", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#notebook.find.filter.findInCodeInput"), "Code Cell Source"), filters.code_source),
+            ("codeOutput", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/find/notebookFindReplaceWidget#notebook.find.filter.findInCodeOutput"), "Code Cell Output"), filters.code_output),
+        ]
             .into_iter()
-            .map(|(key, title, checked)| crate::menus::MenuAction::Command { id: format!("_notebook.find.filter.{key}"), title: title.into(), enabled: true, checked, alt: None })
+            .map(|(key, title, checked)| crate::menus::MenuAction::Command { id: format!("_notebook.find.filter.{key}"), title: title.into_owned(), enabled: true, checked, alt: None })
             .collect();
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);

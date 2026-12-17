@@ -1,7 +1,6 @@
 //! callStackView.ts `onContextMenu`: a Call Stack row's context menu (`MenuId.DebugCallStackContext`), and the
 //! debugCommands.ts `CallStackContext` its commands run on.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{Bounds, Context, Pixels, Window};
@@ -31,7 +30,7 @@ impl Workbench {
 
     /// `getSessionContextOverlay`, `getThreadContextOverlay` or `getStackFrameContextOverlay` into `context`, and the
     /// row's command arguments.
-    pub(super) fn call_stack_item_context(&self, item: &CallStackItem, context: &mut HashMap<String, Value>) -> Option<Vec<Value>> {
+    pub(super) fn call_stack_item_context(&self, item: &CallStackItem, context: &mut crate::contextkey::KeyContext) -> Option<Vec<Value>> {
         let (session_id, thread_id, frame_index) = match item {
             CallStackItem::Session(session) => (session, None, None),
             CallStackItem::Thread(session, thread) => (session, Some(*thread), None),
@@ -194,7 +193,7 @@ mod tests {
 
         let run = |command: &str, item: CallStackItem, cx: &mut gpui::VisualTestContext| {
             workbench.update_in(cx, |workbench, window, cx| {
-                let args = workbench.call_stack_item_context(&item, &mut HashMap::new()).unwrap();
+                let args = workbench.call_stack_item_context(&item, &mut Default::default()).unwrap();
                 drop(workbench.execute_command(command, args, window, cx));
             });
             cx.run_until_parked();

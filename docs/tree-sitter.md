@@ -60,8 +60,8 @@ A change over the whole tree is cut to the nodes whose content changed (`treesit
 
 ## Check a change
 
-- `port/tools/cargo-test -p treesitter`: the token store's upstream tests, the tokenization tests of `treeSitterTokenizationFeature.test.ts` with the real TypeScript grammar, incremental parsing against fresh parses, and the INI keystroke test of `clip_to_changed_nodes`.
-- `port/tools/cargo-test -p app syntax::`, then `languages::grammars` and `inspect_tokens`: the backend through the model (the app's tests of `treeSitterTokenizationFeature.test.ts`, stale results, chunks, theme change, multi-byte edits), the colorize-tests fixtures against `colorize-tree-sitter-results`, the grammar choice, and a document without a grammar keeping no per-line view.
+- `port/tools/checks/cargo-test -p treesitter`: the token store's upstream tests, the tokenization tests of `treeSitterTokenizationFeature.test.ts` with the real TypeScript grammar, incremental parsing against fresh parses, and the INI keystroke test of `clip_to_changed_nodes`.
+- `port/tools/checks/cargo-test -p app syntax::`, then `languages::grammars` and `inspect_tokens`: the backend through the model (the app's tests of `treeSitterTokenizationFeature.test.ts`, stale results, chunks, theme change, multi-byte edits), the colorize-tests fixtures against `colorize-tree-sitter-results`, the grammar choice, and a document without a grammar keeping no per-line view.
 - `cd native && cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file_with_tree_sitter --nocapture --test-threads=1`: the typing gate on the tree-sitter path (docs/performance.md).
 - `cd native && TOKENIZATION_MEMORY=tree-sitter cargo gc bench -p treesitter --bench tokenization`: the token store's heap on one large file against `TOKENIZATION_MEMORY=textmate` (docs/performance.md, "Tokenization benchmark").
 - `cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings`.

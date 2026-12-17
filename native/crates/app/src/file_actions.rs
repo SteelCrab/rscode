@@ -120,17 +120,17 @@ pub(crate) fn extname(name: &str) -> &str {
 pub fn validate_file_name(children: &[String], editing: Option<&str>, name: &str) -> Option<(String, Severity)> {
     let name = name.trim_matches('\t').trim_end_matches(['/', '\\']);
     if name.trim().is_empty() {
-        return Some(("A file or folder name must be provided.".into(), Severity::Error));
+        return Some((crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#emptyFileNameError"), "A file or folder name must be provided.").into_owned(), Severity::Error));
     }
     if name.starts_with(['/', '\\']) {
-        return Some(("A file or folder name cannot start with a slash.".into(), Severity::Error));
+        return Some((crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#fileNameStartsWithSlashError"), "A file or folder name cannot start with a slash.").into_owned(), Severity::Error));
     }
     let names: Vec<&str> = name.split(['/', '\\']).filter(|name| !name.is_empty()).collect();
     if Some(name) != editing {
         let taken = |child: &str| child.to_lowercase() == name.to_lowercase() && Some(child.to_lowercase()) != editing.map(str::to_lowercase);
         let exists = children.iter().any(|child| taken(child));
         if exists {
-            return Some((format!("A file or folder **{name}** already exists at this location. Please choose a different name."), Severity::Error));
+            return Some((crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#fileNameExistsError", "A file or folder **{0}** already exists at this location. Please choose a different name.", &[name]), Severity::Error));
         }
     }
     if !names.iter().all(|name| is_valid_basename(name)) {
@@ -139,10 +139,10 @@ pub fn validate_file_name(children: &[String], editing: Option<&str>, name: &str
             Some((end, _)) => format!("{}...", &escaped[..end]),
             None => escaped,
         };
-        return Some((format!("The name **{shown}** is not valid as a file or folder name. Please choose a different name."), Severity::Error));
+        return Some((crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#invalidFileNameError", "The name **{0}** is not valid as a file or folder name. Please choose a different name.", &[&shown]), Severity::Error));
     }
     if names.iter().any(|name| name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace)) {
-        return Some(("Leading or trailing whitespace detected in file or folder name.".into(), Severity::Warning));
+        return Some((crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#fileNameWhitespaceWarning"), "Leading or trailing whitespace detected in file or folder name.").into_owned(), Severity::Warning));
     }
     None
 }
@@ -157,8 +157,8 @@ pub fn file_names_message(names: &[String]) -> String {
     let mut lines: Vec<String> = names.iter().take(MAX_CONFIRM_FILES).cloned().collect();
     match names.len().saturating_sub(MAX_CONFIRM_FILES) {
         0 => {}
-        1 => lines.push("...1 additional file not shown".into()),
-        more => lines.push(format!("...{more} additional files not shown")),
+        1 => lines.push(crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#moreFile"), "...1 additional file not shown").into_owned()),
+        more => lines.push(crate::nls::localize_args("vs/platform/dialogs/common/dialogs#moreFiles", "...{0} additional files not shown", &[&more.to_string()])),
     }
     lines.push(String::new());
     lines.join("\n")
@@ -175,34 +175,35 @@ pub struct Deleted {
 pub fn delete_confirmation(items: &[Deleted], use_trash: bool) -> (String, String) {
     let names: Vec<String> = items.iter().map(|item| item.name.clone()).collect();
     let both = items.iter().any(|item| item.is_dir) && items.iter().any(|item| !item.is_dir);
-    let permanently = if use_trash { "" } else { "permanently " };
     let count = items.len();
-    let (message, detail) = if both {
-        (format!("Are you sure you want to {permanently}delete the following {count} files/directories and their contents?"), file_names_message(&names))
-    } else if count > 1 && items[0].is_dir {
-        (format!("Are you sure you want to {permanently}delete the following {count} directories and their contents?"), file_names_message(&names))
-    } else if count > 1 {
-        (format!("Are you sure you want to {permanently}delete the following {count} files?"), file_names_message(&names))
-    } else if items[0].is_dir {
-        (format!("Are you sure you want to {permanently}delete '{}' and its contents?", items[0].name), String::new())
-    } else {
-        (format!("Are you sure you want to {permanently}delete '{}'?", items[0].name), String::new())
+    let message = match (use_trash, both, count > 1, items[0].is_dir) {
+        (true, true, _, _) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmMoveTrashMessageFilesAndDirectories", "Are you sure you want to delete the following {0} files/directories and their contents?", &[&count.to_string()]),
+        (true, false, true, true) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmMoveTrashMessageMultipleDirectories", "Are you sure you want to delete the following {0} directories and their contents?", &[&count.to_string()]),
+        (true, false, true, false) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmMoveTrashMessageMultiple", "Are you sure you want to delete the following {0} files?", &[&count.to_string()]),
+        (true, false, false, true) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmMoveTrashMessageFolder", "Are you sure you want to delete '{0}' and its contents?", &[&items[0].name]),
+        (true, false, false, false) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmMoveTrashMessageFile", "Are you sure you want to delete '{0}'?", &[&items[0].name]),
+        (false, true, _, _) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmDeleteMessageFilesAndDirectories", "Are you sure you want to permanently delete the following {0} files/directories and their contents?", &[&count.to_string()]),
+        (false, false, true, true) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmDeleteMessageMultipleDirectories", "Are you sure you want to permanently delete the following {0} directories and their contents?", &[&count.to_string()]),
+        (false, false, true, false) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmDeleteMessageMultiple", "Are you sure you want to permanently delete the following {0} files?", &[&count.to_string()]),
+        (false, false, false, true) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmDeleteMessageFolder", "Are you sure you want to permanently delete '{0}' and its contents?", &[&items[0].name]),
+        (false, false, false, false) => crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#confirmDeleteMessageFile", "Are you sure you want to permanently delete '{0}'?", &[&items[0].name]),
     };
+    let detail = if count > 1 { file_names_message(&names) } else { String::new() };
     let separator = if detail.is_empty() { "" } else { "\n" };
     let last = match (use_trash, count > 1) {
-        (true, true) => "You can restore these files from the Trash.",
-        (true, false) => "You can restore this file from the Trash.",
+        (true, true) => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#undoTrashFiles"), "You can restore these files from the Trash."),
+        (true, false) => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#undoTrash"), "You can restore this file from the Trash."),
         (false, _) => delete_detail(items),
     };
     (message, format!("{detail}{separator}{last}"))
 }
 
 /// `deleteDetail` of deleteFiles.
-pub fn delete_detail(items: &[Deleted]) -> &'static str {
+pub fn delete_detail(items: &[Deleted]) -> std::borrow::Cow<'static, str> {
     match (items.iter().any(|item| item.is_dir), items.len() > 1) {
-        (true, _) => "This action is irreversible!",
-        (false, true) => "You can restore these files using the Undo command.",
-        (false, false) => "You can restore this file using the Undo command.",
+        (true, _) => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#irreversible"), "This action is irreversible!"),
+        (false, true) => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#restorePlural"), "You can restore these files using the Undo command."),
+        (false, false) => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#restore"), "You can restore this file using the Undo command."),
     }
 }
 
@@ -282,6 +283,15 @@ mod tests {
     }
 
     /// `Validate File Name (For Create)`, `(For Rename)` and `Validate Multi-Path File Names` of explorerModel.test.ts.
+    #[test]
+    fn localized_rename_conflict_keeps_the_file_name() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/files/browser/fileActions": { "fileNameExistsError": "Plik **{0}** już istnieje." }
+        }));
+        let name = "plik {0}.rs";
+        assert_eq!(validate_file_name(&[name.into()], Some("old.rs"), name), Some(("Plik **plik {0}.rs** już istnieje.".into(), Severity::Error)));
+    }
+
     #[test]
     fn validates_file_names() {
         let root = std::env::temp_dir().join(format!("file-actions-validate-{}", std::process::id()));

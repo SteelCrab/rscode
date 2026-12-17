@@ -172,12 +172,12 @@ pub fn parse_tasks_json(config: &Value, folder: &Path, folder_uri: &Value, defin
         let common = common_properties(external, &globals);
         if custom {
             let Some(label) = external["label"].as_str().or(external["taskName"].as_str()) else {
-                errors.push(format!("Error: a task must provide a label property. The task will be ignored.\n{}\n", pretty(external)));
+                errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#ConfigurationParser.noTaskName", "Error: a task must provide a label property. The task will be ignored.\n{0}\n", &[&pretty(external)]));
                 continue;
             };
             let Some(execution) = command_execution(external, task_type.unwrap_or("process")) else {
                 if external["dependsOn"].is_null() {
-                    errors.push(format!("Error: the task '{label}' doesn't define a command. The task will be ignored. Its definition is:\n{}", pretty(external)));
+                    errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#taskConfiguration.noCommand", "Error: the task '{0}' doesn't define a command. The task will be ignored. Its definition is:\n{1}", &[label, &pretty(external)]));
                     continue;
                 }
                 let task = Task { execution: None, ..custom_task(label, uuid(label), source, folder, common) };
@@ -189,13 +189,13 @@ pub fn parse_tasks_json(config: &Value, folder: &Path, folder_uri: &Value, defin
         }
         let task_type = task_type.expect("custom tasks handled above");
         let Some(definition) = definitions.iter().find(|definition| definition.task_type == task_type) else {
-            errors.push(format!("Error: there is no registered task type '{task_type}'. Did you miss installing an extension that provides a corresponding task provider?"));
+            errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/taskConfiguration#ConfigurationParser.noTypeDefinition", "Error: there is no registered task type '{0}'. Did you miss installing an extension that provides a corresponding task provider?", &[task_type]));
             continue;
         };
         let identifier = match create_task_identifier(external, Some(definition)) {
             Ok(identifier) => identifier,
             Err(property) => {
-                errors.push(format!("Error: the task identifier '{}' is missing the required property '{property}'. The task identifier will be ignored.", external));
+                errors.push(crate::nls::localize_args("vs/workbench/contrib/tasks/common/tasks#TaskDefinition.missingRequiredProperty", "Error: the task identifier '{0}' is missing the required property '{1}'. The task identifier will be ignored.", &[&external.to_string(), &property]));
                 continue;
             }
         };

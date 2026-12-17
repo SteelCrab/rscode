@@ -523,7 +523,7 @@ fn a_walkthrough_restores_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
     };
     assert!(!restores(crate::editor_history::file_uri_string(&dir.join("vfs")), cx), "the local folder at the same path is another folder");
     assert!(restores(vfs, cx), "the vscode-vfs folder's own URI");
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::workbench::text_files::tests::remove_workspace_from_disk(&workbench, &dir, cx);
 }
 
 /// The label, description and handle of each row the open quick pick shows.

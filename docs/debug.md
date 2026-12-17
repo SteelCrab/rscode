@@ -59,7 +59,7 @@ A flow that waits on the adapter (a start, a restart, a lazy variable) is an asy
 
 ## Check a change
 
-- `port/tools/cargo-test -p app debug::` runs the model, storage, session and path tests (upstream's breakpoints.test.ts and debugUtils.test.ts cases).
-- `port/tools/cargo-test -p app debug_service` and `port/tools/cargo-test -p app debug_view` run the service and view tests, most of them in a test window.
-- `MOCHA_GREP="vscode API - debug" port/tools/api-tests` runs upstream's API tests for `MainThreadDebugService`.
-- `port/tools/studio --lane 'FOLDER=port/fixtures/debug-node FILE=app.js port/tools/ui-pair /tmp/out port/fixtures/ui-pair/m16/breakpoint.json'` compares a real session against the reference app: the script sets a breakpoint on line 5 of the open file and runs Launch app.js. `port/fixtures/ui-pair/debug` holds the scripts of more cases, one per file.
+- `port/tools/checks/cargo-test -p app debug::` runs the model, storage, session and path tests (upstream's breakpoints.test.ts and debugUtils.test.ts cases).
+- `port/tools/checks/cargo-test -p app debug_service` and `port/tools/checks/cargo-test -p app debug_view` run the service and view tests, most of them in a test window.
+- `MOCHA_GREP="vscode API - debug" port/tools/extensions/api-tests` runs upstream's API tests for `MainThreadDebugService`.
+- `port/tools/infra/studio --lane 'FOLDER=port/fixtures/debug-node FILE=app.js port/tools/ui/ui-pair /tmp/out port/fixtures/ui-pair/m16/breakpoint.json'` compares a real session against the reference app: the script sets a breakpoint on line 5 of the open file and runs Launch app.js. `port/fixtures/ui-pair/debug` holds the scripts of more cases, one per file.

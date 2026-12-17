@@ -74,8 +74,8 @@ impl OpenEditor {
     /// `_getContentHeight` with `scrollBeyondLastLine`, at least the viewport.
     pub fn scroll_height(&self, viewport: Viewport) -> f32 {
         let lines = self.line_top(self.view_line_count(), viewport);
-        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts set scrollBeyondLastLine false.
-        if self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME) {
+        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts, testResultsOutput.ts and cellEditorOptions.ts set scrollBeyondLastLine false.
+        if self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME) {
             return viewport.height.max(lines);
         }
         viewport.height.max(lines + (viewport.height - viewport.line_height).max(0.))
@@ -144,8 +144,10 @@ impl OpenEditor {
         (self.view_line(start), self.last_view_line(end))
     }
 
-    /// The view line a model line shows on; a hidden line shows on the line it is folded into.
+    /// The view line a model line shows on; a hidden line shows on the line it is folded into. A line past the end
+    /// takes the last line, as `convertModelPositionToViewPosition` validates its position first.
     pub fn view_line(&self, line: usize) -> usize {
+        let line = line.min(self.document().lines.len().saturating_sub(1));
         if self.wraps() {
             return self.wrapped_view_line(line);
         }
@@ -383,6 +385,16 @@ mod tests {
         editor.folding.set_hidden_areas(vec![1..3]);
         assert_eq!(editor.view_lines_of(5, 6), (3, 4));
         assert_eq!(editor.view_lines_of(1, 2), (0, 0), "hidden lines sit on the line before them");
+    }
+
+    /// viewModelLines.ts `convertModelPositionToViewPosition` validates the position: a ruler mark past the last line
+    /// (rscode#1022) sits on the last line.
+    #[test]
+    fn a_decoration_past_the_last_line_takes_the_last_view_line() {
+        let mut editor = editor_with("1\n2\n3");
+        assert_eq!(editor.view_lines_of(2, 5), (2, 2));
+        editor.folding.set_hidden_areas(vec![1..3]);
+        assert_eq!(editor.view_lines_of(4, 4), (0, 0));
     }
 
     const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };

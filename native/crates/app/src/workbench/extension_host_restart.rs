@@ -2,6 +2,7 @@
 //! `startExtensionHosts`): the host is told to terminate, what it registered in the workbench is disposed as each
 //! MainThread* `dispose` does, and a new host starts with the window's current extensions, settings and storage.
 
+use crate::nls::localize_key;
 use config::configuration::Overrides;
 use exthost::WakingSender;
 use exthost::extension_development::ExtensionDevelopment;
@@ -24,7 +25,7 @@ use crate::markers::ReadOptions;
 impl Workbench {
     pub(super) fn register_extension_host_commands(&mut self) {
         self.commands.register("workbench.action.restartExtensionHost", |workbench, _, window, cx| {
-            workbench.restart_extension_host("An explicit request", window, cx);
+            workbench.restart_extension_host(&localize_key(Some("vs/workbench/services/extensions/electron-browser/nativeExtensionService#restartExtensionHost.reason"), "An explicit request"), window, cx);
             Outcome::done()
         });
     }
@@ -46,23 +47,23 @@ impl Workbench {
         let mut vetoes = Vec::new();
         // debugService.ts
         if !self.debug.sessions.is_empty() {
-            vetoes.push("A debug session is still running that would terminate.".to_owned());
+            vetoes.push(localize_key(Some("vs/workbench/contrib/debug/browser/debugService#active debug session"), "A debug session is still running that would terminate.").into_owned());
         }
         // mainThreadCustomEditors.ts `MainThreadCustomEditorModel` of an editable document.
         for document in self.webview_panels.custom_editors.documents.iter().filter(|document| document.editable) {
             let name = uri_parts(&document.resource).ok().and_then(|(_, path)| path.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_default();
-            vetoes.push(format!("An extension provided editor for '{name}' is still open that would close otherwise."));
+            vetoes.push(crate::nls::localize_args("vs/workbench/api/browser/mainThreadCustomEditors#vetoExtHostRestart", "An extension provided editor for '{0}' is still open that would close otherwise.", &[&name]));
         }
         // customTextEditorModel.ts
         for panel in self.webview_panels.panels.iter().filter(|panel| panel.editor.is_some()) {
-            vetoes.push(format!("An extension provided text editor for '{}' is still open that would close otherwise.", panel.title));
+            vetoes.push(crate::nls::localize_args("vs/workbench/contrib/customEditor/common/customTextEditorModel#vetoExtHostRestart", "An extension provided text editor for '{0}' is still open that would close otherwise.", &[&panel.title]));
         }
         // notebookEditorInput.ts: a dirty notebook vetoes unless it saves.
         let dirty: Vec<String> = self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| model.uri_string()).collect();
         let mut saves = Vec::new();
         for key in dirty {
             let name = key.rsplit('/').next().unwrap_or_default();
-            let veto = format!("An extension provided notebook for '{name}' could not be saved.");
+            let veto = crate::nls::localize_args("vs/workbench/contrib/notebook/common/notebookEditorInput#vetoExtHostRestart", "An extension provided notebook for '{0}' could not be saved.", &[name]);
             saves.push((self.save_notebook_editor(&key, cx), veto));
         }
         let reason = reason.to_owned();
@@ -81,12 +82,20 @@ impl Workbench {
             if !reasons.is_empty() {
                 eprintln!("Extension host was not stopped because of veto (stop reason: {reason}, veto reason: {})", reasons.join(", "));
                 let detail = reasons.join("\n -");
-                let Ok(answer) = workbench.update_in(cx, |_, window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Please confirm restart of extensions.", Some(&detail), &["Restart Anyway", "Cancel"], None, cx)) else { return false };
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &localize_key(Some("vs/workbench/services/extensions/common/abstractExtensionService#extensionStopVetoMessage"), "Please confirm restart of extensions."), Some(&detail), &[&localize_key(Some("vs/workbench/services/extensions/common/abstractExtensionService#proceedAnyways"), "Restart Anyway"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx)) else { return false };
                 if !matches!(answer.await, Ok((0, _))) {
                     return false;
                 }
             }
-            workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx)).is_ok()
+            let Ok((start, drain)) = workbench.update(cx, |workbench, cx| (workbench.extension_host_starts, workbench.drain_extension_locks(cx))) else { return false };
+            drain.await;
+            workbench.update(cx, |workbench, cx| {
+                if workbench.extension_host_starts != start {
+                    return false;
+                }
+                workbench.stop_extension_host(cx);
+                true
+            }).unwrap_or(false)
         })
     }
 
@@ -105,6 +114,7 @@ impl Workbench {
     }
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+        self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         self.host.started = false;
         self.host.folder_locations_requested = false;
@@ -258,7 +268,12 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<Forwarded
             // A cancellation answers nothing itself; the request it cancels gets its answer. An observed call
             // was answered by the session.
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
-            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) else { break };
+            // A stopped host can still have messages in this channel. Its calls must never enter
+            // the replacement host's lock queue or outlive the registrations just disposed. A remote window's local
+            // host beside the remote one is current too.
+            let Ok(Some(outcome)) = workbench.update_in(cx, |workbench, window, cx| {
+                (workbench.is_current_host(start) || workbench.remote.local_host_start == Some(start)).then(|| workbench.handle_host_request_of(start, request, window, cx))
+            }) else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,

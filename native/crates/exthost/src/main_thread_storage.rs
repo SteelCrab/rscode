@@ -88,11 +88,11 @@ impl MainThreadStorage {
         let storage = if shared { &mut *profile } else { &mut *workspace };
         match method {
             "$initializeExtensionStorage" => {
-                let extension_id = arg(1).as_str().expect("an extension id");
+                let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
                 storage.get(extension_id).map_or(Reply::Empty, |raw| Reply::Json(Value::String(raw.to_owned())))
             }
             "$setValue" => {
-                let extension_id = arg(1).as_str().expect("an extension id");
+                let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
                 match arg(2) {
                     Value::Null => storage.delete(extension_id),
                     state => storage.set(extension_id, state.to_string()),
@@ -101,7 +101,8 @@ impl MainThreadStorage {
             }
             "$registerExtensionStorageKeysToSync" => {
                 let extension = arg(0);
-                let id = extension["id"].as_str().expect("an extension id").to_lowercase();
+                let Some(id) = extension["id"].as_str() else { return Reply::Empty };
+                let id = id.to_lowercase();
                 let key = format!("extensionKeys/{id}@{}", extension["version"].as_str().unwrap_or_default());
                 profile.set(&key, arg(1).to_string());
                 Reply::Empty
@@ -127,4 +128,18 @@ fn workspace_storage(user_data: &Path, workspace: &Workspace) -> std::io::Result
     let dir = user_data.join("User/workspaceStorage").join(workspace_id(workspace));
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("state.vscdb"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_with_no_arguments_does_not_panic() {
+        let mut storage = MainThreadStorage::in_memory();
+        // Each of these read an extension id out of an argument that an empty vector does not hold.
+        assert_eq!(storage.serve("$setValue", &[]), Reply::Empty);
+        assert_eq!(storage.serve("$initializeExtensionStorage", &[]), Reply::Empty);
+        assert_eq!(storage.serve("$registerExtensionStorageKeysToSync", &[]), Reply::Empty);
+    }
 }

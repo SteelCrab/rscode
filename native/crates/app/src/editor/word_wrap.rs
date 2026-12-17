@@ -490,8 +490,10 @@ impl OpenEditor {
         starts[..line_count].partition_point(|&start| start <= view_line) - 1
     }
 
-    /// The last view line of model line `line`, the first when it does not wrap or is hidden.
+    /// The last view line of model line `line`, the first when it does not wrap or is hidden. A line past the end
+    /// takes the last line, as `convertModelPositionToViewPosition` validates its position first.
     pub fn last_view_line(&self, line: usize) -> usize {
+        let line = line.min(self.document().lines.len().saturating_sub(1));
         let view_line = self.view_line(line);
         match self.wraps() && !self.folding.is_hidden(line) {
             true => view_line + self.word_wrap.view_line_count_of(line) - 1,
@@ -721,6 +723,7 @@ impl OpenEditor {
         let line = &self.document().lines[segment.line];
         let byte = |column: usize| line.char_indices().nth(column).map_or(line.len(), |(byte, _)| byte);
         let (start, end) = (byte(segment.start), byte(segment.end));
+        let last = runs.last().copied();
         let mut cut = Vec::new();
         if segment.indent > 0 && let Some(&(_, color)) = runs.first() {
             cut.push((segment.indent, color));
@@ -730,6 +733,10 @@ impl OpenEditor {
             if run_end >= end {
                 break;
             }
+        }
+        // The tokenizer may stop before this segment of a long line: it keeps the last token's color.
+        if cut.is_empty() && let Some((_, color)) = last {
+            cut.push((end - start + segment.indent, color));
         }
         (text, cut)
     }

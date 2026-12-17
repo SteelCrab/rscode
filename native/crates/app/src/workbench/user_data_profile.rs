@@ -118,9 +118,9 @@ impl Workbench {
     /// not the default one.
     pub(super) fn manage_activity_title(&self) -> String {
         match (self.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| !current.is_default), self.update_badge()) {
-            (Some(current), _) => format!("Manage {} (Profile)", current.name),
-            (None, Some((_, description))) => format!("Manage - {description}"),
-            (None, None) => "Manage".into(),
+            (Some(current), _) => crate::nls::localize_args("vs/workbench/browser/parts/globalCompositeBar#manage profile", "Manage {0} (Profile)", &[&current.name]),
+            (None, Some((_, description))) => format!("{} - {description}", crate::nls::localize_key(Some("vs/workbench/browser/parts/globalCompositeBar#manage"), "Manage")),
+            (None, None) => crate::nls::localize_key(Some("vs/workbench/browser/parts/globalCompositeBar#manage"), "Manage").into_owned(),
         }
     }
 
@@ -206,7 +206,7 @@ impl Workbench {
         profiles.sort_by(|a, b| locale_compare(&a.name, &b.name));
         let current = state.current.id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Profile".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#selectProfile"), "Select Profile").into_owned());
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
             let label = if profile.id == current { format!("$(check) {}", profile.name) } else { profile.name.clone() };
             PickEntry::Item(Item { handle: handle as i64, label, ..Item::default() })
@@ -231,11 +231,11 @@ impl Workbench {
         }
         let current = state.current.id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some("Delete Profile...".into());
-        input.placeholder = Some("Select Profiles to Delete".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#delete specific profile"), "Delete Profile...").into_owned());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#pick profile to delete"), "Select Profiles to Delete").into_owned());
         input.can_select_many = true;
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
-            let description = (profile.id == current).then(|| "Current".to_owned());
+            let description = (profile.id == current).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#current"), "Current").into_owned());
             PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), description, ..Item::default() })
         });
         input.set_items(items.collect());
@@ -260,8 +260,8 @@ impl Workbench {
         }
         let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some("New Window with Profile".into());
-        input.placeholder = Some("Select Profile".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#new window with profile"), "New Window with Profile").into_owned());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#pick profile"), "Select Profile").into_owned());
         let items = profiles.iter().enumerate().map(|(handle, profile)| PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), ..Item::default() }));
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -310,7 +310,7 @@ impl Workbench {
         if state.current.id == profile.id && state.current.use_default_flags == profile.use_default_flags {
             return self.update_current_profile(profile, false, window, cx);
         }
-        let stopped = self.stop_extension_hosts("Switching to a profile", window, cx);
+        let stopped = self.stop_extension_hosts(&crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/userDataProfileManagement#switch profile"), "Switching to a profile"), window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let stopped = stopped.await;
             let _ = workbench.update_in(cx, |workbench, window, cx| {
@@ -432,17 +432,17 @@ fn profile_menus(profiles: &[Profile], current: &Profile) -> Vec<MenuItem> {
     let command = |id: &str| Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
     let item = |menu, entry, title: &str, group: &str, order, when: Option<&str>| MenuItem { menu, entry, title: title.into(), group: group.into(), order, when: when.and_then(Expr::deserialize) };
     let submenu = |submenu| Entry::Submenu { submenu, toggled: None };
-    let title = format!("Profile ({})", current.name);
+    let title = crate::nls::localize_args("vs/workbench/contrib/userDataProfile/browser/userDataProfile#profiles", "Profile ({0})", &[&current.name]);
     let mut items = vec![
         item(MenuId::GlobalActivity, submenu(MenuId::ProfilesMenu), &title, "2_configuration", 1., Some("hasProfiles")),
         item(MenuId::MenubarPreferencesMenu, submenu(MenuId::ProfilesMenu), &title, "2_configuration", 1., Some("hasProfiles && !isSessionsWindow")),
-        item(MenuId::GlobalActivity, command("workbench.profiles.actions.manageProfiles"), "Profiles", "2_configuration", 1., Some("!hasProfiles")),
-        item(MenuId::MenubarPreferencesMenu, command("workbench.profiles.actions.manageProfiles"), "&&Profiles", "2_configuration", 1., Some("!hasProfiles && !isSessionsWindow")),
-        item(MenuId::ProfilesMenu, command("workbench.profiles.actions.manageProfiles"), "Profiles", "1_manage", 1., None),
-        item(MenuId::MenubarFileMenu, submenu(MenuId::OpenProfileMenu), "New Window with Profile", "1_new", 4., None),
-        item(MenuId::OpenProfileMenu, command("workbench.profiles.actions.createProfile"), "New Profile...", "1_manage_profiles", 1., None),
+        item(MenuId::GlobalActivity, command("workbench.profiles.actions.manageProfiles"), &crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#manage profiles"), "Profiles"), "2_configuration", 1., Some("!hasProfiles")),
+        item(MenuId::MenubarPreferencesMenu, command("workbench.profiles.actions.manageProfiles"), &crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#miOpenProfiles"), "&&Profiles"), "2_configuration", 1., Some("!hasProfiles && !isSessionsWindow")),
+        item(MenuId::ProfilesMenu, command("workbench.profiles.actions.manageProfiles"), &crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#manage profiles"), "Profiles"), "1_manage", 1., None),
+        item(MenuId::MenubarFileMenu, submenu(MenuId::OpenProfileMenu), &crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#New Profile Window"), "New Window with Profile"), "1_new", 4., None),
+        item(MenuId::OpenProfileMenu, command("workbench.profiles.actions.createProfile"), &crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfile#create profile"), "New Profile..."), "1_manage_profiles", 1., None),
         // userDataProfileActions.ts `ExportProfileAction` under File > Share.
-        item(MenuId::MenubarShare, command("workbench.profiles.actions.exportProfile"), &format!("Export Profile ({})...", current.name), "", 0., None),
+        item(MenuId::MenubarShare, command("workbench.profiles.actions.exportProfile"), &crate::nls::localize_args("vs/workbench/contrib/userDataProfile/browser/userDataProfile#export profile in share", "Export Profile ({0})...", &[&current.name]), "", 0., None),
     ];
     for profile in profiles {
         let toggled = Toggled::when(Expr::deserialize(&format!("currentProfile == '{}'", profile.id)));
@@ -458,15 +458,15 @@ const IMPORT_SETTINGS_COMMAND: &str = "workbench.action.importSettings";
 
 /// The settings import (port feature, Artur) in the Command Palette.
 fn import_settings_palette_item() -> PaletteItem {
-    PaletteItem { id: IMPORT_SETTINGS_COMMAND.into(), title: "Import from VS Code, Cursor or VSCodium...".into(), category: Some("Preferences".into()), description: None, when: None, precondition: None, source: None }
+    PaletteItem { id: IMPORT_SETTINGS_COMMAND.into(), title: "Import from VS Code, Cursor or VSCodium...".into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences").into_owned()), description: None, when: None, precondition: None, source: None }
 }
 
 /// `registerNewWindowAction`'s Command Palette item: "Open {name} Profile".
 fn open_profile_palette_items(profiles: &[Profile]) -> Vec<PaletteItem> {
     let item = |profile: &Profile| PaletteItem {
         id: open_profile_command(&profile.name),
-        title: format!("Open {} Profile", profile.name),
-        category: Some("Profiles".into()),
+        title: crate::nls::localize_args("vs/workbench/contrib/userDataProfile/browser/userDataProfile#open", "Open {0} Profile", &[&profile.name]),
+        category: Some(crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/common/userDataProfile#profiles"), "Profiles").into_owned()),
         description: None,
         when: None,
         precondition: Expr::deserialize("hasProfiles"),

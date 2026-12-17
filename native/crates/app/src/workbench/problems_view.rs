@@ -30,7 +30,6 @@ pub(super) const MARKERS_VIEW_ID: &str = "workbench.panel.markers.view";
 /// markers.ts `MARKERS_VIEW_STORAGE_ID`: the view's memento in workspace storage.
 const MEMENTO_KEY: &str = "memento/workbench.panel.markers";
 const ROW_HEIGHT: f32 = 22.;
-const FILTER_PLACEHOLDER: &str = "Filter (e.g. text, **/*.ts, !**/node_modules/**, @source:ts)";
 /// HistoryInputBox's `HistoryNavigator` limit.
 const FILTER_HISTORY_LIMIT: usize = 100;
 
@@ -78,6 +77,14 @@ enum Row {
     Resource(String),
     Marker(String, usize),
     Related(String, usize, usize),
+}
+
+fn empty_problems_message(active_file: bool) -> std::borrow::Cow<'static, str> {
+    if active_file {
+        crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.no.problems.activeFile.build"), "No problems have been detected in the current file.")
+    } else {
+        crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.no.problems.build"), "No problems have been detected in the workspace.")
+    }
 }
 
 impl ProblemsView {
@@ -281,7 +288,7 @@ impl Workbench {
         self.register_panel_view(PanelView {
             id: MARKERS_CONTAINER_ID,
             view_id: MARKERS_VIEW_ID,
-            title: "Problems",
+            title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.title.problems"), "Problems")),
             open: |workbench, window, cx| {
                 workbench.open_panel_view(MARKERS_CONTAINER_ID, cx);
                 workbench.focus_problems(window, cx);
@@ -309,10 +316,11 @@ impl Workbench {
                     .into_any_element()
             },
             visible: |_| true,
-            // markersView.ts: the tab counts every marker the view shows.
+            // markers.contribution.ts `ActivityUpdater`: hints, such as an unused variable, do not count.
             badge: |workbench| {
-                let total = workbench.diagnostics.service.read(ReadOptions::default()).len();
-                Some(super::panel::NumberBadge { number: total, description: format!("Total {total} Problems") })
+                let stats = workbench.diagnostics.service.statistics();
+                let total = stats.errors + stats.warnings + stats.infos;
+                Some(super::panel::NumberBadge { number: total, description: crate::nls::localize_args("vs/workbench/contrib/markers/browser/markers.contribution#totalProblems", "Total {0} Problems", &[&total.to_string()]) })
             },
         });
         // viewsService.ts `registerOpenViewAction`: a focused view's command hides its part, else it opens focused.
@@ -429,7 +437,7 @@ impl Workbench {
     }
 
     /// The `${MARKERS_VIEW_ID}.active` key, the filter keys and `focusedView` while the view or its filter has focus.
-    pub(super) fn problems_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn problems_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert(format!("{MARKERS_VIEW_ID}.active"), json!(true));
         let filter_focused = self.problems.filter_focus.is_focused(window);
         let tree_focused = self.problems_focus.is_focused(window);
@@ -507,14 +515,10 @@ impl Workbench {
         if !event.keystroke.modifiers.shift {
             return self.select_problems_row(Some(row), cx);
         }
-        // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
         if index == Some(next) {
             return;
         }
-        match self.problems.selection.contains(&row) {
-            true => self.problems.selection.retain(|selected| Some(selected) != self.problems.selected.as_ref()),
-            false => self.problems.selection.push(row.clone()),
-        }
+        crate::list_tree::expand_multi_selection(&mut self.problems.selection, self.problems.selected.as_ref(), &row);
         self.problems.selected = Some(row);
         cx.notify();
     }
@@ -533,7 +537,7 @@ impl Workbench {
     /// listWidget.ts `isSelectionChangeEvent`: the multi-select modifier toggles the row in the selection, Shift
     /// selects the range from the anchor; returns false for a plain click, which selects and opens.
     fn problems_selection_click(&mut self, row: &Row, modifiers: gpui::Modifiers, cx: &mut Context<Self>) -> bool {
-        let multi = if self.list_click_mode().alt_multi_select { modifiers.alt } else { modifiers.platform };
+        let multi = self.list_click_mode().multi_select(modifiers);
         if !multi && !modifiers.shift {
             return false;
         }
@@ -679,12 +683,12 @@ impl Workbench {
         let view = &self.problems;
         let item = |name: &str, title: &str, checked: bool| MenuAction::Command { id: format!("workbench.actions.{MARKERS_VIEW_ID}.{name}"), title: title.into(), enabled: true, checked, alt: None };
         let actions = vec![
-            item("toggleErrors", "Show Errors", view.show_errors),
-            item("toggleWarnings", "Show Warnings", view.show_warnings),
-            item("toggleInfos", "Show Infos", view.show_infos),
+            item("toggleErrors", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#show errors"), "Show Errors"), view.show_errors),
+            item("toggleWarnings", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#show warnings"), "Show Warnings"), view.show_warnings),
+            item("toggleInfos", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#show infos"), "Show Infos"), view.show_infos),
             MenuAction::Separator,
-            item("toggleActiveFile", "Show Active File Only", view.active_file),
-            item("toggleExcludedFiles", "Show Excluded Files", !view.excluded_files),
+            item("toggleActiveFile", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#show active file"), "Show Active File Only"), view.active_file),
+            item("toggleExcludedFiles", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#show excluded files"), "Show Excluded Files"), !view.excluded_files),
         ];
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
@@ -697,9 +701,9 @@ impl Workbench {
                 container: MARKERS_CONTAINER_ID,
                 input: InputId::ProblemsFilter,
                 focused: self.problems.filter_focus.is_focused(window),
-                placeholder: FILTER_PLACEHOLDER,
+                placeholder: &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.filter.placeholder"), "Filter (e.g. text, **/*.ts, !**/node_modules/**, @source:ts)"),
                 more_filters_checked: self.problems.more_filters(),
-                badge: (total != shown && total != 0).then(|| format!("Showing {shown} of {total}")),
+                badge: (total != shown && total != 0).then(|| crate::nls::localize_args("vs/workbench/contrib/markers/browser/markersView#showing filtered problems", "Showing {0} of {1}", &[&shown.to_string(), &total.to_string()])),
                 menu_bounds: self.problems.menu_bounds.clone(),
                 show_menu: Some(Workbench::show_problems_filter_menu),
             },
@@ -848,7 +852,7 @@ impl Workbench {
         };
         if !filtered_out {
             // A block, so the text wraps in a narrow view as the reference's does.
-            let text = if self.problems.active_file { "No problems have been detected in the current file." } else { "No problems have been detected in the workspace." };
+            let text = empty_problems_message(self.problems.active_file).into_owned();
             return message.child(text);
         }
         let message = message.flex().flex_wrap();
@@ -857,9 +861,9 @@ impl Workbench {
             .ml(px(4.))
             .cursor_pointer()
             .underline()
-            .child("Clear Filters")
+            .child(crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markersView#clearFilter"), "Clear Filters").into_owned())
             .on_click(cx.listener(|workbench, _, window, cx| workbench.clear_problems_filters(window, cx)));
-        message.child("No results found with provided filter criteria.").child(link).child(".")
+        message.child(crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/messages#markers.panel.no.problems.filters"), "No results found with provided filter criteria.").into_owned()).child(link).child(".")
     }
 
     /// `clearFilters`: the text, the excluded files and every severity back to their defaults.
@@ -968,7 +972,7 @@ impl Workbench {
                 details = details.child(div().opacity(0.7).child(self.filter_match(&code, &matches)));
             }
         }
-        details = details.child(div().ml(px(6.)).opacity(0.7).child(format!("[Ln {}, Col {}]", marker.start_line, marker.start_column)));
+        details = details.child(div().ml(px(6.)).opacity(0.7).child(crate::nls::localize_args("vs/workbench/contrib/markers/browser/messages#markers.panel.at.ln.col.number", "[Ln {0}, Col {1}]", &[&marker.start_line.to_string(), &marker.start_column.to_string()])));
         let toggle_key = key.clone();
         let multiline_toggle = (lines.len() > 1).then(|| {
             self.icon(if all_lines { "chevron-up" } else { "chevron-down" }, 20., 16., foreground)
@@ -1080,7 +1084,7 @@ impl Workbench {
             .cursor_pointer()
             .whitespace_nowrap()
             .child(self.filter_match(&basename, &highlights.uri).flex_none())
-            .child(div().ml(px(4.)).opacity(0.7).flex_none().child(format!("[Ln {}, Col {}]", related["startLineNumber"], related["startColumn"])))
+            .child(div().ml(px(4.)).opacity(0.7).flex_none().child(crate::nls::localize_args("vs/workbench/contrib/markers/browser/messages#markers.panel.at.ln.col.number", "[Ln {0}, Col {1}]", &[&related["startLineNumber"].to_string(), &related["startColumn"].to_string()])))
             .child(div().opacity(0.7).pr(px(4.)).flex_none().child(":"))
             .child(self.filter_match(&message, &highlights.message))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
@@ -1097,6 +1101,16 @@ mod tests {
 
     fn marker(resource: &str, severity: u8, line: usize) -> Arc<Marker> {
         Arc::new(Marker::new("owner", resource, &json!({ "severity": severity, "message": "m", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 })).unwrap())
+    }
+
+    #[test]
+    fn localized_empty_problems_messages() {
+        let _pack = crate::nls::test_pack::set(json!({"vs/workbench/contrib/markers/browser/messages": {
+            "markers.panel.no.problems.build": "Brak problemów w obszarze roboczym.",
+            "markers.panel.no.problems.activeFile.build": "Brak problemów w pliku."
+        }}));
+        assert_eq!(empty_problems_message(false), "Brak problemów w obszarze roboczym.");
+        assert_eq!(empty_problems_message(true), "Brak problemów w pliku.");
     }
 
     #[test]
@@ -1139,6 +1153,22 @@ mod tests {
         assert!(text("!.ts").is_empty());
         assert_eq!(text("@source:ts"), ["missing semicolon", "hint"]);
         assert_eq!(shown(FilterOptions::new("", FilesExclude::ByRoot(Vec::new()), false, true, false)), ["missing semicolon"]);
+    }
+
+    /// markers.contribution.ts `ActivityUpdater`: a file with one error and an unused variable has one problem.
+    #[gpui::test]
+    fn the_tab_badge_counts_no_hints(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = crate::workbench::goto_symbol::tests::open(cx, "problems-badge", "one\ntwo\n");
+        workbench.update(cx, |workbench, _| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = |severity: u8| json!({ "severity": severity, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+            let badge = workbench.panel.views.iter().find(|view| view.id == MARKERS_CONTAINER_ID).unwrap().badge;
+            let mut count = |severities: &[u8]| {
+                workbench.diagnostics.service.change_one("test", &resource, &severities.iter().map(|severity| marker(*severity)).collect::<Vec<_>>(), false);
+                badge(workbench).unwrap().number
+            };
+            assert_eq!([count(&[ERROR, crate::markers::HINT]), count(&[ERROR, WARNING, INFO, crate::markers::HINT]), count(&[crate::markers::HINT])], [1, 3, 0]);
+        });
     }
 
     /// markersView.ts `focus`: opening the view selects the first marker; Up, Down and Enter move through the rows.
@@ -1192,8 +1222,8 @@ mod tests {
         run(&workbench, cx, "problems.action.copyMessage");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "bad 1\nbad 2");
         workbench.update(cx, |workbench, cx| {
-            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx));
-            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 2), gpui::Modifiers::command(), cx));
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), crate::workbench::explorer_actions::list_multi_select_key(), cx));
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 2), crate::workbench::explorer_actions::list_multi_select_key(), cx));
         });
         assert_eq!(selection(cx), [Row::Marker(resource.clone(), 1), Row::Marker(resource.clone(), 2)]);
         run(&workbench, cx, "problems.action.copyMessage");
@@ -1221,7 +1251,7 @@ mod tests {
         });
         run(&workbench, cx, "workbench.actions.view.problems");
         cx.simulate_keystrokes("shift-down");
-        workbench.update(cx, |workbench, cx| assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx)));
+        workbench.update(cx, |workbench, cx| assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), crate::workbench::explorer_actions::list_multi_select_key(), cx)));
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.problems.selection.clone()), [Row::Marker(resource.clone(), 1)]);
         let resource_row = cx.debug_bounds("problems-resource-row").unwrap();

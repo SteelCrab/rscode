@@ -17,6 +17,7 @@ use crate::editor::marker_decorations::MAX_MARKER_DECORATIONS;
 use crate::language_features::{Candidate, LanguageFeatures};
 use crate::main_thread_status_bar::StatusEntry;
 use crate::theme::over;
+use crate::nls::{localize_args, localize_key};
 use crate::notifications::{Node, parse_linked_text};
 
 #[cfg(test)]
@@ -67,6 +68,7 @@ pub(super) struct Status {
     label: String,
     short_label: String,
     detail: String,
+    accessibility_label: Option<String>,
     pub(super) busy: bool,
     source: String,
     /// The internal `Command`: `id`, `title`, `tooltip`, `arguments`.
@@ -74,6 +76,17 @@ pub(super) struct Status {
 }
 
 impl Status {
+    /// languageStatus.ts `_accessibilityInformation`.
+    fn aria_label(&self) -> String {
+        if let Some(label) = &self.accessibility_label {
+            label.clone()
+        } else if self.detail.is_empty() {
+            localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#aria.2", "{0}", &[&self.label])
+        } else {
+            localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#aria.1", "{0}, {1}", &[&self.label, &self.detail])
+        }
+    }
+
     fn from_dto(status: &Value) -> Status {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let (label, short_label) = match &status["label"] {
@@ -87,6 +100,7 @@ impl Status {
             label,
             short_label,
             detail: text(&status["detail"]),
+            accessibility_label: status["accessibilityInfo"]["label"].as_str().map(str::to_owned),
             busy: status["busy"] == true,
             source: text(&status["source"]),
             command: Some(status["command"].clone()).filter(Value::is_object),
@@ -102,6 +116,11 @@ pub(super) struct LanguageStatusView {
 }
 
 impl LanguageStatusView {
+    fn aria_label(&self) -> String {
+        let labels = self.combined.iter().map(Status::aria_label).collect::<Vec<_>>().join(", next: ");
+        localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#langStatus.aria", "Editor Language Status: {0}", &[&labels])
+    }
+
     fn show_severity(&self) -> bool {
         self.combined.first().is_some_and(|first| first.severity >= WARNING)
     }
@@ -205,7 +224,10 @@ impl Workbench {
         let view = self.language_status_view();
         let dedicated = view.dedicated.iter().map(|status| {
             let entry = dedicated_entry(status);
-            let item = self.extension_status_item(&entry, false, foreground, cx).into_any_element();
+            let item = self.extension_status_item(&entry, false, foreground, cx)
+                .role(gpui::Role::Button)
+                .aria_label(status.aria_label())
+                .into_any_element();
             let background = has_background(&entry);
             (entry.id, entry.name, background, item)
         }).collect();
@@ -237,6 +259,8 @@ impl Workbench {
         let item = div().id(ID);
         let item = self
             .compact_status_hover(item, ID, cx)
+            .role(gpui::Role::Button)
+            .aria_label(view.aria_label())
             .relative()
             .h_full()
             .flex_none()
@@ -327,7 +351,7 @@ impl Workbench {
                     None => command_link,
                 });
             }
-            let (icon, command, pin_title) = if row.pinned { ("pinned", UNPIN, "Remove from Status Bar") } else { ("pin", PIN, "Add to Status Bar") };
+            let (icon, command, pin_title) = pin_action(row.pinned);
             let id = row.id;
             let pin = div()
                 .id(("language-status-pin", index))
@@ -337,7 +361,9 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(|pin| pin.bg(toolbar_hover))
                 .debug_selector(move || format!("language-status-pin-{index}"))
-                .tooltip(self.title_tooltip(pin_title.to_owned()))
+                .role(gpui::Role::Button)
+                .aria_label(pin_title.clone())
+                .tooltip(self.title_tooltip(pin_title))
                 .child(self.icon(icon, CODICON, CODICON, foreground))
                 .on_click(cx.listener(move |workbench, _, window, cx| _ = workbench.execute_command(command, vec![json!(id)], window, cx)));
             right = right.child(pin);
@@ -391,53 +417,78 @@ impl Workbench {
 impl Workbench {
     /// limitIndicator.contribution.ts: a Warning for each feature of the active editor its limit cut short.
     fn limit_indicator_statuses(&self, editor: &crate::editor::OpenEditor) -> Vec<Status> {
-        let only_shown = |limit: Option<usize>| limit.map(|limit| format!("only {limit} shown for performance reasons"));
-        let colors = only_shown(self.color_detector.editors.get(&editor.model_id).and_then(|detector| detector.limited));
-        let folding = only_shown(editor.folding_limited);
-        let source_truncated = self.diagnostics.service.is_source_truncated(&editor.document().uri_string());
+        let colors = self.color_detector.editors.get(&editor.model_id).and_then(|detector| detector.limited);
         let shown = !self.filters_validation_decorations();
-        let problems = match (shown && source_truncated, shown && editor.text_model().markers_truncated) {
-            (true, true) => Some(format!("Some problems are not shown in the problems view, and only {MAX_MARKER_DECORATIONS} problems are rendered in the editor for performance reasons.")),
-            (true, false) => Some("Some problems are not shown in the problems view for performance reasons.".to_string()),
-            (false, true) => Some(format!("Only {MAX_MARKER_DECORATIONS} problems are rendered in the editor for performance reasons.")),
-            (false, false) => None,
-        };
-        let entries = [
-            ("decoratorsLimitInfo", "Color Decorator Status", "Color decorators", "Color Decorators", Some("editor.colorDecoratorsLimit"), colors),
-            ("foldingLimitInfo", "Folding Status", "Folding ranges", "Folding", Some("editor.foldingMaximumRegions"), folding),
-            ("diagnosticsLimitInfo", "Problems Status", "Problems", "Problems", None, problems),
-        ];
-        let mut statuses = Vec::new();
-        for (id, name, label, source, setting, detail) in entries {
-            let Some(detail) = detail else { continue };
-            statuses.push(Status {
-                id: id.into(),
-                name: name.into(),
-                severity: WARNING,
-                label: label.into(),
-                short_label: label.into(),
-                detail,
-                busy: false,
-                source: source.into(),
-                command: setting.map(|setting| json!({ "id": "workbench.action.openSettings", "title": "Configure", "arguments": [setting] })),
-            });
-        }
-        statuses
+        let source = shown && self.diagnostics.service.is_source_truncated(&editor.document().uri_string());
+        limit_statuses(colors, editor.folding_limited, source, shown && editor.text_model().markers_truncated)
     }
+}
+
+fn pin_action(pinned: bool) -> (&'static str, &'static str, String) {
+    if pinned {
+        ("pinned", UNPIN, localize_key(Some("vs/workbench/contrib/languageStatus/browser/languageStatus#unpin"), "Remove from Status Bar").into_owned())
+    } else {
+        ("pin", PIN, localize_key(Some("vs/workbench/contrib/languageStatus/browser/languageStatus#pin"), "Add to Status Bar").into_owned())
+    }
+}
+
+fn limit_statuses(colors: Option<usize>, folding: Option<usize>, source_truncated: bool, markers_truncated: bool) -> Vec<Status> {
+    if colors.is_none() && folding.is_none() && !source_truncated && !markers_truncated {
+        return Vec::new();
+    }
+    let only_shown = |limit: usize| localize_args("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limited.details", "only {0} shown for performance reasons", &[&limit.to_string()]);
+    let problems = match (source_truncated, markers_truncated) {
+        (true, true) => Some(localize_args("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedDiagnosticsAndHighlights.details",
+            "Some problems are not shown in the problems view, and only {0} problems are rendered in the editor for performance reasons.", &[&MAX_MARKER_DECORATIONS.to_string()])),
+        (true, false) => Some(localize_key(Some("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedDiagnostics.details"), "Some problems are not shown in the problems view for performance reasons.").into_owned()),
+        (false, true) => Some(localize_args("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedDiagnosticHighlights.details",
+            "Only {0} problems are rendered in the editor for performance reasons.", &[&MAX_MARKER_DECORATIONS.to_string()])),
+        (false, false) => None,
+    };
+    let entries = [
+        ("decoratorsLimitInfo", ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#colorDecoratorsStatusItem.name", "Color Decorator Status"),
+            ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedColorDecorators.short", "Color decorators"), ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#colorDecoratorsStatusItem.source", "Color Decorators"),
+            Some("editor.colorDecoratorsLimit"), colors.map(only_shown)),
+        ("foldingLimitInfo", ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#foldingRangesStatusItem.name", "Folding Status"),
+            ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedFoldingRanges.short", "Folding ranges"), ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#foldingRangesStatusItem.source", "Folding"),
+            Some("editor.foldingMaximumRegions"), folding.map(only_shown)),
+        ("diagnosticsLimitInfo", ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#diagnosticHighlightsStatusItem.name", "Problems Status"),
+            ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.limitedDiagnosticHighlights.short", "Problems"), ("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#diagnosticHighlightsStatusItem.source", "Problems"), None, problems),
+    ];
+    let mut statuses = Vec::new();
+    for (id, name, label, source, setting, detail) in entries {
+        let Some(detail) = detail else { continue };
+        let label = localize_key(Some(label.0), label.1);
+        statuses.push(Status {
+            id: id.into(),
+            name: localize_key(Some(name.0), name.1).into_owned(),
+            severity: WARNING,
+            short_label: label.to_string(),
+            label: label.into_owned(),
+            detail,
+            accessibility_label: None,
+            busy: false,
+            source: localize_key(Some(source.0), source.1).into_owned(),
+            command: setting.map(|setting| json!({ "id": "workbench.action.openSettings", "title": localize_key(Some("vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution#status.button.configure"), "Configure"), "arguments": [setting] })),
+        });
+    }
+    statuses
 }
 
 /// formatActionsMultiple.ts `_updateStatus`: the `formatter.conflict` status.
 fn formatter_conflict_status(detail: String) -> Status {
+    let label = localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#formatter"), "Formatting");
     Status {
         id: "formatter.conflict".into(),
-        name: "Formatter Conflicts".into(),
+        name: localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#summary"), "Formatter Conflicts").into_owned(),
         severity: ERROR,
-        label: "Formatting".into(),
-        short_label: "Formatting".into(),
+        short_label: label.to_string(),
+        label: label.into_owned(),
+        accessibility_label: None,
         detail,
         busy: false,
         source: String::new(),
-        command: Some(json!({ "id": super::format::CONFIGURE_DEFAULT_FORMATTER, "title": "Configure..." })),
+        command: Some(json!({ "id": super::format::CONFIGURE_DEFAULT_FORMATTER, "title": localize_key(Some("vs/workbench/contrib/format/browser/formatActionsMultiple#do.config.command"), "Configure...") })),
     }
 }
 
@@ -449,7 +500,7 @@ pub(super) fn dedicated_entry(status: &Status) -> StatusEntry {
         entry_id: format!("{ID}.{}", status.id),
         extension_id: None,
         id: status.id.clone(),
-        name: format!("{} (Language Status)", status.name),
+        name: localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#name.pattern", "{0} (Language Status)", &[&status.name]),
         text: compute_text(&status.short_label, status.busy),
         tooltip,
         command: status.command.as_ref().map(|command| json!({ "id": command["id"], "arguments": command["arguments"] })),
@@ -571,4 +622,67 @@ fn wiggle_frame(delta: f32) -> (f32, f32) {
         }
     }
     (0., 1.)
+}
+
+#[cfg(test)]
+mod localized_tests {
+    use super::*;
+
+    #[test]
+    fn language_status_actions_and_accessible_names_preserve_extension_text() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/languageStatus/browser/languageStatus": {
+                "pin": "Anheften", "unpin": "Lösen", "name.pattern": "Sprachstatus ({0})",
+                "aria.1": "{1} – {0}", "aria.2": "Status {0}", "langStatus.aria": "Sprachstatus: {0}"
+            }
+        }));
+        assert_eq!(pin_action(false), ("pin", PIN, "Anheften".into()));
+        assert_eq!(pin_action(true), ("pinned", UNPIN, "Lösen".into()));
+        let status = Status::from_dto(&json!({
+            "name": "Lint {0}", "label": { "value": "Lint {1}", "shortValue": "L" }, "detail": "OK",
+            "command": { "title": "Configure", "tooltip": "Configure..." }
+        }));
+        let entry = dedicated_entry(&status);
+        assert_eq!(entry.name, "Sprachstatus (Lint {0})");
+        assert_eq!(entry.text, "L");
+        assert_eq!(entry.tooltip.as_deref(), Some("Configure..."));
+        let plain = Status::from_dto(&json!({ "label": "Rust" }));
+        let custom = Status::from_dto(&json!({ "label": "JS", "accessibilityInfo": { "label": "JavaScript {0}" } }));
+        let view = LanguageStatusView { combined: vec![status, plain, custom], dedicated: vec![] };
+        assert_eq!(view.aria_label(), "Sprachstatus: OK – Lint {1}, next: Status Rust, next: JavaScript {0}");
+        assert_eq!(hover_rows(&view)[0].command.as_ref().unwrap().0, "Configure");
+    }
+
+    #[test]
+    fn language_status_localizes_limits_and_formatter_actions_by_module() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution": {
+                "status.limited.details": "Nur {0}", "status.button.configure": "Einstellen",
+                "colorDecoratorsStatusItem.name": "Farbstatus", "status.limitedColorDecorators.short": "Farben", "colorDecoratorsStatusItem.source": "Farbquelle",
+                "foldingRangesStatusItem.name": "Faltstatus", "status.limitedFoldingRanges.short": "Bereiche", "foldingRangesStatusItem.source": "Faltung",
+                "diagnosticHighlightsStatusItem.name": "Problemstatus", "status.limitedDiagnosticHighlights.short": "Fehler", "diagnosticHighlightsStatusItem.source": "Probleme",
+                "status.limitedDiagnosticsAndHighlights.details": "Beide {0}", "status.limitedDiagnostics.details": "Ansicht",
+                "status.limitedDiagnosticHighlights.details": "Editor {0}"
+            },
+            "vs/workbench/contrib/format/browser/formatActionsMultiple": {
+                "summary": "Konflikte", "formatter": "Formatierung", "do.config.command": "Konfigurieren..."
+            }
+        }));
+        let statuses = limit_statuses(Some(2), Some(3), true, true);
+        let fields = |status: &Status| [status.name.clone(), status.label.clone(), status.source.clone()];
+        assert_eq!(fields(&statuses[0]), ["Farbstatus", "Farben", "Farbquelle"]);
+        assert_eq!(fields(&statuses[1]), ["Faltstatus", "Bereiche", "Faltung"]);
+        assert_eq!(fields(&statuses[2]), ["Problemstatus", "Fehler", "Probleme"]);
+        assert_eq!(statuses[0].detail, "Nur 2");
+        assert_eq!(statuses[1].detail, "Nur 3");
+        assert_eq!(statuses[1].command.as_ref().unwrap()["title"], "Einstellen");
+        assert_eq!(statuses[2].detail, format!("Beide {MAX_MARKER_DECORATIONS}"));
+        assert_eq!(limit_statuses(None, None, true, false)[0].detail, "Ansicht");
+        assert_eq!(limit_statuses(None, None, false, true)[0].detail, format!("Editor {MAX_MARKER_DECORATIONS}"));
+        let formatter = formatter_conflict_status("Extension {0}".into());
+        assert_eq!(fields(&formatter), ["Konflikte", "Formatierung", ""]);
+        assert_eq!(formatter.short_label, "Formatierung");
+        assert_eq!(formatter.detail, "Extension {0}");
+        assert_eq!(formatter.command.unwrap()["title"], "Konfigurieren...");
+    }
 }

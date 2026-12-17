@@ -64,9 +64,9 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 
 ## Check a change
 
-- `port/tools/cargo-test groups_and_splices`: the model.
-- `port/tools/cargo-test scm_history`: upstream's graph tests.
-- `port/tools/cargo-test scm`: the views, the input, the Graph requests (matches `scm_view`, `scm_actions`, `scm_graph_view`).
-- `port/tools/cargo-test quick_diff`: providers, changes, the peek. `port/tools/cargo-test -p diff fixture` when the diff itself changed.
-- `port/tools/ui-pair` with `port/fixtures/ui-pair/m14/quick-diff-peek.json` for the look of the peek ([testing.md](testing.md)).
-- `port/tools/extension-tests git` runs git's own tests against the port; the counts to match are in `port/results/scm.md`.
+- `port/tools/checks/cargo-test groups_and_splices`: the model.
+- `port/tools/checks/cargo-test scm_history`: upstream's graph tests.
+- `port/tools/checks/cargo-test scm`: the views, the input, the Graph requests (matches `scm_view`, `scm_actions`, `scm_graph_view`).
+- `port/tools/checks/cargo-test quick_diff`: providers, changes, the peek. `port/tools/checks/cargo-test -p diff fixture` when the diff itself changed.
+- `port/tools/ui/ui-pair` with `port/fixtures/ui-pair/m14/quick-diff-peek.json` for the look of the peek ([testing.md](testing.md)).
+- `port/tools/extensions/extension-tests git` runs git's own tests against the port; the counts to match are in `port/results/workbench/scm.md`.

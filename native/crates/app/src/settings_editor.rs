@@ -33,13 +33,13 @@ const REQUIRE_TRUSTED_WORKSPACE_SETTING_TAG: &str = "requireTrustedWorkspace";
 /// `ITOCEntry<string>` of settingsLayout.ts.
 struct TocNode {
     id: &'static str,
-    label: &'static str,
+    label: fn() -> String,
     settings: &'static [&'static str],
     children: &'static [TocNode],
     hide: bool,
 }
 
-const fn leaf(id: &'static str, label: &'static str, settings: &'static [&'static str]) -> TocNode {
+const fn leaf(id: &'static str, label: fn() -> String, settings: &'static [&'static str]) -> TocNode {
     TocNode { id, label, settings, children: &[], hide: false }
 }
 
@@ -67,49 +67,49 @@ const MULTI_GROUP_TOC_SETTINGS: &[&str] = &["accessibility.signals.chatUserActio
 const TOC_DATA: &[TocNode] = &[
     TocNode {
         id: "editor",
-        label: "Text Editor",
+        label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#textEditor"), "Text Editor").into_owned(),
         settings: &["editor.*"],
         children: &[
-            leaf("editor/cursor", "Cursor", &["editor.cursor*"]),
-            leaf("editor/find", "Find", &["editor.find.*"]),
-            leaf("editor/font", "Font", &["editor.font*"]),
-            leaf("editor/format", "Formatting", &["editor.format*"]),
-            leaf("editor/diffEditor", "Diff Editor", &["diffEditor.*"]),
-            leaf("editor/multiDiffEditor", "Multi-File Diff Editor", &["multiDiffEditor.*"]),
-            leaf("editor/minimap", "Minimap", &["editor.minimap.*"]),
-            leaf("editor/suggestions", "Suggestions", &["editor.*suggest*"]),
-            leaf("editor/files", "Files", &["files.*"]),
+            leaf("editor/cursor", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#cursor"), "Cursor").into_owned(), &["editor.cursor*"]),
+            leaf("editor/find", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#find"), "Find").into_owned(), &["editor.find.*"]),
+            leaf("editor/font", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#font"), "Font").into_owned(), &["editor.font*"]),
+            leaf("editor/format", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#formatting"), "Formatting").into_owned(), &["editor.format*"]),
+            leaf("editor/diffEditor", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#diffEditor"), "Diff Editor").into_owned(), &["diffEditor.*"]),
+            leaf("editor/multiDiffEditor", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#multiDiffEditor"), "Multi-File Diff Editor").into_owned(), &["multiDiffEditor.*"]),
+            leaf("editor/minimap", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#minimap"), "Minimap").into_owned(), &["editor.minimap.*"]),
+            leaf("editor/suggestions", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#suggestions"), "Suggestions").into_owned(), &["editor.*suggest*"]),
+            leaf("editor/files", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#files"), "Files").into_owned(), &["files.*"]),
         ],
         hide: false,
     },
     TocNode {
         id: "workbench",
-        label: "Workbench",
+        label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#workbench"), "Workbench").into_owned(),
         settings: &["workbench.*"],
         children: &[
             leaf(
                 "workbench/appearance",
-                "Appearance",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#appearance"), "Appearance").into_owned(),
                 &["workbench.activityBar.*", "workbench.*color*", "workbench.fontAliasing", "workbench.iconTheme", "workbench.sidebar.location", "workbench.*.visible", "workbench.tips.enabled", "workbench.tree.*", "workbench.view.*"],
             ),
-            leaf("workbench/breadcrumbs", "Breadcrumbs", &["breadcrumbs.*"]),
-            leaf("workbench/editor", "Editor Management", &["workbench.editor.*"]),
-            leaf("workbench/settings", "Settings Editor", &["workbench.settings.*"]),
-            leaf("workbench/zenmode", "Zen Mode", &["zenmode.*"]),
-            leaf("workbench/screencastmode", "Screencast Mode", &["screencastMode.*"]),
-            leaf("workbench/browser", "Browser", &["workbench.browser.*"]),
+            leaf("workbench/breadcrumbs", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#breadcrumbs"), "Breadcrumbs").into_owned(), &["breadcrumbs.*"]),
+            leaf("workbench/editor", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#editorManagement"), "Editor Management").into_owned(), &["workbench.editor.*"]),
+            leaf("workbench/settings", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#settings"), "Settings Editor").into_owned(), &["workbench.settings.*"]),
+            leaf("workbench/zenmode", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#zenMode"), "Zen Mode").into_owned(), &["zenmode.*"]),
+            leaf("workbench/screencastmode", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#screencastMode"), "Screencast Mode").into_owned(), &["screencastMode.*"]),
+            leaf("workbench/browser", || "Browser".into(), &["workbench.browser.*"]),
         ],
         hide: false,
     },
-    TocNode { id: "window", label: "Window", settings: &["window.*"], children: &[leaf("window/newWindow", "New Window", &["window.*newwindow*"])], hide: false },
+    TocNode { id: "window", label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#window"), "Window").into_owned(), settings: &["window.*"], children: &[leaf("window/newWindow", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#newWindow"), "New Window").into_owned(), &["window.*newwindow*"])], hide: false },
     TocNode {
         id: "chat",
-        label: "Chat",
+        label: || "Chat".into(),
         settings: &[],
         children: &[
             leaf(
                 "chat/agent",
-                "Agent",
+                || "Agent".into(),
                 &[
                     "chat.agent.*",
                     "chat.checkpoints.*",
@@ -124,7 +124,7 @@ const TOC_DATA: &[TocNode] = &[
             ),
             leaf(
                 "chat/appearance",
-                "Appearance",
+                || "Appearance".into(),
                 &[
                     "chat.editor.*",
                     "chat.fontFamily",
@@ -147,14 +147,14 @@ const TOC_DATA: &[TocNode] = &[
             ),
             leaf(
                 "chat/sessions",
-                "Sessions",
+                || "Sessions".into(),
                 &["chat.agentSessionProjection.*", "chat.sessions.*", "chat.viewProgressBadge.*", "chat.viewSessions.*", "chat.restoreLastPanelSession", "chat.exitAfterDelegation", "chat.repoInfo.*"],
             ),
-            leaf("chat/tools", "Tools", &["chat.tools.*", "chat.extensionTools.*"]),
-            leaf("chat/mcp", "MCP", &["mcp", "chat.mcp.*", "mcp.*"]),
+            leaf("chat/tools", || "Tools".into(), &["chat.tools.*", "chat.extensionTools.*"]),
+            leaf("chat/mcp", || "MCP".into(), &["mcp", "chat.mcp.*", "mcp.*"]),
             leaf(
                 "chat/context",
-                "Context",
+                || "Context".into(),
                 &[
                     "chat.detectParticipant.*",
                     "chat.experimental.detectParticipant.*",
@@ -176,54 +176,54 @@ const TOC_DATA: &[TocNode] = &[
                     "chat.useClaudeMdFile",
                 ],
             ),
-            leaf("chat/inlineChat", "Inline Chat", &["inlineChat.*"]),
-            leaf("chat/miscellaneous", "Miscellaneous", &["chat.disableAIFeatures", "chat.allowAnonymousAccess"]),
+            leaf("chat/inlineChat", || "Inline Chat".into(), &["inlineChat.*"]),
+            leaf("chat/miscellaneous", || "Miscellaneous".into(), &["chat.disableAIFeatures", "chat.allowAnonymousAccess"]),
         ],
         hide: false,
     },
     TocNode {
         id: "features",
-        label: "Features",
+        label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#features"), "Features").into_owned(),
         settings: &[],
         children: &[
-            leaf("features/accessibilitySignals", "Accessibility Signals", &["accessibility.signal*"]),
-            leaf("features/accessibility", "Accessibility", &["accessibility.*"]),
-            leaf("features/explorer", "Explorer", &["explorer.*", "outline.*"]),
-            leaf("features/search", "Search", &["search.*"]),
-            leaf("features/debug", "Debug", &["debug.*", "launch"]),
-            leaf("features/testing", "Testing", &["testing.*"]),
-            leaf("features/scm", "Source Control", &["scm.*"]),
-            leaf("features/extensions", "Extensions", &["extensions.*"]),
-            leaf("features/terminal", "Terminal", &["terminal.*"]),
-            leaf("features/task", "Task", &["task.*"]),
-            leaf("features/problems", "Problems", &["problems.*"]),
-            leaf("features/output", "Output", &["output.*"]),
-            leaf("features/comments", "Comments", &["comments.*"]),
-            leaf("features/remote", "Remote", &["remote.*"]),
-            leaf("features/timeline", "Timeline", &["timeline.*"]),
-            leaf("features/notebook", "Notebook", &["notebook.*", "interactiveWindow.*"]),
-            leaf("features/mergeEditor", "Merge Editor", &["mergeEditor.*"]),
-            TocNode { id: "features/issueReporter", label: "Issue Reporter", settings: &["issueReporter.*"], children: &[], hide: true },
+            leaf("features/accessibilitySignals", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#accessibility.signals"), "Accessibility Signals").into_owned(), &["accessibility.signal*"]),
+            leaf("features/accessibility", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#accessibility"), "Accessibility").into_owned(), &["accessibility.*"]),
+            leaf("features/explorer", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#fileExplorer"), "Explorer").into_owned(), &["explorer.*", "outline.*"]),
+            leaf("features/search", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#search"), "Search").into_owned(), &["search.*"]),
+            leaf("features/debug", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#debug"), "Debug").into_owned(), &["debug.*", "launch"]),
+            leaf("features/testing", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#testing"), "Testing").into_owned(), &["testing.*"]),
+            leaf("features/scm", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#scm"), "Source Control").into_owned(), &["scm.*"]),
+            leaf("features/extensions", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#extensions"), "Extensions").into_owned(), &["extensions.*"]),
+            leaf("features/terminal", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#terminal"), "Terminal").into_owned(), &["terminal.*"]),
+            leaf("features/task", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#task"), "Task").into_owned(), &["task.*"]),
+            leaf("features/problems", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#problems"), "Problems").into_owned(), &["problems.*"]),
+            leaf("features/output", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#output"), "Output").into_owned(), &["output.*"]),
+            leaf("features/comments", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#comments"), "Comments").into_owned(), &["comments.*"]),
+            leaf("features/remote", || "Remote".into(), &["remote.*"]),
+            leaf("features/timeline", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#timeline"), "Timeline").into_owned(), &["timeline.*"]),
+            leaf("features/notebook", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#notebook"), "Notebook").into_owned(), &["notebook.*", "interactiveWindow.*"]),
+            leaf("features/mergeEditor", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#mergeEditor"), "Merge Editor").into_owned(), &["mergeEditor.*"]),
+            TocNode { id: "features/issueReporter", label: || "Issue Reporter".into(), settings: &["issueReporter.*"], children: &[], hide: true },
         ],
         hide: false,
     },
     TocNode {
         id: "application",
-        label: "Application",
+        label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#application"), "Application").into_owned(),
         settings: &[],
         children: &[
-            leaf("application/http", "Proxy", &["http.*"]),
-            leaf("application/keyboard", "Keyboard", &["keyboard.*"]),
-            leaf("application/update", "Update", &["update.*"]),
-            leaf("application/telemetry", "Telemetry", &["telemetry.*"]),
-            leaf("application/settingsSync", "Settings Sync", &["settingsSync.*"]),
-            leaf("application/network", "Network", &["network.*"]),
-            leaf("application/experimental", "Experimental", &["application.experimental.*"]),
-            leaf("application/other", "Other", &["application.*"]),
+            leaf("application/http", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#proxy"), "Proxy").into_owned(), &["http.*"]),
+            leaf("application/keyboard", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#keyboard"), "Keyboard").into_owned(), &["keyboard.*"]),
+            leaf("application/update", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#update"), "Update").into_owned(), &["update.*"]),
+            leaf("application/telemetry", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#telemetry"), "Telemetry").into_owned(), &["telemetry.*"]),
+            leaf("application/settingsSync", || "Settings Sync".into(), &["settingsSync.*"]),
+            leaf("application/network", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#network"), "Network").into_owned(), &["network.*"]),
+            leaf("application/experimental", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#experimental"), "Experimental").into_owned(), &["application.experimental.*"]),
+            leaf("application/other", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#other"), "Other").into_owned(), &["application.*"]),
         ],
         hide: false,
     },
-    TocNode { id: "security", label: "Security", settings: &["security.*"], children: &[leaf("security/workspace", "Workspace", &["security.workspace.*"])], hide: false },
+    TocNode { id: "security", label: || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#security"), "Security").into_owned(), settings: &["security.*"], children: &[leaf("security/workspace", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#workspace"), "Workspace").into_owned(), &["security.workspace.*"])], hide: false },
 ];
 
 /// A resolved `ITOCEntry<ISetting>`: its settings are indexes into `Model::settings`.
@@ -266,7 +266,7 @@ impl Model {
         }
         let mut children = Vec::new();
         let commonly_used = COMMONLY_USED_SETTINGS.iter().filter_map(|key| settings.iter().position(|setting| setting.key == *key)).collect();
-        children.push(Group { id: "commonlyUsed".into(), label: "Commonly Used".into(), settings: commonly_used, children: Vec::new() });
+        children.push(Group { id: "commonlyUsed".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsLayout#commonlyUsed"), "Commonly Used").into_owned(), settings: commonly_used, children: Vec::new() });
         for node in TOC_DATA.iter().filter(|node| !node.hide) {
             let group = resolve_node(node, &settings, &mut left, exclude_advanced);
             if !group.children.is_empty() || !group.settings.is_empty() {
@@ -321,7 +321,7 @@ fn resolve_node(node: &TocNode, settings: &[Setting], left: &mut Vec<usize>, exc
         !included || MULTI_GROUP_TOC_SETTINGS.contains(&setting.key.as_str())
     });
     sort_settings(&mut matched, settings);
-    Group { id: node.id.into(), label: node.label.into(), settings: matched, children }
+    Group { id: node.id.into(), label: (node.label)(), settings: matched, children }
 }
 
 /// `createTocTreeForExtensionSettings`.
@@ -362,7 +362,7 @@ fn extensions_group(groups: &[(&SettingsGroup, &Vec<usize>)], settings: &[Settin
         extension_groups.push(root);
     }
     extension_groups.sort_by(|a, b| locale_compare(&a.label, &b.label));
-    Group { id: "extensions".into(), label: "Extensions".into(), settings: Vec::new(), children: extension_groups }
+    Group { id: "extensions".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#extensions"), "Extensions").into_owned(), settings: Vec::new(), children: extension_groups }
 }
 
 /// `createSettingMatchRegExp`: `*` matches anything, the rest literally, ignoring case.
@@ -944,7 +944,7 @@ pub struct Inspection {
     pub value: Value,
     pub default_value: Value,
     pub is_configured: bool,
-    /// `overriddenScopeList`: `user:` or `workspace:`, then `<scope>:<language>`, where another scope sets it.
+    /// `overriddenScopeList`: `workspace:`, `user:` or `layout:`, then `<scope>:<language>`, where another scope sets it.
     pub overridden_scopes: Vec<String>,
     /// `overriddenDefaultsLanguageList`: the languages whose default overrides set it.
     pub overridden_default_languages: Vec<String>,
@@ -960,6 +960,8 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     let target_layer = |inspected: &Inspected| match target {
         Target::Workspace => inspected.workspace.clone(),
         Target::WorkspaceFolder => inspected.workspace_folder.clone(),
+        // The Layout tab shows the values of the active named layout, also of settings that apply to all profiles.
+        Target::Layout => inspected.layout.clone(),
         _ => inspected.user_local.clone(),
     };
     let selected = target_layer(&inspected);
@@ -1000,6 +1002,10 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     if (language.is_some() || !user_target) && inspected.user_local.value.is_some() {
         overridden_scopes.push("user:".to_string());
     }
+    // A named layout has no language specific values.
+    if language.is_none() && target != Target::Layout && inspected.layout.value.is_some() {
+        overridden_scopes.push("layout:".to_string());
+    }
     let is_selected = |id: &str, scope_is_target: bool| language == Some(id) && scope_is_target;
     let overridden_default_languages = overridden_default_languages.into_iter().filter(|id| language != Some(id.as_str())).collect();
     overridden_scopes.extend(workspace.iter().filter(|id| !is_selected(id, target == Target::Workspace)).map(|id| format!("workspace:{id}")));
@@ -1009,8 +1015,8 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
 
 /// `fixSettingLinks`: `` `#key#` `` and `'#key#'` become a link named "Category: Label", or that name quoted.
 pub fn fix_setting_links(text: &str, linkify: bool) -> String {
-    let pattern = regex::Regex::new(r"`#([^#\s`]+)#`|'#([^#\s']+)#'").expect("the setting link pattern compiles");
-    pattern
+    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"`#([^#\s`]+)#`|'#([^#\s']+)#'").expect("the setting link pattern compiles"));
+    PATTERN
         .replace_all(text, |captures: &regex::Captures| {
             let key = captures.get(1).or_else(|| captures.get(2)).map_or("", |key| key.as_str());
             let (category, label) = setting_key_to_display_format(key, "", false);
@@ -1052,8 +1058,12 @@ pub fn matches_all_tags(setting: &Setting, inspection: &Inspection, filters: &[S
     any_tags && filters.iter().all(|tag| has(tag))
 }
 
-/// `matchesScope`: whether the setting can be written in the target.
+/// `matchesScope`: whether the setting can be written in the target. A named layout can only define the settings that
+/// are layout overridable.
 pub fn matches_scope(setting: &Setting, target: Target) -> bool {
+    if target == Target::Layout {
+        return setting.schema["layoutOverridable"] == true;
+    }
     let Some(scope) = setting.scope else { return true };
     match target {
         Target::Application => APPLICATION_SCOPES.contains(&scope),

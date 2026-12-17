@@ -3,6 +3,7 @@
 //! enablement, install, uninstall and update actions, the update check and auto update, and the activity badge.
 //! The list rows are drawn in extensions_list_view.rs, the extension editor in extension_editor.rs.
 
+use crate::nls::localize_key;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,10 +39,10 @@ const PAGE_SIZE: usize = 50;
 pub(super) const SEARCH_HEADER_HEIGHT: f32 = 41.;
 
 /// One view of the container: its id, its title and the query it shows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ViewDescriptor {
     pub id: &'static str,
-    pub title: &'static str,
+    pub title: std::borrow::Cow<'static, str>,
     /// The query `show(query)` turns the search into; `None` shows the search itself.
     kind: ViewKind,
 }
@@ -74,7 +75,7 @@ enum ViewKind {
 }
 
 impl ViewDescriptor {
-    const fn new(id: &'static str, title: &'static str, kind: ViewKind) -> ViewDescriptor {
+    fn new(id: &'static str, title: std::borrow::Cow<'static, str>, kind: ViewKind) -> ViewDescriptor {
         ViewDescriptor { id, title, kind }
     }
 
@@ -141,62 +142,62 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool, virt
     let recommended = model::is_recommended_extensions_query(value);
     let mut views = Vec::new();
     if default_views {
-        views.push(ViewDescriptor::new("workbench.views.extensions.installed", "Installed", ViewKind::Installed));
+        views.push(ViewDescriptor::new("workbench.views.extensions.installed", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#installed"), "Installed"), ViewKind::Installed));
         if !has_installed {
-            views.push(ViewDescriptor::new("workbench.views.extensions.popular", "Popular", ViewKind::Popular));
+            views.push(ViewDescriptor::new("workbench.views.extensions.popular", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#popularExtensions"), "Popular"), ViewKind::Popular));
         }
         if !model::is_sort_update_date_query(value) {
-            views.push(ViewDescriptor::new("extensions.recommendedList", "Recommended", ViewKind::DefaultRecommended));
+            views.push(ViewDescriptor::new("extensions.recommendedList", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#recommendedExtensions"), "Recommended"), ViewKind::DefaultRecommended));
         }
         return views;
     }
     let marketplace = !model::is_local_extensions_query(value, "") && !recommended && !value.to_lowercase().contains("@mcp") && !value.to_lowercase().contains("@agentplugins");
     if marketplace {
-        views.push(ViewDescriptor::new("workbench.views.extensions.marketplace", "Marketplace", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.marketplace", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#marketPlace"), "Marketplace"), ViewKind::Search));
     }
     if model::is_installed_extensions_query(value) || model::is_search_installed_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchInstalled", "Installed", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchInstalled", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#installed"), "Installed"), ViewKind::Search));
     }
     let updates = model::is_search_extension_updates_query(value);
     if updates || (model::is_outdated_extensions_query(value) && !updates) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchOutdated", "Available Updates", ViewKind::Outdated));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchOutdated", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#availableUpdates"), "Available Updates"), ViewKind::Outdated));
     }
     if updates || model::is_search_recently_updated_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchRecentlyUpdated", "Recently Updated", ViewKind::RecentlyUpdated));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchRecentlyUpdated", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#recently updated"), "Recently Updated"), ViewKind::RecentlyUpdated));
     }
     if model::is_enabled_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchEnabled", "Enabled", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchEnabled", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#enabled"), "Enabled"), ViewKind::Search));
     }
     if model::is_disabled_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchDisabled", "Disabled", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchDisabled", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#disabled"), "Disabled"), ViewKind::Search));
     }
     if model::is_search_built_in_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.searchBuiltin", "Builtin", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.searchBuiltin", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtin"), "Builtin"), ViewKind::Search));
     }
     if model::is_search_workspace_unsupported_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.untrustedUnsupportedExtensions", "Disabled in Restricted Mode", ViewKind::Empty));
-        views.push(ViewDescriptor::new("workbench.views.extensions.untrustedPartiallySupportedExtensions", "Limited in Restricted Mode", ViewKind::Empty));
+        views.push(ViewDescriptor::new("workbench.views.extensions.untrustedUnsupportedExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#untrustedUnsupportedExtensions"), "Disabled in Restricted Mode"), ViewKind::Empty));
+        views.push(ViewDescriptor::new("workbench.views.extensions.untrustedPartiallySupportedExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#untrustedPartiallySupportedExtensions"), "Limited in Restricted Mode"), ViewKind::Empty));
         if virtual_workspace {
-            views.push(ViewDescriptor::new("workbench.views.extensions.virtualUnsupportedExtensions", "Disabled in Virtual Workspaces", ViewKind::WorkspaceUnsupported("virtual")));
-            views.push(ViewDescriptor::new("workbench.views.extensions.virtualPartiallySupportedExtensions", "Limited in Virtual Workspaces", ViewKind::WorkspaceUnsupported("virtualPartial")));
+            views.push(ViewDescriptor::new("workbench.views.extensions.virtualUnsupportedExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#virtualUnsupportedExtensions"), "Disabled in Virtual Workspaces"), ViewKind::WorkspaceUnsupported("virtual")));
+            views.push(ViewDescriptor::new("workbench.views.extensions.virtualPartiallySupportedExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#virtualPartiallySupportedExtensions"), "Limited in Virtual Workspaces"), ViewKind::WorkspaceUnsupported("virtualPartial")));
         }
     }
     if recommended {
         if has_workspace {
-            views.push(ViewDescriptor::new("workbench.views.extensions.workspaceRecommendations", "Workspace Recommendations", ViewKind::WorkspaceRecommended));
+            views.push(ViewDescriptor::new("workbench.views.extensions.workspaceRecommendations", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#workspaceRecommendedExtensions"), "Workspace Recommendations"), ViewKind::WorkspaceRecommended));
         }
-        views.push(ViewDescriptor::new("workbench.views.extensions.otherRecommendations", "Other Recommendations", ViewKind::OtherRecommended));
+        views.push(ViewDescriptor::new("workbench.views.extensions.otherRecommendations", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#otherRecommendedExtensions"), "Other Recommendations"), ViewKind::OtherRecommended));
     }
     if model::is_built_in_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.builtinFeatureExtensions", "Features", ViewKind::Static(BUILTIN_FEATURES_QUERY)));
-        views.push(ViewDescriptor::new("workbench.views.extensions.builtinThemeExtensions", "Themes", ViewKind::Static("@builtin category:themes")));
-        views.push(ViewDescriptor::new("workbench.views.extensions.builtinProgrammingLanguageExtensions", "Programming Languages", ViewKind::Static("@builtin category:\"programming languages\"")));
+        views.push(ViewDescriptor::new("workbench.views.extensions.builtinFeatureExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinFeatureExtensions"), "Features"), ViewKind::Static(BUILTIN_FEATURES_QUERY)));
+        views.push(ViewDescriptor::new("workbench.views.extensions.builtinThemeExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtInThemesExtensions"), "Themes"), ViewKind::Static("@builtin category:themes")));
+        views.push(ViewDescriptor::new("workbench.views.extensions.builtinProgrammingLanguageExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinProgrammingLanguageExtensions"), "Programming Languages"), ViewKind::Static("@builtin category:\"programming languages\"")));
     }
     if model::is_search_deprecated_extensions_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.deprecatedExtensions", "Deprecated", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.deprecatedExtensions", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#deprecated"), "Deprecated"), ViewKind::Search));
     }
     if model::is_restart_required_query(value) {
-        views.push(ViewDescriptor::new("workbench.views.extensions.restartRequired", "Restart Required", ViewKind::Search));
+        views.push(ViewDescriptor::new("workbench.views.extensions.restartRequired", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#restart required"), "Restart Required"), ViewKind::Search));
     }
     views
 }
@@ -247,7 +248,7 @@ impl Pane {
         match () {
             _ if self.no_stores => Some((Severity::Info, NO_STORES.into())),
             _ if !self.extensions.is_empty() || self.has_store_errors() => None,
-            _ => Some((Severity::Info, "No extensions found.".into())),
+            _ => Some((Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no extensions found"), "No extensions found.").into())),
         }
     }
 }
@@ -646,7 +647,7 @@ impl Workbench {
         ];
         for (id, state) in single {
             self.commands.register(id, move |workbench, args, _, cx| {
-                let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+                let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
                 workbench.set_extension_enablement(&[id.to_owned()], state, cx)
             });
         }
@@ -658,7 +659,7 @@ impl Workbench {
             self.commands.register(command, move |workbench, args, _, cx| {
                 let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
                 if id.is_empty() {
-                    return Outcome::error("Extension id required.");
+                    return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required."));
                 }
                 let pre_release = pre_release.unwrap_or(args.get(1) == Some(&Value::Bool(true)));
                 let menu_store = workbench.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(&id)).map(|(_, store)| store);
@@ -670,11 +671,11 @@ impl Workbench {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
             match workbench.find_extension(id) {
                 Some(extension) => workbench.update_extension(&extension, cx),
-                None => Outcome::error(format!("Extension '{id}' is not installed.")),
+                None => Outcome::error(crate::nls::localize_args("vs/platform/extensionManagement/common/extensionManagementCLI#notInstalled", "Extension '{0}' is not installed.", &[id])),
             }
         });
         self.commands.register("extension.open", |workbench, args, window, cx| {
-            let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+            let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
             match workbench.find_extension(id) {
                 Some(extension) => {
                     workbench.open_extension_editor(extension, false, window, cx);
@@ -695,7 +696,7 @@ impl Workbench {
                     workbench.open_extension_editor(extension, false, window, cx);
                     Outcome::done()
                 }
-                None => Outcome::error(format!("Extension '{id}' not found.")),
+                None => Outcome::error(crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensions.contribution#notFound", "Extension '{0}' not found.", &[id])),
             }
         });
         self.commands.register("workbench.extensions.action.install.anotherVersion", |workbench, args, window, cx| {
@@ -717,7 +718,7 @@ impl Workbench {
         ];
         for (command, version_kind) in downloads {
             self.commands.register(command, move |workbench, args, window, cx| {
-                let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+                let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
                 workbench.download_vsix(id.to_owned(), version_kind, window, cx);
                 Outcome::done()
             });
@@ -835,7 +836,7 @@ impl Workbench {
     }
 
     /// The view's context keys: `activeViewlet` and `sideBarFocus` in the side bar, `extensionsSearchValue`, the list's `listFocus`, the box's `inputFocus`.
-    pub(super) fn extensions_context(&self, in_side_bar: bool, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn extensions_context(&self, in_side_bar: bool, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let viewlet = &self.extensions_viewlet;
         let input = viewlet.search_focus.is_focused(window);
         let list = viewlet.list_focus.is_focused(window);
@@ -897,7 +898,7 @@ impl Workbench {
         self.host.request_rich_language_features("plaintext");
         let value = model::normalized_query(&self.extensions_viewlet.search.value);
         let descriptors = visible_views(&value, self.extensions_viewlet.has_installed(), self.folder.is_some(), self.workspace().is_some_and(|workspace| workspace.is_virtual()));
-        let unchanged = !refresh && self.extensions_viewlet.panes.iter().map(|pane| pane.descriptor).eq(descriptors.iter().copied());
+        let unchanged = !refresh && self.extensions_viewlet.panes.iter().map(|pane| &pane.descriptor).eq(descriptors.iter());
         if unchanged {
             return;
         }
@@ -954,7 +955,7 @@ impl Workbench {
     fn load_pane(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane = &self.extensions_viewlet.panes[index];
         let query = self.parse_query(&pane.query);
-        let descriptor = pane.descriptor;
+        let descriptor = &pane.descriptor;
         if descriptor.lists_nothing(&pane.query) {
             return;
         }
@@ -1074,7 +1075,7 @@ impl Workbench {
                     // extensionsViews.ts `getMessage`: a failed gallery request reads as offline.
                     Err(error) => {
                         eprintln!("[extensions] gallery query failed: {error:#}");
-                        pane.message = Some((Severity::Warning, "Unable to search the Marketplace when offline, please check your network connection.".into()));
+                        pane.message = Some((Severity::Warning, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#offline error"), "Unable to search the Marketplace when offline, please check your network connection.").into()));
                     }
                 }
                 workbench.extensions_pane_updated(index, true, cx);
@@ -1220,7 +1221,7 @@ impl Workbench {
         let query = self.extensions_viewlet.panes[index].query.clone();
         let ids = self.recommendations_for(&query);
         if ids.is_empty() {
-            self.extensions_viewlet.panes[index].message = Some((Severity::Info, "No extensions found.".into()));
+            self.extensions_viewlet.panes[index].message = Some((Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no extensions found"), "No extensions found.").into()));
             return self.extensions_pane_updated(index, true, cx);
         }
         let pane = &mut self.extensions_viewlet.panes[index];
@@ -1256,7 +1257,7 @@ impl Workbench {
                 pane.total = found.len();
                 pane.gallery = Some(found);
                 pane.extensions = merged;
-                pane.message = pane.extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
+                pane.message = pane.extensions.is_empty().then(|| (Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no extensions found"), "No extensions found.").into()));
                 workbench.extensions_pane_updated(index, true, cx);
                 cx.notify();
             });
@@ -1305,7 +1306,7 @@ impl Workbench {
             let mut result = Ok(());
             for id in ids {
                 let Some(index) = viewlet.installed.iter().position(|extension| extension.id.eq_ignore_ascii_case(id)) else {
-                    result = Err(format!("Extension '{id}' is not installed."));
+                    result = Err(crate::nls::localize_args("vs/platform/extensionManagement/common/extensionManagementCLI#notInstalled", "Extension '{0}' is not installed.", &[id]));
                     break;
                 };
                 match enablement.set_enablement(&inputs, index, state) {
@@ -1418,7 +1419,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 let outdated = workbench.outdated_extensions();
                 let message = match outdated.len() {
-                    0 => "All extensions are up to date.".to_owned(),
+                    0 => localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#noUpdatesAvailable"), "All extensions are up to date.").into(),
                     1 => "1 extension has an update available.".to_owned(),
                     count => format!("{count} extensions have updates available."),
                 };
@@ -1533,13 +1534,13 @@ impl Workbench {
         }
         let mut message = String::new();
         if outdated > 0 {
-            message += &if outdated == 1 { format!("{outdated} requires update") } else { format!("{outdated} require update") };
+            message += &if outdated == 1 { crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsViewlet#extensionToUpdate", "{0} requires update", &[&outdated.to_string()]) } else { crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsViewlet#extensionsToUpdate", "{0} require update", &[&outdated.to_string()]) };
         }
         if outdated > 0 && action_required > 0 {
             message += ", ";
         }
         if action_required > 0 {
-            message += &if action_required == 1 { format!("{action_required} requires restart") } else { format!("{action_required} require restart") };
+            message += &if action_required == 1 { crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsViewlet#extensionToReload", "{0} requires restart", &[&action_required.to_string()]) } else { crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsViewlet#extensionsToReload", "{0} require restart", &[&action_required.to_string()]) };
         }
         Some((count, message))
     }
@@ -1659,11 +1660,11 @@ fn gallery_link(extension: &Extension) -> Option<&str> {
 /// `CopyExtensionAction`: name, id, description, version, publisher and, when it has one, the link of its store's page.
 fn copy_text(stores: &exthost::stores::Stores, extension: &Extension) -> String {
     let mut lines = vec![
-        format!("Name: {}", extension.display_name()),
-        format!("Id: {}", extension.identifier().id),
-        format!("Description: {}", extension.description()),
-        format!("Version: {}", extension.version()),
-        format!("Publisher: {}", extension.publisher_display_name()),
+        crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsCopyActions#extensionInfoName", "Name: {0}", &[extension.display_name()]),
+        crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsCopyActions#extensionInfoId", "Id: {0}", &[&extension.identifier().id]),
+        crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsCopyActions#extensionInfoDescription", "Description: {0}", &[extension.description()]),
+        crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsCopyActions#extensionInfoVersion", "Version: {0}", &[extension.version()]),
+        crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsCopyActions#extensionInfoPublisher", "Publisher: {0}", &[extension.publisher_display_name()]),
     ];
     if let Some(link) = gallery_link(extension) {
         let store = extension.store().unwrap_or_default();

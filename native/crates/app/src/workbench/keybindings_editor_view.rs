@@ -5,7 +5,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -43,7 +42,14 @@ const ACTIONS_COLUMN_WIDTH: f32 = 40.;
 const COLUMN_WEIGHTS: [f32; 4] = [0.3, 0.2, 0.35, 0.15];
 /// `ColumnHeader.minimumSize` (tableWidget.ts) for a column without `minimumWidth`.
 const MIN_COLUMN_WIDTH: f32 = 120.;
-const COLUMN_LABELS: [&str; 4] = ["Command", "Keybinding", "When", "Source"];
+fn column_labels() -> [String; 4] {
+    [
+        crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#command"), "Command").into_owned(),
+        crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#keybinding"), "Keybinding").into_owned(),
+        crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#when"), "When").into_owned(),
+        crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#source"), "Source").into_owned(),
+    ]
+}
 /// `--vscode-sash-size`.
 pub(super) const SASH_SIZE: f32 = 4.;
 /// `workbench.sash.hoverDelay` default.
@@ -52,8 +58,6 @@ const TABLE_BORDER_FADE: Duration = Duration::from_millis(200);
 /// `DefineKeybindingWidget.WIDTH` and `HEIGHT`.
 const DEFINE_WIDTH: f32 = 400.;
 const DEFINE_HEIGHT: f32 = 110.;
-const SEARCH_PLACEHOLDER: &str = "Type to search in keybindings";
-const RECORDING_PLACEHOLDER: &str = "Recording Keys. Press Escape to exit";
 const DIRTY_FILE_ERROR: &str = "Unable to write because the keybindings configuration file has unsaved changes. Please save it first and then try again.";
 
 /// `defaultModalEditorAllowableCommands`: the `workbench.*` commands a key may run while focus is in the modal.
@@ -134,6 +138,8 @@ pub struct KeybindingsEditor {
     /// Record Keys is checked: keys pressed in the search are typed as their user settings labels.
     recording: bool,
     recorded: Vec<Chord>,
+    /// The modifiers held at the last modifiers change, to tell a modifier going down from one going up.
+    held: gpui::Modifiers,
     define: Option<Define>,
     pub when: Option<WhenEdit>,
     /// The command whose row is revealed and selected once the model has it bound (`unAssignedKeybindingItemToRevealAndFocus`).
@@ -167,6 +173,9 @@ pub struct KeybindingsEditor {
 pub(super) struct Define {
     row: Option<(Entry, bool)>,
     chords: Vec<Chord>,
+    /// The input's native caret: when a key last moved it, and the timer that redraws its blink until the widget hides.
+    caret_moved: Instant,
+    _blink: Task<()>,
 }
 
 /// The `WhenInputWidget` of a row's When column.
@@ -191,6 +200,7 @@ impl KeybindingsEditor {
             sort_by_precedence: false,
             recording: false,
             recorded: Vec::new(),
+            held: gpui::Modifiers::default(),
             define: None,
             when: None,
             reveal_command: None,
@@ -220,9 +230,13 @@ impl KeybindingsEditor {
     }
 }
 
-/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over. GPUI reports no key down for a lone
-/// modifier, so the incomplete chord upstream replaces never shows.
+/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over.
 pub fn record_chord(chords: &mut Vec<Chord>, chord: Chord) {
+    // A chord with no dispatch string (a lone modifier) is incomplete: the next key replaces it.
+    if let Some(last) = chords.last_mut().filter(|last| last.dispatch().is_none()) {
+        *last = chord;
+        return;
+    }
     if chords.len() == 2 {
         chords.clear();
     }
@@ -244,29 +258,37 @@ pub fn copied_entry(entry: &Entry) -> String {
     serde_json::to_string_pretty(&object).expect("a JSON object serializes")
 }
 
+fn conflict_message(existing: usize) -> Option<String> {
+    match existing {
+        0 => None,
+        1 => Some(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingWidgets#defineKeybinding.oneExists"), "1 existing command has this keybinding").into_owned()),
+        count => Some(crate::nls::localize_args("vs/workbench/contrib/preferences/browser/keybindingWidgets#defineKeybinding.existing", "{0} existing commands have this keybinding", &[&count.to_string()])),
+    }
+}
+
 /// `onContextMenu`: the row's actions, enabled as its keybinding allows.
 pub fn context_menu_actions(entry: &Entry) -> Vec<MenuAction> {
     let row = &entry.row;
     let bound = !row.keybinding.is_empty();
-    let action = |id: &str, title: &str, enabled: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled, checked: false, alt: None };
+    let action = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.into(), title, enabled, checked: false, alt: None };
     let mut actions = vec![
-        action("keybindings.editor.copyKeybindingEntry", "Copy", true),
-        action("keybindings.editor.copyCommandKeybindingEntry", "Copy Command ID", true),
-        action("keybindings.editor.copyCommandTitle", "Copy Command Title", !row.command_label.is_empty()),
+        action("keybindings.editor.copyKeybindingEntry", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#copyLabel"), "Copy").into_owned(), true),
+        action("keybindings.editor.copyCommandKeybindingEntry", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#copyCommandLabel"), "Copy Command ID").into_owned(), true),
+        action("keybindings.editor.copyCommandTitle", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#copyCommandTitleLabel"), "Copy Command Title").into_owned(), !row.command_label.is_empty()),
         MenuAction::Separator,
     ];
     if bound {
-        actions.push(action("keybindings.editor.defineKeybinding", "Change Keybinding...", true));
+        actions.push(action("keybindings.editor.defineKeybinding", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#changeLabel"), "Change Keybinding...").into_owned(), true));
     }
-    actions.push(action("keybindings.editor.addKeybinding", "Add Keybinding...", true));
+    actions.push(action("keybindings.editor.addKeybinding", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#addLabel"), "Add Keybinding...").into_owned(), true));
     actions.extend([
         MenuAction::Separator,
-        action("keybindings.editor.removeKeybinding", "Remove Keybinding", bound),
-        action("keybindings.editor.resetKeybinding", "Reset Keybinding", !row.is_default),
+        action("keybindings.editor.removeKeybinding", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#removeLabel"), "Remove Keybinding").into_owned(), bound),
+        action("keybindings.editor.resetKeybinding", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#resetLabel"), "Reset Keybinding").into_owned(), !row.is_default),
         MenuAction::Separator,
-        action("keybindings.editor.defineWhenExpression", "Change When Expression", bound),
+        action("keybindings.editor.defineWhenExpression", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#editWhen"), "Change When Expression").into_owned(), bound),
         MenuAction::Separator,
-        action("keybindings.editor.showConflicts", "Show Same Keybindings", bound),
+        action("keybindings.editor.showConflicts", crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#showSameKeybindings"), "Show Same Keybindings").into_owned(), bound),
     ]);
     actions
 }
@@ -379,8 +401,8 @@ impl Workbench {
     /// `TableColumnResizeQuickPick.show`: the columns with a label, by index.
     fn show_resize_column_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select the column to resize, type to filter.".into());
-        input.set_items(COLUMN_LABELS.iter().enumerate().map(|(index, label)| PickEntry::Item(Item { handle: index as i64 + 1, label: label.to_string(), ..Item::default() })).collect());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/list/browser/tableColumnResizeQuickPick#table.column.selection"), "Select the column to resize, type to filter.").into_owned());
+        input.set_items(column_labels().into_iter().enumerate().map(|(index, label)| PickEntry::Item(Item { handle: index as i64 + 1, label, ..Item::default() })).collect());
         let id = self.quick_inputs.add(input, Owner::ResizeColumn(None));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -429,8 +451,8 @@ impl Workbench {
 
     fn show_resize_column_input(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.placeholder = Some("i.e. 20, 60, 100...".into());
-        input.prompt = Some(format!("Please enter a width in percentage for the '{}' column.", COLUMN_LABELS[column - 1]));
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/list/browser/tableColumnResizeQuickPick#table.column.resizeValue.placeHolder"), "i.e. 20, 60, 100...").into_owned());
+        input.prompt = Some(crate::nls::localize_args("vs/workbench/contrib/list/browser/tableColumnResizeQuickPick#table.column.resizeValue.prompt", "Please enter a width in percentage for the '{0}' column.", &[&column_labels()[column - 1]]));
         let id = self.quick_inputs.add(input, Owner::ResizeColumn(Some(column)));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -613,16 +635,33 @@ impl Workbench {
         false
     }
 
+    /// `KeybindingsSearchWidget._onKeyDown` of a modifier key going down: GPUI reports it as a modifiers change, not a
+    /// keystroke, so the recorders see it here. The modifiers held so far make an incomplete chord (`ctrl`,
+    /// `ctrl+shift`) that the next key replaces; a modifier going up records nothing, as upstream listens to keydown only.
+    pub(super) fn keybindings_editor_modifiers_changed(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        let held = std::mem::replace(&mut self.keybindings_editor.held, modifiers);
+        // Only the recorders take a modifier: a press anywhere else returns before building a chord.
+        let editor = &self.keybindings_editor;
+        if !editor.define_focus.is_focused(window) && !editor.search_focus.is_focused(window) {
+            return;
+        }
+        let pressed = [(modifiers.control && !held.control, "control"), (modifiers.shift && !held.shift, "shift"), (modifiers.alt && !held.alt, "alt"), (modifiers.platform && !held.platform, "platform")];
+        let Some((_, key)) = pressed.into_iter().find(|(down, _)| *down) else { return };
+        let chord = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.to_string(), key_char: None });
+        self.keybindings_editor_record_key(chord, &Resolution::NoMatchingKb, window, cx);
+    }
+
     /// The modal's key handler: a key bound to a `workbench.*` command the modal does not allow does nothing while
     /// focus is in the modal, unless `workbench.editor.useModal` is `all`, or `off`, where no modal part exists.
     pub(super) fn modal_blocks_command(&self, resolution: &Resolution, window: &Window) -> bool {
         let Resolution::KbFound { command, .. } = resolution else { return false };
         let use_modal = self.setting("workbench.editor.useModal");
+        let always_modal = self.modal_shows(super::modal_editor_group::APPEARANCE_EDITOR_PATH);
         self.modal_group_focused(window)
             && command.starts_with("workbench.")
             && !MODAL_ALLOWED_COMMANDS.contains(&command.as_str())
             && use_modal != json!("all")
-            && use_modal != json!("off")
+            && (always_modal || use_modal != json!("off"))
     }
 
     pub(super) fn keybindings_editor_focused(&self, window: &Window) -> bool {
@@ -631,7 +670,7 @@ impl Workbench {
     }
 
     /// The context keys of the editor (`inKeybindings` and its widgets').
-    pub(super) fn keybindings_editor_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn keybindings_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.keybindings_editor_focused(window) {
             return;
         }
@@ -662,8 +701,10 @@ impl Workbench {
 
     /// `DefineKeybindingWidget.define`: the widget takes the focus and records until Enter, Escape or a blur.
     pub(super) fn show_define_widget(&mut self, row: Option<(Entry, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let blink = Self::caret_blink_task(window, cx);
+        let caret_moved = cx.background_executor().now();
         let editor = &mut self.keybindings_editor;
-        editor.define = Some(Define { row, chords: Vec::new() });
+        editor.define = Some(Define { row, chords: Vec::new(), caret_moved, _blink: blink });
         let focus = editor.define_focus.clone();
         window.focus(&focus, cx);
         // `onBlur` cancels.
@@ -674,6 +715,7 @@ impl Workbench {
     fn record_define_chord(&mut self, chord: Chord, cx: &mut Context<Self>) {
         let Some(define) = self.keybindings_editor.define.as_mut() else { return };
         record_chord(&mut define.chords, chord);
+        define.caret_moved = cx.background_executor().now();
         cx.notify();
     }
 
@@ -690,6 +732,7 @@ impl Workbench {
             return self.hide_define(None, window, cx);
         }
         define.chords.clear();
+        define.caret_moved = cx.background_executor().now();
         cx.notify();
     }
 
@@ -790,13 +833,13 @@ impl Workbench {
         let Some(file) = self.keybindings.user_file.clone() else { return Err("no keybindings.json".into()) };
         let model_open = self.editors.model(files::user_data::SCHEME, &file).map(|model| model.is_dirty());
         if model_open == Some(true) {
-            return Err(DIRTY_FILE_ERROR.into());
+            return Err(crate::nls::localize_key(Some("vs/workbench/services/keybinding/common/keybindingEditing#errorKeybindingsFileDirty"), DIRTY_FILE_ERROR).into_owned());
         }
         let content = std::fs::read_to_string(&file).ok();
         let options = config::service::formatting_options(content.as_deref().unwrap_or_default(), &self.settings.lock().unwrap().configuration, &file);
         let edited = keybinding_editing::apply(content.as_deref(), &entry.row, change, &options)?;
         let written = config::service::write_user_data_file(&file, edited.as_bytes());
-        written.map_err(|error| format!("Error '{error}' while editing the keybinding. Please open 'keybindings.json' file and check for errors."))?;
+        written.map_err(|error| crate::nls::localize_args("vs/workbench/contrib/preferences/browser/keybindingsEditor#error", "Error '{0}' while editing the keybinding. Please open 'keybindings.json' file and check for errors.", &[&error.to_string()]))?;
         // The open editor's text model is the file's: it shows the edit.
         if model_open.is_some() {
             self.revert_text_file(files::user_data::SCHEME, &file, cx)?;
@@ -901,6 +944,7 @@ impl Workbench {
             Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => (self.settings_editor.modal_focus.clone(), self.settings_editor_pane(width, height, window, cx)),
             Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => self.profiles_editor_part(width, height, window, cx),
             Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => self.workspace_trust_editor_part(window, cx),
+            Some(super::modal_editor_group::APPEARANCE_EDITOR_PATH) => self.appearance_editor_part(window, cx),
             _ => (self.keybindings_editor.modal_focus.clone(), self.keybindings_editor_pane(width, height, window, cx).into_any_element()),
         };
         let measure = canvas(
@@ -929,14 +973,23 @@ impl Workbench {
         let viewport = window.viewport_size();
         let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
         let available_height = (window_height - TITLE_BAR_HEIGHT).max(0.);
-        let (width, height) = match self.keybindings_editor.maximized {
-            true => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
-            false => ((window_width * 0.8).min(MODAL_MAX_WIDTH), (available_height * 0.8).min(MODAL_MAX_HEIGHT)),
+        let compact_header = self.modal_compact_header();
+        let can_maximize = self.modal_can_maximize();
+        let header_height = if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. };
+        let (width, height) = match self.modal_fit_content_size() {
+            Some((content_width, content_height)) => {
+                let maximized_height = (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.);
+                let width = content_width.min(window_width).max(0.);
+                let height = (content_height + header_height + 2.).min(maximized_height).min(available_height);
+                (width, height)
+            }
+            None if can_maximize && self.keybindings_editor.maximized => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
+            None => ((window_width * 0.8).min(MODAL_MAX_WIDTH), (available_height * 0.8).min(MODAL_MAX_HEIGHT)),
         };
         let height = height.min(available_height);
         let left = ((window_width - width) / 2.).round();
         let top = ((window_height - height) / 2.).max(TITLE_BAR_HEIGHT).round();
-        let editor_height = height - 2. - MODAL_HEADER_HEIGHT - 1.;
+        let editor_height = height - 2. - header_height;
         let editor = editor(self, width - 2., editor_height, window, cx);
         // The editor actions see the context of the modal group's text editor. editor.contribution.ts
         // `enableInModalMode`: of the built-in editor title actions only a diff's Previous and Next Change and Reopen as Text.
@@ -946,12 +999,12 @@ impl Workbench {
         };
         let diff_actions: Vec<_> = diff_actions.into_iter().filter_map(|(order, action)| {
             let (title, command) = match order {
-                10. => ("Previous Change", "workbench.action.compareEditor.previousChange"),
-                11. => ("Next Change", "workbench.action.compareEditor.nextChange"),
-                16. => ("Reopen as Text", "workbench.action.reopenTextEditor"),
+                10. => (crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#navigate.prev.label"), "Previous Change").into_owned(), "workbench.action.compareEditor.previousChange"),
+                11. => (crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#navigate.next.label"), "Next Change").into_owned(), "workbench.action.compareEditor.nextChange"),
+                16. => (crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#reopenAsText"), "Reopen as Text").into_owned(), "workbench.action.reopenTextEditor"),
                 _ => return None,
             };
-            Some((order, title.to_string(), action.debug_selector(move || format!("modal-editor-action-{command}"))))
+            Some((order, title, action.debug_selector(move || format!("modal-editor-action-{command}"))))
         }).collect();
         let modal = div()
             .id("modal-editor")
@@ -994,8 +1047,10 @@ impl Workbench {
     }
 
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
-    fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn modal_header(&self, header: ModalHeader, context: crate::contextkey::KeyContext, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
+        let compact_header = self.modal_compact_header();
+        let can_maximize = self.modal_can_maximize();
         let can_move_to_editor_area = self.modal_can_move_to_editor_area();
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
         editor_actions.extend(diff_actions);
@@ -1015,27 +1070,35 @@ impl Workbench {
         let maximize_title = if self.keybindings_editor.maximized { "Restore Modal Editor" } else { "Maximize Modal Editor" };
         div()
             .id("modal-editor-header")
-            // modalEditorPart.css: 32px plus the 1px bottom border (content-box).
-            .h(px(MODAL_HEADER_HEIGHT + 1.))
+            // modalEditorPart.css: 32px plus 1px bottom border, or 40px without border in compact-header mode.
+            .h(px(if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. }))
             .flex_none()
             .flex()
             .items_center()
             .pl(px(10.))
             .pr(px(8.))
-            .bg(self.color("titleBar.activeBackground"))
+            .bg(self.color(if compact_header { "editor.background" } else { "titleBar.activeBackground" }))
             .text_color(foreground)
-            .border_b_1()
-            .border_color(self.theme.color("titleBar.border").unwrap_or(transparent()))
+            .when(!compact_header, |row| row.border_b_1().border_color(self.theme.color("titleBar.border").unwrap_or(transparent())))
             .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, _, cx| {
-                // A double click on the header toggles maximized.
-                if event.click_count() == 2 {
+                // A double click on the header toggles maximized when allowed.
+                if event.click_count() == 2 && workbench.modal_can_maximize() {
                     workbench.keybindings_editor.maximized = !workbench.keybindings_editor.maximized;
                     cx.notify();
                 }
             }))
             .map(|row| match header.resource {
                 Some(resource) => row.child(div().flex_1().min_w_0().flex().items_center().text_size(px(12.)).child(resource)),
-                None => row.child(self.icon(header.icon, 16., 16., foreground).mr(px(6.))).child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).truncate().child(header.title)),
+                None => row
+                    .when(!compact_header && !header.icon.is_empty(), |row| row.child(self.icon(header.icon, 16., 16., foreground).mr(px(6.))))
+                    .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).truncate().child(match header.title {
+                        "Settings" => crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesEditorInput#settingsEditor2InputName"), "Settings").into_owned(),
+                        "Keyboard Shortcuts" => crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/keybindingsEditorInput#keybindingsInputName"), "Keyboard Shortcuts").into_owned(),
+                        "Profiles" => crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#userDataProfiles"), "Profiles").into_owned(),
+                        "Edit Terminal Tab" => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#editTerminalTabTitle"), "Edit Terminal Tab").into_owned(),
+                        "Workspace Trust" => crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/workspaceTrustEditorInput#workspaceTrustEditorInputName"), "Workspace Trust").into_owned(),
+                        title => title.to_owned(),
+                    })),
             })
             // `ModalEditorEditorTitle`, then a separator and `ModalEditorTitle`, 4px apart; the separator only
             // follows editor actions.
@@ -1043,7 +1106,12 @@ impl Workbench {
                 if !header.json_command.is_empty() {
                     // preferences.contribution.ts: Open Keyboard Shortcuts (JSON) has no order, the others order 1.
                     let order = if header.json_command == "workbench.action.openGlobalKeybindingsFile" { 0. } else { 1. };
-                    editor_actions.push((order, header.json_title.to_string(), action("go-to-file", header.json_title, header.json_command, header.json_args)));
+                    let title = match header.json_command {
+                        "workbench.action.openGlobalKeybindingsFile" => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openGlobalKeybindingsFile"), "Open Keyboard Shortcuts (JSON)").into_owned(),
+                        "workbench.action.openSettingsJson" => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openSettingsJson"), "Open Settings (JSON)").into_owned(),
+                        _ => header.json_title.to_owned(),
+                    };
+                    editor_actions.push((order, title, action("go-to-file", header.json_title, header.json_command, header.json_args)));
                 }
                 // menuService.ts compareMenuItems: by order, then by title.
                 editor_actions.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| crate::command_palette::locale_compare(&a.1, &b.1)));
@@ -1051,13 +1119,13 @@ impl Workbench {
                 row.when(shown, |row| row.child(div().flex().items_center().gap(px(4.)).children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more))).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
             })
             .when(can_move_to_editor_area, |row| row.child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain", Vec::new())))
-            .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.)))
+            .when(can_maximize, |row| row.child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.))))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND, Vec::new()).ml(px(4.)))
     }
 
     /// modalEditorPart.ts `createEditorActions(MenuId.ModalEditorEditorTitle)`: the menu's `navigation` items with
     /// their orders, and a `...` with its other groups.
-    fn modal_editor_menu_actions(&self, args: &[Value], context: HashMap<String, Value>, foreground: gpui::Rgba, cx: &mut Context<Self>) -> (Vec<(f64, String, gpui::Stateful<gpui::Div>)>, Option<gpui::Stateful<gpui::Div>>) {
+    fn modal_editor_menu_actions(&self, args: &[Value], context: crate::contextkey::KeyContext, foreground: gpui::Rgba, cx: &mut Context<Self>) -> (Vec<(f64, String, gpui::Stateful<gpui::Div>)>, Option<gpui::Stateful<gpui::Div>>) {
         let menu = crate::menus::MenuId::ModalEditorEditorTitle;
         let mut buttons = Vec::new();
         for item in self.menus.iter().filter(|item| item.menu == menu && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
@@ -1086,7 +1154,7 @@ impl Workbench {
             .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-            .child(self.hover_target("modal-editor-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
+            .child(self.hover_target("modal-editor-more-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), super::hover::HoverOptions::mouse()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 workbench.show_context_menu_actions(secondary.clone(), &context, bounds.get(), args.clone(), window, cx);
@@ -1121,7 +1189,7 @@ impl Workbench {
         let editor = &self.keybindings_editor;
         let focused = editor.search_focus.is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.theme.color("settings.textInputBorder").or(self.theme.color("input.border")).unwrap_or(transparent()) };
-        let placeholder = if editor.recording { RECORDING_PLACEHOLDER } else { SEARCH_PLACEHOLDER };
+        let placeholder = if editor.recording { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#SearchKeybindings.KeybindingsSearchPlaceholder"), "Recording Keys. Press Escape to exit").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#SearchKeybindings.FullTextSearchPlaceholder"), "Type to search in keybindings").into_owned() };
         let has_value = !editor.search.value.is_empty();
         let foreground = self.foreground_or("icon.foreground");
         let toggle = |icon: &'static str, title: &'static str, command: &'static str, checked: bool| {
@@ -1160,7 +1228,7 @@ impl Workbench {
                         .bg(self.color("badge.background"))
                         .text_color(self.color("badge.foreground"))
                         .when_some(border, |badge, border| badge.border_1().border_color(border))
-                        .child("Recording Keys"),
+                        .child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#recording"), "Recording Keys").into_owned()),
                 )
             })
             .child(toggle("record-keys", "Record Keys", "keybindings.editor.recordSearchKeys", recording).on_click(cx.listener(|workbench, _, window, cx| {
@@ -1198,7 +1266,7 @@ impl Workbench {
             // The ibwrapper has no height, so the input is 4px padding, a 17px line and 4px tall at the box's top.
             .child(div().flex_1().h(px(25.)).pl(px(10.)).mr(px(if recording { 178. } else { 88. })).flex().text_size(px(14.)).child(self.input_text(
                 InputId::KeybindingsSearch,
-                InputLook { password: false, placeholder: Some(placeholder.into()), focused },
+                InputLook { password: false, placeholder: Some(placeholder), focused },
                 cx,
             )))
             .child(actions)
@@ -1231,7 +1299,7 @@ impl Workbench {
             .font_weight(FontWeight::BOLD)
             .bg(self.color("keybindingTable.headerBackground"))
             .child(div().w(px(columns[0])).pl(px(20.)))
-            .children(COLUMN_LABELS.into_iter().zip(&columns[1..]).map(|(title, width)| div().w(px(*width)).pl(px(10.)).truncate().child(title)));
+            .children(column_labels().into_iter().zip(&columns[1..]).map(|(title, width)| div().w(px(*width)).pl(px(10.)).truncate().child(title)));
         let rows = list(self.keybindings_editor.list.clone(), cx.processor(move |workbench: &mut Workbench, index: usize, window, cx| workbench.keybinding_row(index, columns, window, cx))).size_full();
         let mut sashes = Vec::new();
         let mut x = 0.;
@@ -1516,7 +1584,7 @@ impl Workbench {
                 cell.child(label)
                     .when(entry.matches.extension_id.is_some(), |cell| cell.child(highlighted(&extension.id, entry.matches.extension_id.as_deref().unwrap_or_default(), highlight)))
             }
-            source => highlighted(source.label().unwrap_or_default(), entry.matches.source.as_deref().unwrap_or_default(), highlight),
+            source => highlighted(&source.label().unwrap_or_default(), entry.matches.source.as_deref().unwrap_or_default(), highlight),
         }
     }
 
@@ -1534,20 +1602,23 @@ impl Workbench {
             true => 0,
             false => self.keybindings_editor.model.fetch(&format!("\"{value}\""), false).len(),
         };
-        let existing_text = match existing {
-            0 => None,
-            1 => Some("1 existing command has this keybinding".to_string()),
-            count => Some(format!("{count} existing commands have this keybinding")),
-        };
+        let existing_text = conflict_message(existing);
         let mut output = div().mt(px(10.)).w(px(DEFINE_WIDTH)).h(px(18.)).flex().justify_center().items_center();
         for (index, chord) in define.chords.iter().enumerate() {
             if index > 0 {
-                output = output.child("chord to");
+                output = output.child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingWidgets#defineKeybinding.chordsTo"), "chord to").into_owned());
             }
             output = output.child(div().mx(px(4.)).flex().children(chord.key_caps().into_iter().map(|label| self.key_cap(&label, false))));
         }
         let input_border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(transparent()) };
+        // keybindingWidgets.ts: the widget's KeybindingsSearchWidget is a centered native input, so its caret blinks
+        // after the recorded keys.
+        let since_moved = cx.background_executor().now().saturating_duration_since(define.caret_moved);
+        let caret_on = focused && self.native_caret_on(since_moved);
+        let foreground = self.foreground_or("input.foreground");
+        let caret = div().debug_selector(|| "define-keybinding-caret".into()).w(px(1.)).h(px(17.)).when(caret_on, |caret| caret.bg(foreground));
         let input = div()
+            .debug_selector(|| "define-keybinding-input".into())
             .mt(px(10.))
             .w(px(DEFINE_WIDTH))
             .h(px(30.))
@@ -1558,8 +1629,9 @@ impl Workbench {
             .bg(self.color("input.background"))
             .border_1()
             .border_color(input_border)
-            .text_color(self.foreground_or("input.foreground"))
-            .child(value.clone());
+            .text_color(foreground)
+            .child(value.clone())
+            .child(caret);
         let label = value.clone();
         div()
             .id("define-keybinding-widget")
@@ -1580,7 +1652,7 @@ impl Workbench {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .child(div().w(px(DEFINE_WIDTH)).line_height(px(18.)).flex().justify_center().child("Press desired key combination and then press ENTER."))
+            .child(div().w(px(DEFINE_WIDTH)).line_height(px(18.)).flex().justify_center().child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingWidgets#defineKeybinding.initial"), "Press desired key combination and then press ENTER.").into_owned()))
             .child(input)
             .child(output)
             .children(existing_text.map(|text| {
@@ -1604,8 +1676,8 @@ fn table_columns() -> SplitView {
 /// `_validateColumnResizeValue`: `parseInt` must give an integer from 0 to 100.
 fn column_resize_validation(value: &str) -> Option<String> {
     match parse_int(value) {
-        None if !value.is_empty() => Some("Please enter an integer.".into()),
-        Some(percentage) if !(0..=100).contains(&percentage) => Some("Please enter a number greater than 0 and less than or equal to 100.".into()),
+        None if !value.is_empty() => Some(crate::nls::localize_key(Some("vs/workbench/contrib/list/browser/tableColumnResizeQuickPick#table.column.resizeValue.invalidType"), "Please enter an integer.").into_owned()),
+        Some(percentage) if !(0..=100).contains(&percentage) => Some(crate::nls::localize_key(Some("vs/workbench/contrib/list/browser/tableColumnResizeQuickPick#table.column.resizeValue.invalidRange"), "Please enter a number greater than 0 and less than or equal to 100.").into_owned()),
         _ => None,
     }
 }

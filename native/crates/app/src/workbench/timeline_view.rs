@@ -62,9 +62,9 @@ pub struct TimelineView {
 /// What a title toolbar item runs.
 enum ToolbarRun {
     Command(String),
-    Menu(Vec<MenuAction>, HashMap<String, Value>),
+    Menu(Vec<MenuAction>, crate::contextkey::KeyContext),
     /// The "...": its menu takes the Views submenu while the view is merged with its container.
-    More(Vec<MenuAction>, HashMap<String, Value>),
+    More(Vec<MenuAction>, crate::contextkey::KeyContext),
 }
 
 impl TimelineView {
@@ -154,7 +154,7 @@ impl Workbench {
 
     /// The pane's context keys and timelineService.ts `updateHasProviderContext`; `timelineFocused` while the tree
     /// has focus.
-    pub(in crate::workbench) fn timeline_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn timeline_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if self.timeline.focus.is_focused(window) {
             context.insert("timelineFocused".into(), json!(true));
         }
@@ -406,7 +406,8 @@ impl Workbench {
         let now = now_ms();
         // Items without a label are named after their resource, so they are described by their time instead.
         let describe = |item: &TimelineItem| if item.label_from_resource || item.label.is_empty() { from_now_ago(item.timestamp, now) } else { item.label.clone() };
-        let label = format!("{} ({}) \u{2194} {} ({})", uri_basename(&older_uri), describe(older), uri_basename(&newer_uri), describe(newer));
+        let label =
+            crate::nls::localize_args("vs/workbench/contrib/timeline/browser/timelinePane#timeline.compareSelectedLabel", "{0} ({1}) ↔ {2} ({3})", &[&uri_basename(&older_uri), &describe(older), &uri_basename(&newer_uri), &describe(newer)]);
         self.execute_command("_workbench.diff", vec![older_uri, newer_uri, json!(label)], window, cx)
     }
 
@@ -415,43 +416,98 @@ impl Workbench {
     fn timeline_menus(&self) -> Vec<MenuItem> {
         let mut items: Vec<MenuItem> = self.menus.iter().filter(|item| matches!(item.menu, MenuId::TimelineTitle | MenuId::TimelineItemContext)).cloned().collect();
         let command = |id: &str, toggled: Option<Expr>| Entry::Command { id: id.to_string(), precondition: None, toggled: Toggled::when(toggled), alt: None };
-        let mut add = |menu, entry, title: &str, group: &str, order, when: Option<&str>| {
-            items.push(MenuItem { menu, entry, title: title.to_string(), group: group.to_string(), order, when: when.and_then(Expr::deserialize) });
+        let mut add = |menu, entry, title: String, group: &str, order, when: Option<&str>| {
+            items.push(MenuItem { menu, entry, title, group: group.to_string(), order, when: when.and_then(Expr::deserialize) });
         };
-        add(MenuId::TimelineTitle, command("timeline.refresh", None), "Refresh", "navigation", 99., None);
-        add(MenuId::TimelineTitle, command("timeline.toggleFollowActiveEditor", None), "Pin Current Timeline", "navigation", 98., Some("timelineFollowActiveEditor"));
-        add(MenuId::TimelineTitle, command("timeline.toggleFollowActiveEditor", None), "Unpin Current Timeline", "navigation", 98., Some("!timelineFollowActiveEditor"));
-        add(MenuId::TimelineTitle, Entry::Submenu { submenu: MenuId::TimelineFilterSubMenu, toggled: None }, "Filter Timeline", "navigation", 100., None);
-        add(MenuId::TimelineTitle, command("timeline.showWorkspaceTimeline", None), "Pin Workspace Timeline", "1_workspace", 0., Some("timelineHasWorkspaceProvider && !timelineForWorkspace"));
-        add(MenuId::TimelineItemContext, command("timeline.compareSelected", None), "Compare Selected", "3_compare", 0., Some("timelineCanCompareSelection"));
+        add(MenuId::TimelineTitle, command("timeline.refresh", None), crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#refresh"), "Refresh").into_owned(), "navigation", 99., None);
+        add(
+            MenuId::TimelineTitle,
+            command("timeline.toggleFollowActiveEditor", None),
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.toggleFollowActiveEditorCommand.follow"), "Pin Current Timeline").into_owned(),
+            "navigation",
+            98.,
+            Some("timelineFollowActiveEditor"),
+        );
+        add(
+            MenuId::TimelineTitle,
+            command("timeline.toggleFollowActiveEditor", None),
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.toggleFollowActiveEditorCommand.unfollow"), "Unpin Current Timeline").into_owned(),
+            "navigation",
+            98.,
+            Some("!timelineFollowActiveEditor"),
+        );
+        add(
+            MenuId::TimelineTitle,
+            Entry::Submenu { submenu: MenuId::TimelineFilterSubMenu, toggled: None },
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timeline.contribution#filterTimeline"), "Filter Timeline").into_owned(),
+            "navigation",
+            100.,
+            None,
+        );
+        add(
+            MenuId::TimelineTitle,
+            command("timeline.showWorkspaceTimeline", None),
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.showWorkspaceTimeline"), "Pin Workspace Timeline").into_owned(),
+            "1_workspace",
+            0.,
+            Some("timelineHasWorkspaceProvider && !timelineForWorkspace"),
+        );
+        add(
+            MenuId::TimelineItemContext,
+            command("timeline.compareSelected", None),
+            crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.compareSelected"), "Compare Selected").into_owned(),
+            "3_compare",
+            0.,
+            Some("timelineCanCompareSelection"),
+        );
         // localHistoryCommands.ts: the entry actions and the title's Find Entry to Restore.
         let single = "timelineItem == 'localHistory:item' && !listMultiSelection";
         let compare_with_selected = format!("{single} && localHistoryItemSelectedForCompare");
+        let reveal_label = if cfg!(target_os = "windows") {
+            crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/electron-browser/localHistoryCommands#revealInWindows"), "Reveal in File Explorer")
+        } else if cfg!(target_os = "macos") {
+            crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/electron-browser/localHistoryCommands#revealInMac"), "Reveal in Finder")
+        } else {
+            crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/electron-browser/localHistoryCommands#openContainer"), "Open Containing Folder")
+        };
         let reveal = format!("{single} && resourceScheme == 'file'");
         for (id, title, group, order, when) in [
-            ("compareWithFile", "Compare with File", "1_compare", 1., single),
-            ("compareWithPrevious", "Compare with Previous", "1_compare", 2., single),
-            ("compareWithSelected", "Compare with Selected", "2_compare_with", 1., &compare_with_selected),
-            ("selectForCompare", "Select for Compare", "2_compare_with", 2., single),
-            ("open", "Show Contents", "3_contents", 1., single),
-            ("restore", "Restore Contents", "3_contents", 2., single),
-            ("revealInOS", "Reveal in Finder", "4_reveal", 1., &reveal),
-            ("rename", "Rename", "5_edit", 1., single),
-            ("delete", "Delete", "5_edit", 2., "timelineItem == 'localHistory:item'"),
+            ("compareWithFile", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.compareWithFile"), "Compare with File").into_owned(), "1_compare", 1., single),
+            ("compareWithPrevious", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.compareWithPrevious"), "Compare with Previous").into_owned(), "1_compare", 2., single),
+            (
+                "compareWithSelected",
+                crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.compareWithSelected"), "Compare with Selected").into_owned(),
+                "2_compare_with",
+                1.,
+                &compare_with_selected,
+            ),
+            ("selectForCompare", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.selectForCompare"), "Select for Compare").into_owned(), "2_compare_with", 2., single),
+            ("open", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.open"), "Show Contents").into_owned(), "3_contents", 1., single),
+            ("restore", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.restore"), "Restore Contents").into_owned(), "3_contents", 2., single),
+            ("revealInOS", reveal_label.into_owned(), "4_reveal", 1., &reveal),
+            ("rename", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.rename"), "Rename").into_owned(), "5_edit", 1., single),
+            ("delete", crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.delete"), "Delete").into_owned(), "5_edit", 2., "timelineItem == 'localHistory:item'"),
         ] {
             add(MenuId::TimelineItemContext, command(&format!("workbench.action.localHistory.{id}"), None), title, group, order, Some(when));
         }
-        add(MenuId::TimelineTitle, command("workbench.action.localHistory.restoreViaPicker", None), "Local History: Find Entry to Restore...", "submenu", 1., Some("config.workbench.localHistory.enabled"));
+        add(
+            MenuId::TimelineTitle,
+            command("workbench.action.localHistory.restoreViaPicker", None),
+            crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.restoreViaPickerMenu"), "Local History: Find Entry to Restore...").into_owned(),
+            "submenu",
+            1.,
+            Some("config.workbench.localHistory.enabled"),
+        );
         for source in self.timeline.model.sources() {
             let excluded = JsRegex::new(&format!(r"\b{}\b", regex::escape(&source.id)), "").map(|regex| Expr::regex("timelineExcludeSources", regex).negate());
-            add(MenuId::TimelineFilterSubMenu, command(&format!("timeline.toggleExcludeSource:{}", source.id), excluded), &source.label, "navigation", 0., None);
+            add(MenuId::TimelineFilterSubMenu, command(&format!("timeline.toggleExcludeSource:{}", source.id), excluded), source.label.clone(), "navigation", 0., None);
         }
         items
     }
 
     /// The menus' context: the keybinding keys, `view`, and the `config.` keys their `when` clauses read, which
     /// upstream's context key service resolves from the configuration.
-    fn timeline_menu_context(&self, menus: &[MenuItem], window: &Window) -> HashMap<String, Value> {
+    fn timeline_menu_context(&self, menus: &[MenuItem], window: &Window) -> crate::contextkey::KeyContext {
         static CONFIG_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"config\.[\w.-]+").expect("valid pattern"));
         let mut context = self.key_context(window);
         context.insert("view".into(), json!(TIMELINE_VIEW_ID));
@@ -467,7 +523,7 @@ impl Workbench {
 
     /// `getItemContext`: the item's `timelineItem`, and the list selection keys set per item since they do not
     /// apply to an item outside the selection.
-    fn timeline_item_context(&self, item: &TimelineItem, mut context: HashMap<String, Value>) -> HashMap<String, Value> {
+    fn timeline_item_context(&self, item: &TimelineItem, mut context: crate::contextkey::KeyContext) -> crate::contextkey::KeyContext {
         let selection = self.timeline_multi_selection(item);
         if let Some(context_value) = &item.context_value {
             context.insert("timelineItem".into(), json!(context_value));
@@ -538,14 +594,15 @@ impl Workbench {
             .collect()
     }
 
-    /// A click on a row (listWidget.ts `MouseController`): Cmd toggles the row in the selection, Shift selects the
+    /// A click on a row (listWidget.ts `MouseController`): Cmd (Ctrl off macOS) toggles the row in the selection, Shift selects the
     /// range from the anchor, a plain click selects and opens it.
     fn click_timeline_row(&mut self, handle: &str, modifiers: Modifiers, click_count: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.timeline.focus.clone(), cx);
+        let multi_select = self.list_click_mode().multi_select(modifiers);
         let view = &mut self.timeline;
         view.focused = Some(handle.to_string());
         cx.notify();
-        if modifiers.platform {
+        if multi_select {
             match view.selected.iter().position(|selected| selected == handle) {
                 Some(index) => drop(view.selected.remove(index)),
                 None => view.selected.push(handle.to_string()),
@@ -572,7 +629,7 @@ impl Workbench {
 
     /// The tree's keys (listWidget.ts `KeyboardController`, listCommands.ts and the type navigation): arrows, Home,
     /// End and the page keys move the focus and the selection (Shift extends it), Enter opens, Escape clears the
-    /// selection, Cmd+A selects every row, a letter focuses the next row whose label starts with what was typed.
+    /// selection, Cmd+A (Ctrl+A off macOS) selects every row, a letter focuses the next row whose label starts with what was typed.
     fn timeline_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
@@ -611,7 +668,7 @@ impl Workbench {
                 self.timeline.selected.clear();
                 return cx.notify();
             }
-            "a" if modifiers.platform => {
+            "a" if super::explorer_actions::list_multi_select(modifiers) => {
                 cx.stop_propagation();
                 self.timeline.selected = handles;
                 return cx.notify();
@@ -730,7 +787,7 @@ impl Workbench {
         }
         let secondary_actions = menu_actions(&secondary, MenuId::TimelineTitle, &context);
         if !secondary_actions.is_empty() {
-            items.push((Some("ellipsis"), "More Actions...".into(), ToolbarRun::More(secondary_actions, context)));
+            items.push((Some("ellipsis"), crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned(), ToolbarRun::More(secondary_actions, context)));
         }
         items
     }
@@ -834,7 +891,7 @@ impl Workbench {
     /// A toolbar icon that shows `actions` as a menu below it (`DropdownMenuActionViewItem`); the view's "..." when
     /// `more`.
     #[allow(clippy::too_many_arguments, reason = "the menu, its context and arguments, and the icon")]
-    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: crate::contextkey::KeyContext, more: bool, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
         self.timeline_icon_button(icon, title, foreground).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -856,7 +913,7 @@ impl Workbench {
     }
 
     /// `getItemActions`: the `inline` group of `MenuId.TimelineItemContext` for the item, shown on hover.
-    fn timeline_inline_actions(&self, menus: &[MenuItem], item: &TimelineItem, context: HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+    fn timeline_inline_actions(&self, menus: &[MenuItem], item: &TimelineItem, context: crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let context = self.timeline_item_context(item, context);
         let inline: Vec<MenuItem> = menus.iter().filter(|menu| menu.menu == MenuId::TimelineItemContext && menu.group == "inline").cloned().collect();
         let args = self.timeline_item_args(item);
@@ -931,7 +988,14 @@ impl Workbench {
         self.timeline_row("timeline-load-more".into(), LOAD_MORE_HANDLE, selected, tree_focused)
             .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| workbench.click_timeline_row(LOAD_MORE_HANDLE, event.modifiers(), event.click_count(), window, cx)))
             .child(div().w(px(22.)).flex_none())
-            .child(if loading { "Loading..." } else { "Load more" })
+            .child(
+                if loading {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.loadingMore"), "Loading...")
+                } else {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/timeline/browser/timelinePane#timeline.loadMore"), "Load more")
+                }
+                .into_owned(),
+            )
             .when(page_on_scroll && !loading, |row| row.child(scrolled_to_end))
     }
 

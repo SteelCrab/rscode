@@ -94,7 +94,11 @@ impl Chord {
     }
 
     fn identity(&self) -> ([bool; 4], Option<usize>, usize) {
-        ([self.ctrl, self.shift, self.alt, self.meta], self.scan_code, if self.scan_code.is_some() { 0 } else { self.key })
+        (self.modifiers(), self.scan_code, if self.scan_code.is_some() { 0 } else { self.key })
+    }
+
+    pub(crate) fn modifiers(&self) -> [bool; 4] {
+        [self.ctrl, self.shift, self.alt, self.meta]
     }
 
     /// `isModifierKey`: such a chord cannot be dispatched in the keydown phase.
@@ -375,7 +379,13 @@ fn parse_chord(input: &str) -> (Option<Chord>, String) {
     if let Some(scan_code) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
         let key = SCAN_CODES.iter().find(|(name, _)| *name == scan_code).map(|(_, key)| *key);
         let scan_code = SCAN_CODE_INFO.iter().position(|(name, _)| name.to_lowercase() == scan_code);
-        return (key.map(|key| Chord { key, scan_code, ..chord }), remains);
+        // keybindingParser.ts: any scan code makes a `ScanCodeChord`, those with no US key code too (IntlRo, IntlYen).
+        let chord = match (key, scan_code) {
+            (key, Some(scan_code)) => Some(Chord { key: key.unwrap_or(0), scan_code: Some(scan_code), ..chord }),
+            (Some(key), None) => Some(Chord { key, scan_code: None, ..chord }),
+            (None, None) => None,
+        };
+        return (chord, remains);
     }
     chord.key = key_from_user_settings(&key);
     (Some(chord), remains)
@@ -514,6 +524,8 @@ pub struct Item {
     pub command: String,
     pub args: Option<Value>,
     pub when: Option<Expr>,
+    /// resolvedKeybindingItem.ts: only workbench defaults can register a repeat condition.
+    pub repeat: Option<&'static Expr>,
     pub is_default: bool,
     /// The extension that contributed a default keybinding (`extensionId`).
     pub extension: Option<ExtensionSource>,
@@ -545,7 +557,7 @@ impl Item {
         let bubble = command.starts_with('^');
         let command = command.strip_prefix('^').unwrap_or(command).to_string();
         let chords = dispatchable(&keybinding);
-        Item { keybinding, chords, bubble, command, args, when, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
+        Item { keybinding, chords, bubble, command, args, when, repeat: None, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
     }
 
     /// keybindingResolver.ts `printSourceExplanation`.
@@ -708,24 +720,42 @@ impl Resolver {
         }
     }
 
+    #[cfg(test)]
     pub fn resolve(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord) -> Resolution {
-        self.resolve_logged(context, current_chords, keypress, &mut Vec::new())
+        self.resolve_logged(context, current_chords, keypress, None, &mut Vec::new()).0
     }
 
-    /// `resolve`, pushing the lines of Keyboard Shortcuts Troubleshooting to `log`.
-    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, log: &mut Vec<String>) -> Resolution {
-        let Some(pressed) = current_chords.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
-            return Resolution::NoMatchingKb;
+    /// abstractKeybindingService.ts `_resolve`: the winning rule matters even for a chord prefix. A user's or an
+    /// extension's binding wins over a repeat. Resolve the saved prefix anew in the current context.
+    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, repeat: Option<&[Chord]>, log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
+        let resolve = |prefix: &[Chord], log: &mut Vec<String>| {
+            let Some(pressed) = prefix.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
+                return (Resolution::NoMatchingKb, None);
+            };
+            self.resolve_item(context, &pressed, log)
         };
-        self.resolve_dispatch(context, &pressed, log)
+        let result = resolve(current_chords, log);
+        if let Some(prefix) = repeat
+            && result.1.is_none_or(|item| item.is_default && item.extension.is_none())
+        {
+            let repeated = resolve(prefix, log);
+            if matches!(repeated.0, Resolution::KbFound { .. }) && repeated.1.and_then(|item| item.repeat).is_some_and(|expr| expr.evaluate(context)) {
+                return repeated;
+            }
+        }
+        result
+    }
+
+    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
+        self.resolve_item(context, pressed, log).0
     }
 
     /// keybindingResolver.ts `resolve` of the dispatch strings pressed so far, the last one included.
-    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
+    fn resolve_item(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
         log.push(format!("| Resolving {}", pressed.join(",")));
         let Some(candidates) = self.map.get(&pressed[0]) else {
             log.push("\\ No keybinding entries.".into());
-            return Resolution::NoMatchingKb;
+            return (Resolution::NoMatchingKb, None);
         };
         let candidates: Vec<usize> = candidates
             .iter()
@@ -738,17 +768,17 @@ impl Resolver {
         let entries = candidates.len();
         let Some(index) = candidates.into_iter().rev().find(|&index| self.keybindings[index].when.as_ref().is_none_or(|when| when.evaluate(context))) else {
             log.push(format!("\\ From {entries} keybinding entries, no when clauses matched the context."));
-            return Resolution::NoMatchingKb;
+            return (Resolution::NoMatchingKb, None);
         };
         let item = &self.keybindings[index];
         let explanation = format!("when: {}, source: {}", item.when.as_ref().map_or("no when condition".into(), Expr::serialize), item.source_explanation());
         let chord_count = self.dispatch[index].len();
         if pressed.len() < chord_count {
             log.push(format!("\\ From {entries} keybinding entries, awaiting {} more chord(s), {explanation}.", chord_count - pressed.len()));
-            return Resolution::MoreChordsNeeded;
+            return (Resolution::MoreChordsNeeded, Some(item));
         }
         log.push(format!("\\ From {entries} keybinding entries, matched {}, {explanation}.", item.command));
-        Resolution::KbFound { command: item.command.clone(), args: item.args.clone(), bubble: item.bubble }
+        (Resolution::KbFound { command: item.command.clone(), args: item.args.clone(), bubble: item.bubble }, Some(item))
     }
 }
 
@@ -876,11 +906,19 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
     let system_wide = rule.get("systemWide") == Some(&Value::Bool(true));
     let source_key = (!is_default).then(|| key.to_string());
     let when_text = rule.get("when").and_then(Value::as_str).filter(|_| is_default).map(str::to_string);
-    Some(Item { system_wide, source_key, when_text, ..Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, is_default) })
+    // editorActions.ts registers ChordRepeatContext on these eight defaults. The keybindings export omits it.
+    static GROUP_REPEAT: std::sync::LazyLock<Expr> = std::sync::LazyLock::new(|| {
+        Expr::deserialize("(!inputFocus || textInputFocus) && !terminalFocus && !inChatQuestionCarousel && !suggestWidgetVisible && !inlineSuggestionVisible && !parameterHintsVisible").unwrap()
+    });
+    let repeat = (is_default && matches!(command,
+        "workbench.action.focusLeftGroup" | "workbench.action.focusRightGroup" | "workbench.action.focusAboveGroup" | "workbench.action.focusBelowGroup" |
+        "workbench.action.moveActiveEditorGroupLeft" | "workbench.action.moveActiveEditorGroupRight" | "workbench.action.moveActiveEditorGroupUp" | "workbench.action.moveActiveEditorGroupDown"
+    )).then(|| &*GROUP_REPEAT);
+    Some(Item { system_wide, source_key, when_text, repeat, ..Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, is_default) })
 }
 
 /// The workbench's default keybindings on `os`: the reference's own `--export-default-keybindings` output without the
-/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/default-keybindings). Rows
+/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/generate/default-keybindings). Rows
 /// without a weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
 fn default_table(os: Os) -> &'static str {
     match os {
@@ -913,6 +951,10 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let mut items = Vec::new();
     let mut weighted = Vec::new();
     for row in &rows {
+        // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
+        if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
+            continue;
+        }
         let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),
@@ -986,7 +1028,7 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {
         if let Some(reject) = contributed_keybinding_reject(rule) {
-            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("Invalid `contributes.keybindings`: {reject}"));
+            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#invalid.keybindings", "Invalid `contributes.{0}`: {1}", &["keybindings", &reject]));
             continue;
         }
         let platform = rule.get(platform_key).and_then(Value::as_str).filter(|key| !key.is_empty());
@@ -1006,13 +1048,13 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
 /// keybindingService.ts `isValidContributedKeyBinding`: why the rule is rejected.
 fn contributed_keybinding_reject(rule: &Value) -> Option<String> {
     if !crate::contextkey::truthy(Some(rule)) {
-        return Some("expected non-empty value.".into());
+        return Some(crate::nls::localize_key(Some("vs/workbench/services/keybinding/browser/keybindingService#nonempty"), "expected non-empty value.").into_owned());
     }
     if !rule["command"].is_string() {
-        return Some("property `command` is mandatory and must be of type `string`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#requirestring", "property `{0}` is mandatory and must be of type `string`", &["command"]));
     }
     let wrong = ["key", "when", "mac", "linux", "win"].into_iter().find(|key| crate::contextkey::truthy(rule.get(key)) && !rule[key].is_string())?;
-    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
+    Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#optstring", "property `{0}` can be omitted or must be of type `string`", &[wrong]))
 }
 
 /// The `enablement` of every contributed command, the precondition `MenuRegistry.getCommand` gives.

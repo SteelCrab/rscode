@@ -117,6 +117,11 @@ enum RefreshState {
     Hidden {
         refresh_rate: Duration,
     },
+    /// Visible, its timer stopped after a tick that showed nothing; the next
+    /// frame demand starts a frame and the timer (`resume_refresh_loop`).
+    Parked {
+        refresh_rate: Duration,
+    },
     PeriodicRefresh {
         refresh_rate: Duration,
         event_loop_token: RegistrationToken,
@@ -125,7 +130,7 @@ enum RefreshState {
 
 #[derive(Debug)]
 #[non_exhaustive]
-enum EventHandlerError {
+pub(crate) enum EventHandlerError {
     XCBConnectionError(ConnectionError),
     XIMClientError(xim::ClientError),
 }
@@ -245,10 +250,10 @@ pub(crate) struct X11ClientState {
 }
 
 #[derive(Clone)]
-pub(crate) struct X11ClientStatePtr(pub(super) Weak<RefCell<X11ClientState>>);
+pub(crate) struct X11ClientStatePtr(pub(crate) Weak<RefCell<X11ClientState>>);
 
 impl X11ClientStatePtr {
-    pub(super) fn get_client(&self) -> Option<X11Client> {
+    pub(crate) fn get_client(&self) -> Option<X11Client> {
         self.0.upgrade().map(X11Client)
     }
 
@@ -572,6 +577,11 @@ impl X11Connection {
 pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
+    /// Runs a parked window's refresh timer again (`RefreshState::Parked`).
+    pub(crate) fn resume_refresh_loop(&self, x_window: xproto::Window) {
+        self.0.borrow_mut().resume_refresh_loop_state(x_window);
+    }
+
     fn register_sources(
         &self,
         handle: &LoopHandle<'static, ()>,
@@ -657,7 +667,7 @@ impl X11Client {
         self.0.borrow().graphical_environment.clone()
     }
 
-    fn process_x11_events(&self, xcb_connection: &XCBConnection) -> Result<(), EventHandlerError> {
+    pub(crate) fn process_x11_events(&self, xcb_connection: &XCBConnection) -> Result<(), EventHandlerError> {
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = FxHashSet::default();
@@ -1763,6 +1773,7 @@ impl X11Client {
             parent_window,
             supports_xinput_gestures,
             is_bgr,
+            state.loop_handle.clone(),
         )?;
         check_reply(
             || "Failed to set XdndAware property",
@@ -2039,8 +2050,13 @@ impl X11ClientState {
         match (is_visible, window_ref.refresh_state.take()) {
             (false, refresh_state @ Some(RefreshState::Hidden { .. }))
             | (false, refresh_state @ None)
-            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. })) => {
+            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. }))
+            | (true, refresh_state @ Some(RefreshState::Parked { .. })) => {
                 window_ref.refresh_state = refresh_state;
+            }
+            (false, Some(RefreshState::Parked { refresh_rate })) => {
+                window_ref.frame_demand.set_period(None);
+                window_ref.refresh_state = Some(RefreshState::Hidden { refresh_rate });
             }
             (
                 false,
@@ -2050,6 +2066,7 @@ impl X11ClientState {
                 }),
             ) => {
                 self.loop_handle.remove(event_loop_token);
+                window_ref.frame_demand.set_period(None);
                 window_ref.refresh_state = Some(RefreshState::Hidden { refresh_rate });
             }
             (true, Some(RefreshState::Hidden { refresh_rate })) => {
@@ -2057,6 +2074,7 @@ impl X11ClientState {
                 let Some(window_ref) = self.windows.get_mut(&x_window) else {
                     return;
                 };
+                window_ref.frame_demand.set_period(Some(refresh_rate));
                 window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
                     refresh_rate,
                     event_loop_token,
@@ -2103,6 +2121,7 @@ impl X11ClientState {
                 let Some(window_ref) = self.windows.get_mut(&x_window) else {
                     return;
                 };
+                window_ref.frame_demand.set_period(Some(refresh_rate));
                 window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
                     refresh_rate,
                     event_loop_token,
@@ -2117,19 +2136,33 @@ impl X11ClientState {
         x_window: xproto::Window,
         refresh_rate: Duration,
     ) -> RegistrationToken {
+        self.start_refresh_loop_from(x_window, refresh_rate, calloop::timer::Timer::immediate())
+    }
+
+    /// The refresh timer of `x_window`, its first tick at `first`. A tick that
+    /// showed nothing parks it (`FrameDemand::may_park`).
+    #[must_use]
+    fn start_refresh_loop_from(
+        &self,
+        x_window: xproto::Window,
+        refresh_rate: Duration,
+        first: calloop::timer::Timer,
+    ) -> RegistrationToken {
         self.loop_handle
-            .insert_source(calloop::timer::Timer::immediate(), {
+            .insert_source(first, {
                 let this = self.this.clone();
                 move |mut instant, (), _| {
                     let Some(client) = this.get_client() else {
                         return calloop::timer::TimeoutAction::Drop;
                     };
+                    let mut tick = None;
                     let xcb_connection = {
                         let mut state = client.0.borrow_mut();
                         let xcb_connection = state.xcb_connection.clone();
                         if let Some(window) = state.windows.get_mut(&x_window) {
                             let window = window.window.clone();
                             drop(state);
+                            tick = Some((window.frame_demand.begin_tick(), window.clone()));
                             window.refresh(RequestFrameOptions {
                                 require_presentation: false,
                                 force_render: false,
@@ -2141,6 +2174,24 @@ impl X11ClientState {
                     };
                     client.process_x11_events(&xcb_connection).log_err();
 
+                    // Nothing shown and nothing asked for for a few ticks: park until the next
+                    // frame demand. A frame left to redo after a device recovery
+                    // keeps the timer.
+                    if let Some((tick, window)) = tick
+                        && window.frame_demand.may_park(tick)
+                        && !window.has_frame_to_redo()
+                    {
+                        let mut state = client.0.borrow_mut();
+                        if let Some(window_ref) = state.windows.get_mut(&x_window)
+                            && let Some(RefreshState::PeriodicRefresh { refresh_rate, .. }) =
+                                window_ref.refresh_state
+                        {
+                            window_ref.refresh_state = Some(RefreshState::Parked { refresh_rate });
+                            window_ref.frame_demand.set_parked(true);
+                            return calloop::timer::TimeoutAction::Drop;
+                        }
+                    }
+
                     // Take into account that some frames have been skipped
                     let now = Instant::now();
                     while instant < now {
@@ -2150,6 +2201,27 @@ impl X11ClientState {
                 }
             })
             .expect("Failed to initialize window refresh timer")
+    }
+
+    /// Runs a parked window's refresh timer again, its next tick one period
+    /// from now: the caller starts the frame the demand asked for.
+    fn resume_refresh_loop_state(&mut self, x_window: xproto::Window) {
+        let Some(window_ref) = self.windows.get_mut(&x_window) else {
+            return;
+        };
+        let Some(RefreshState::Parked { refresh_rate }) = window_ref.refresh_state else {
+            return;
+        };
+        let first = calloop::timer::Timer::from_deadline(Instant::now() + refresh_rate);
+        let event_loop_token = self.start_refresh_loop_from(x_window, refresh_rate, first);
+        let Some(window_ref) = self.windows.get_mut(&x_window) else {
+            return;
+        };
+        window_ref.frame_demand.set_parked(false);
+        window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
+            refresh_rate,
+            event_loop_token,
+        });
     }
 
     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {

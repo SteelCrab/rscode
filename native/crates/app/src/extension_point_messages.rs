@@ -1,6 +1,7 @@
 //! The collector messages of the extension points whose workbench handler only validates: the port has no other
 //! use for their values in the window, or reads them elsewhere.
 
+use crate::nls::localize_key;
 use std::path::{Path, PathBuf};
 
 use exthost::scan::ScannedExtension;
@@ -67,23 +68,23 @@ fn semantic_token_types_and_modifiers(extensions: &[ScannedExtension], point: &s
         let Some(value) = extension.description["contributes"].get(point) else { continue };
         let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
         let Some(contributions) = value.as_array() else {
-            return report(format!("'configuration.{name}' must be an array"));
+            return report(if point == "semanticTokenTypes" { localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenTypeConfiguration"), "'configuration.semanticTokenType' must be an array") } else { localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenModifierConfiguration"), "'configuration.semanticTokenModifier' must be an array") }.into_owned());
         };
         for contribution in contributions {
             let Some(id) = contribution["id"].as_str().filter(|id| !id.is_empty()) else {
-                report(format!("'configuration.{name}.id' must be defined and can not be empty"));
+                report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.id", "'configuration.{0}.id' must be defined and can not be empty", &[name]));
                 continue;
             };
             if !id_pattern.is_match(id) {
-                report(format!("'configuration.{name}.id' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.id.format", "'configuration.{0}.id' must follow the pattern letterOrDigit[-_letterOrDigit]*", &[name]));
                 continue;
             }
             if contribution["superType"].as_str().is_some_and(|super_type| !super_type.is_empty() && !id_pattern.is_match(super_type)) {
-                report(format!("'configuration.{name}.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.superType.format", "'configuration.{0}.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*", &[name]));
                 continue;
             }
             if !contribution["description"].is_string() {
-                report(format!("'configuration.{name}.description' must be defined and can not be empty"));
+                report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.description", "'configuration.{0}.description' must be defined and can not be empty", &[name]));
             }
         }
     }
@@ -96,25 +97,25 @@ fn semantic_token_scopes(extensions: &[ScannedExtension]) {
         let Some(value) = extension.description["contributes"].get("semanticTokenScopes") else { continue };
         let report = |message: &str| crate::perf::extension_point_message(&extension.id, Severity::Error, message.into());
         let Some(contributions) = value.as_array() else {
-            return report("'configuration.semanticTokenScopes' must be an array");
+            return report(&localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenScopes.configuration"), "'configuration.semanticTokenScopes' must be an array"));
         };
         for contribution in contributions {
             let language = &contribution["language"];
             if truthy(Some(language)) && !language.is_string() {
-                report("'configuration.semanticTokenScopes.language' must be a string");
+                report(&localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenScopes.language"), "'configuration.semanticTokenScopes.language' must be a string"));
                 continue;
             }
             let scopes: Vec<&Value> = match &contribution["scopes"] {
                 Value::Object(map) => map.values().collect(),
                 Value::Array(items) => items.iter().collect(),
                 _ => {
-                    report("'configuration.semanticTokenScopes.scopes' must be defined as an object");
+                    report(&localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenScopes.scopes"), "'configuration.semanticTokenScopes.scopes' must be defined as an object"));
                     continue;
                 }
             };
             for tm_scopes in scopes {
                 if !tm_scopes.as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string)) {
-                    report("'configuration.semanticTokenScopes.scopes' values must be an array of strings");
+                    report(&localize_key(Some("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.semanticTokenScopes.scopes.value"), "'configuration.semanticTokenScopes.scopes' values must be an array of strings"));
                 }
             }
         }
@@ -128,32 +129,33 @@ fn colors(extensions: &[ScannedExtension]) {
         let Some(value) = extension.description["contributes"].get("colors") else { continue };
         let report = |message: &str| crate::perf::extension_point_message(&extension.id, Severity::Error, message.into());
         let Some(contributions) = value.as_array() else {
-            return report("'configuration.colors' must be a array");
+            return report(&localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.colorConfiguration"), "'configuration.colors' must be a array"));
         };
         for contribution in contributions {
             let Some(id) = contribution["id"].as_str().filter(|id| !id.is_empty()) else {
-                return report("'configuration.colors.id' must be defined and can not be empty");
+                return report(&localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.id"), "'configuration.colors.id' must be defined and can not be empty"));
             };
             if !id_pattern.is_match(id) {
-                return report("'configuration.colors.id' must only contain letters, digits and dots and can not start with a dot");
+                return report(&localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.id.format"), "'configuration.colors.id' must only contain letters, digits and dots and can not start with a dot"));
             }
             if !contribution["description"].is_string() {
-                return report("'configuration.colors.description' must be defined and can not be empty");
+                return report(&localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.description"), "'configuration.colors.description' must be defined and can not be empty"));
             }
             let defaults = &contribution["defaults"];
             let (Some(light), Some(dark)) = (defaults["light"].as_str(), defaults["dark"].as_str()) else {
-                return report("'configuration.colors.defaults' must be defined and must contain 'light' and 'dark'");
+                return report(&localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.defaults"), "'configuration.colors.defaults' must be defined and must contain 'light' and 'dark'"));
             };
-            for (key, name) in [("highContrast", "configuration.colors.defaults.highContrast"), ("highContrastLight", "configuration.colors.defaults.highContrastLight")] {
+            for key in ["highContrast", "highContrastLight"] {
                 if truthy(Some(&defaults[key])) && !defaults[key].is_string() {
-                    return report(&format!("If defined, '{name}' must be a string."));
+                    let message = if key == "highContrast" { localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.defaults.highContrast"), "If defined, 'configuration.colors.defaults.highContrast' must be a string.") } else { localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#invalid.defaults.highContrastLight"), "If defined, 'configuration.colors.defaults.highContrastLight' must be a string.") };
+                    return report(&message);
                 }
             }
             let high_contrast = defaults["highContrast"].as_str().unwrap_or(dark);
             let high_contrast_light = defaults["highContrastLight"].as_str().unwrap_or(light);
             for (value, name) in [(light, "light"), (dark, "dark"), (high_contrast, "highContrast"), (high_contrast_light, "highContrastLight")] {
                 if value.is_empty() {
-                    report(&format!("configuration.colors.defaults.{name} must be either a color value in hex (#RRGGBB[AA] or #RGB[A]) or the identifier of a themable color which provides the default."));
+                    report(&crate::nls::localize_args("vs/workbench/services/themes/common/colorExtensionPoint#invalid.default.colorType", "{0} must be either a color value in hex (#RRGGBB[AA] or #RGB[A]) or the identifier of a themable color which provides the default.", &[&format!("configuration.colors.defaults.{name}")]));
                 }
             }
         }
@@ -170,31 +172,31 @@ fn icons(extensions: &[ScannedExtension]) {
         let contributions: Vec<(String, &Value)> = match value {
             Value::Object(map) => map.iter().map(|(id, contribution)| (id.clone(), contribution)).collect(),
             Value::Array(items) => items.iter().enumerate().map(|(index, contribution)| (index.to_string(), contribution)).collect(),
-            _ => return report(Severity::Error, "'configuration.icons' must be an object with the icon names as properties.".into()),
+            _ => return report(Severity::Error, localize_key(Some("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.configuration"), "'configuration.icons' must be an object with the icon names as properties.").into_owned()),
         };
         for (id, contribution) in contributions {
             if !id_pattern.is_match(&id) {
-                return report(Severity::Error, "'configuration.icons' keys represent the icon id and can only contain letter, digits and minuses. They need to consist of at least two segments in the form `component-iconname`.".into());
+                return report(Severity::Error, localize_key(Some("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.id.format"), "'configuration.icons' keys represent the icon id and can only contain letter, digits and minuses. They need to consist of at least two segments in the form `component-iconname`.").into_owned());
             }
             if contribution["description"].as_str().is_none_or(str::is_empty) {
-                return report(Severity::Error, "'configuration.icons.description' must be defined and can not be empty".into());
+                return report(Severity::Error, localize_key(Some("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.description"), "'configuration.icons.description' must be defined and can not be empty").into_owned());
             }
             let default = &contribution["default"];
             if default.is_string() {
                 continue;
             }
             let (Some(font_path), true) = (default["fontPath"].as_str(), default["fontCharacter"].is_string()) else {
-                report(Severity::Error, "'configuration.icons.default' must be either a reference to the id of an other theme icon (string) or a icon definition (object) with properties `fontPath` and `fontCharacter`.".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.default"), "'configuration.icons.default' must be either a reference to the id of an other theme icon (string) or a icon definition (object) with properties `fontPath` and `fontCharacter`.").into_owned());
                 continue;
             };
             let file_extension = Path::new(font_path).extension().map_or(String::new(), |extension| extension.to_string_lossy().into_owned());
             if !["ttf", "woff", "woff2"].contains(&file_extension.as_str()) {
-                return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` to have file extension 'woff', woff2' or 'ttf', is '{file_extension}'."));
+                return report(Severity::Warning, crate::nls::localize_args("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.default.fontPath.extension", "Expected `contributes.icons.default.fontPath` to have file extension 'woff', woff2' or 'ttf', is '{0}'.", &[&file_extension]));
             }
             let location = join_path(&extension.location, font_path);
             if !location.starts_with(&extension.location) {
                 // Upstream's message uses `{0}` twice, so the font path stands in for the extension's folder.
-                return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", uri_path(&location)));
+                return report(Severity::Warning, crate::nls::localize_args("vs/workbench/services/themes/common/iconExtensionPoint#invalid.icons.default.fontPath.path", "Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", &[&uri_path(&location)]));
             }
         }
     }
@@ -206,17 +208,17 @@ fn json_validation(extensions: &[ScannedExtension]) {
         let Some(value) = extension.description["contributes"].get("jsonValidation") else { continue };
         let report = |severity, message| crate::perf::extension_point_message(&extension.id, severity, message);
         let Some(entries) = value.as_array() else {
-            report(Severity::Error, "'configuration.jsonValidation' must be a array".into());
+            report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.jsonValidation"), "'configuration.jsonValidation' must be a array").into_owned());
             return;
         };
         for entry in entries {
             let file_match = &entry["fileMatch"];
             if !file_match.is_string() && !file_match.as_array().is_some_and(|patterns| patterns.iter().all(Value::is_string)) {
-                report(Severity::Error, "'configuration.jsonValidation.fileMatch' must be defined as a string or an array of strings.".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.fileMatch"), "'configuration.jsonValidation.fileMatch' must be defined as a string or an array of strings.").into_owned());
                 continue;
             }
             let Some(url) = entry["url"].as_str() else {
-                report(Severity::Error, "'configuration.jsonValidation.url' must be a URL or relative path".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.url"), "'configuration.jsonValidation.url' must be a URL or relative path").into_owned());
                 continue;
             };
             if url.starts_with("./") {
@@ -225,7 +227,7 @@ fn json_validation(extensions: &[ScannedExtension]) {
                     report(Severity::Warning, outside_message("jsonValidation", &location, &extension.location));
                 }
             } else if !has_scheme(url) {
-                report(Severity::Error, "'configuration.jsonValidation.url' must be an absolute URL or start with './'  to reference schemas located in the extension.".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.url.schema"), "'configuration.jsonValidation.url' must be an absolute URL or start with './'  to reference schemas located in the extension.").into_owned());
             }
         }
     }
@@ -237,12 +239,12 @@ fn json_validation_registry(extensions: &[ScannedExtension]) {
         let Some(value) = extension.description["contributes"].get("jsonValidationRegistry") else { continue };
         let report = |severity, message| crate::perf::extension_point_message(&extension.id, severity, message);
         let Some(catalogs) = value.as_array() else {
-            report(Severity::Error, "'configuration.jsonValidationRegistry' must be an array".into());
+            report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.jsonValidationRegistry"), "'configuration.jsonValidationRegistry' must be an array").into_owned());
             continue;
         };
         for catalog in catalogs {
             let Some(url) = catalog["url"].as_str() else {
-                report(Severity::Error, "'configuration.jsonValidationRegistry.url' must be a URI or relative path".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.jsonValidationRegistry.url"), "'configuration.jsonValidationRegistry.url' must be a URI or relative path").into_owned());
                 continue;
             };
             if url.starts_with("./") {
@@ -251,7 +253,7 @@ fn json_validation_registry(extensions: &[ScannedExtension]) {
                     report(Severity::Warning, outside_message("jsonValidationRegistry", &location, &extension.location));
                 }
             } else if !has_scheme(url) {
-                report(Severity::Error, "'configuration.jsonValidationRegistry.url' must be an absolute URI or start with './' to reference a registry located in the extension.".into());
+                report(Severity::Error, localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.jsonValidationRegistry.schema"), "'configuration.jsonValidationRegistry.url' must be an absolute URI or start with './' to reference a registry located in the extension.").into_owned());
             }
         }
     }
@@ -259,7 +261,12 @@ fn json_validation_registry(extensions: &[ScannedExtension]) {
 
 fn outside_message(point: &str, location: &Path, extension_location: &Path) -> String {
     let location = crate::editor_history::file_uri_string(location);
-    format!("Expected `contributes.{point}.url` ({location}) to be included inside extension's folder ({}). This might make the extension non-portable.", uri_path(extension_location))
+    let folder = uri_path(extension_location);
+    if point == "jsonValidation" {
+        crate::nls::localize_args("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.path.1", "Expected `contributes.{0}.url` ({1}) to be included inside extension's folder ({2}). This might make the extension non-portable.", &[point, &location, &folder])
+    } else {
+        crate::nls::localize_args("vs/workbench/api/common/jsonValidationExtensionPoint#invalid.jsonValidationRegistry.path", "Expected `contributes.{0}.url` ({1}) to be included inside extension's folder ({2}). This might make the extension non-portable.", &[point, &location, &folder])
+    }
 }
 
 /// A location as upstream's messages show `uri.path`: `/`-separated on Windows too.

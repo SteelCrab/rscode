@@ -2,22 +2,22 @@
 
 This file is the map of RSCode: what is where, why, and which rules hold everywhere. Read it before the first change. It does not explain how each module works: the module's own `//!` header does that, and [docs/](docs/README.md) has one file per large area.
 
-The file names code as a path plus a symbol, never a line number: `app/src/main.rs::open_window` is the word `open_window` in `native/crates/app/src/main.rs`. A path starts at the repo root or at a crate of `native/crates`. If a cited path or symbol is gone, `bun port/tools/docs-check.ts` fails.
+The file names code as a path plus a symbol, never a line number: `app/src/main.rs::open_window` is the word `open_window` in `native/crates/app/src/main.rs`. A path starts at the repo root or at a crate of `native/crates`. If a cited path or symbol is gone, `bun port/tools/ci/docs-check.ts` fails.
 
 ## What the app is
 
-RSCode is VS Code 1.150.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
+RSCode is VS Code 1.151.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
 
 The port is 1:1. Each Rust module follows a named upstream file and ports its behavior and its tests. The module header names that file, so the upstream source is the specification. A deliberate difference is a decision in `port/notes.md`.
 
-Upstream VS Code is a checkout of the `1.150.0` tag in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
+Upstream VS Code is a checkout of the `1.151.0` release in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
 
 ## Process model
 
 One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `rscode`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
 
 - The CLI. `bin/<applicationName>` starts the binary with `ELECTRON_RUN_AS_NODE=1`, and `app/src/cli.rs::main` handles the command line as upstream's `cli.ts` does. Extension commands (`--install-extension`) run in that process (`app/src/cli_process.rs`). Other command lines start the app.
-- The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over `<user data>/<version>-main.sock` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.
+- The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over the socket named by `app/src/launch.rs::socket_path` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.
 - The update helper. `app/src/update/install.rs::apply_update` waits for the app to quit, replaces the bundle and starts the app again. `app/src/update.rs` finds and downloads the update.
 
 Each window has its own child processes:
@@ -88,7 +88,7 @@ To find the code of an upstream folder, search the Units table of the ledger: `r
 
 Code that calls an OS API sits in a file named after the OS, beside the portable module that uses it: `app/src/power/macos.rs` and `app/src/power/windows.rs` under `app/src/power.rs`, and the same for `app/src/file_dialog`, `app/src/keyboard_layout`, `app/src/policy`, `app/src/system_wide_keybindings`, `app/src/webview` and `exthost/src/request`. A module whose code for one OS is short keeps it inline: `app/src/dialog.rs` has files for Linux and Windows only, `exthost/src/main_thread_secret_state.rs` for Windows only. The pty is `app/src/terminal/pty.rs` on Unix and `app/src/terminal/pty/conpty.rs` on Windows. `app/src/win32.rs` and `app/src/x11.rs` hold shared helpers. [docs/platform.md](docs/platform.md) has the table of what lives where. The portable module selects the file with `cfg(target_os)` and gives every OS the same functions.
 
-**Invariant:** `unsafe` code is allowed only in this glue: FFI to the OS, the pty and the web views. The full list is the inventory in [docs/memory-safety.md](docs/memory-safety.md). If a file outside the list contains `unsafe`, `port/tools/docs-check.ts` fails.
+**Invariant:** `unsafe` code is allowed only in this glue: FFI to the OS, the pty and the web views. The full list is the inventory in [docs/memory-safety.md](docs/memory-safety.md). If a file outside the list contains `unsafe`, `port/tools/ci/docs-check.ts` fails.
 
 ## Startup
 
@@ -110,7 +110,7 @@ GPUI gives entities (state the app context owns), a `render` function per view t
 
 - Entities. One `Workbench` per window holds the state. `app/src/workbench/part_view.rs::PartView` is a thin view per workbench part (title bar, side bar, editor, panel, status bar) that draws its part from the `Workbench` and lets GPUI cache it. Other entities are rare: `app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`, `app/src/update.rs::UpdateService`.
 - Render. `Workbench::render` in `app/src/workbench.rs` builds the grid of parts from `app/src/workbench/layout.rs`. Sizes are upstream's CSS pixels. Render functions read state and build elements. They must not do I/O.
-- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`.
+- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`. A change several parts read notifies those parts: `app/src/workbench/part_view.rs::notify_parts`.
 - Keys. The port does not use GPUI's action and keymap system for commands. `app/src/workbench.rs` intercepts every keystroke and `app/src/workbench/keyboard.rs::dispatch_key` resolves it as upstream does: `app/src/keybindings.rs::Resolver` over the default, extension and user keybindings, with the `when` clauses of `app/src/contextkey.rs` evaluated against `app/src/workbench/keyboard.rs::key_context`. A key that no keybinding takes goes to the focused element (`app/src/workbench/text_input.rs`).
 - Commands. Every action is a command with upstream's id in `app/src/commands.rs::Commands`. Keybindings, menus (`app/src/menus.rs`), the command palette and `vscode.commands.executeCommand` all call `app/src/commands.rs::execute_command`.
 - Focus. Each focusable part has a GPUI `FocusHandle` field on `Workbench`. Context keys such as `editorTextFocus` come from which handle has the focus.
@@ -121,9 +121,9 @@ GPUI gives entities (state the app context owns), a `render` function per view t
 
 ## Extension host bridge
 
-The host is upstream's extension host code, bundled by `port/tools/build-exthost` into `out-exthost/` from the checkout with `port/patches` applied. The port does not edit upstream: a needed change is a patch file there.
+The host is upstream's extension host code, bundled by `port/tools/build/build-exthost` into `out-exthost/` from the checkout with `port/patches` applied. The port does not edit upstream: a needed change is a patch file there.
 
-- Connection. `exthost/src/lib.rs::ExtensionHost` starts the process and listens on a Unix socket (a named pipe on Windows, `exthost/src/pipe.rs`). Frames are upstream's `PersistentProtocol` (`exthost/src/frame.rs`). Messages are upstream's `rpcProtocol.ts` (`exthost/src/rpc.rs`). Proxy ids come from `exthost/src/proxy_ids.rs`, which `port/tools/gen-proxy-ids.ts` generates from the upstream protocol file.
+- Connection. `exthost/src/lib.rs::ExtensionHost` starts the process and listens on a Unix socket (a named pipe on Windows, `exthost/src/pipe.rs`). Frames are upstream's `PersistentProtocol` (`exthost/src/frame.rs`). Messages are upstream's `rpcProtocol.ts` (`exthost/src/rpc.rs`). Proxy ids come from `exthost/src/proxy_ids.rs`, which `port/tools/generate/gen-proxy-ids.ts` generates from the upstream protocol file.
 - Session. `exthost/src/session.rs::Session` runs on the `exthost-session` thread. It answers the MainThread calls that need no window by itself: files, configuration, storage, secrets, workspace search.
 - Calls that need the workbench take one of two paths, and `app/src/main_thread_commands.rs::route` names the path and the handler of each. A forwarded call goes to the main thread as a `exthost/src/session.rs::ForwardedRequest`, and `app/src/main_thread_commands.rs::handle_host_request` answers it later. A call that must see current document state goes through `app/src/main_thread.rs::WorkbenchMainThread` while the session thread waits.
 - Workbench to host. `app/src/host_sync.rs::HostSync` queues what the workbench tells the host (documents, editors, tabs, events) and its requests (`call`). The session thread sends the queue in order before each reply, so the host sees edits before answers that depend on them.
@@ -141,7 +141,7 @@ All user data is under `~/.rscode` (`--user-data-dir` changes it), in upstream's
 - State file. `storage/src/state.rs::FileStorage` is `storage.json`: the windows of the last session and other state the app needs before a window exists.
 - Profiles. `storage/src/profiles.rs::Profiles` and `app/src/user_data_profile.rs`.
 - Dirty files. `app/src/backups.rs` writes working copy backups (hot exit). `app/src/workbench/backup_tracker.rs` restores them.
-- Keybindings. The defaults are generated tables in `app/src/keybindings` (`port/tools/default-keybindings`), one each for macOS, Windows and Linux, picked by the build's `OS` (`app/src/keybindings.rs::default_table`). The user file is `keybindings.json` of the profile.
+- Keybindings. The defaults are generated tables in `app/src/keybindings` (`port/tools/generate/default-keybindings`), one each for macOS, Windows and Linux, picked by the build's `OS` (`app/src/keybindings.rs::default_table`). The user file is `keybindings.json` of the profile.
 - Secrets. `exthost/src/main_thread_secret_state.rs` stores them in the Keychain, the Secret Service or the Credential Manager.
 
 **Invariant:** a lock on settings or storage is short and never held across an await or a call to the host. The session thread takes the same locks.
@@ -159,45 +159,45 @@ All user data is under `~/.rscode` (`--user-data-dir` changes it), in upstream's
 
 - Terminal. `app/src/terminal.rs::TerminalInstance` is one terminal: a pty and a screen. The screen model is libghostty-vt in the role of xterm.js, behind `ghostty_vt::Term`. Shell integration, links and history are in `app/src/terminal`. The view is `app/src/workbench/terminal_view.rs`.
 - Webviews. `app/src/webview.rs` holds the host page protocol and the resource serving that all platforms share (`app/src/webview.rs::Resources`). The native view, a `Native` per OS, is `app/src/webview/macos.rs` (WKWebView), `app/src/webview/linux.rs` (WebKitGTK) or `app/src/webview/windows.rs` (WebView2). A webview is a native child view placed over the GPUI window, which GPUI does not draw, except on macOS for webview panels, custom editors and webview views, whose view GPUI composites as a `NativeView` element, and on Linux, where GPUI draws every webview from the pixels of a GTK offscreen window and hands it the pointer and keys (`docs/webviews.md`).
-- Updates. `app/src/update.rs` follows upstream's update service against the port's own feed (`port/notes.md`, "Update feed"). `port/tools/update-check` tests the whole path.
+- Updates. `app/src/update.rs` follows upstream's update service against the port's own feed (`port/notes.md`, "Update feed"). `port/tools/release/update-check` tests the whole path.
 
 ## The `port/` machinery
 
 `port/` is how the work is tracked and checked. It is not part of the app.
 
-- `port/ledger.md` and `port/ledger/`: the one source of truth. The Work table has decisions and milestones, open in `port/ledger.md`, closed in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder with its status, open gaps and the narrowest check that proves it. `bun port/tools/ledger-check.ts` checks that the tables agree. Search the files, do not read them whole.
+- `port/ledger.md` and `port/ledger/`: the one source of truth. The Work table has decisions and milestones, open in `port/ledger.md`, closed in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder with its status, open gaps and the narrowest check that proves it. `bun port/tools/ledger/ledger-check.ts` checks that the tables agree. Search the files, do not read them whole.
 - `port/notes.md`: decisions, traps and measurements per milestone. A ledger row points to its section.
 - `port/patches`: the changes the extension host needs in upstream files, applied to a build copy.
 - `port/product.json`: the port's product overlay (name, data folder, URLs).
 - `port/fixtures`: workspaces, test extensions and step files for the tools.
-- `port/results`: the output of the checks that a ledger row cites, such as `port/results/benchmark.md`.
+- `port/results`: the output of the checks that a ledger row cites, such as `port/results/project/benchmark.md`.
 - `port/plans`: plans for multi-session work.
 
 The tools in `port/tools` each start with a header that states their use. The main groups:
 
-- Where things run. `port/tools/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/linux-build` runs it in a Linux container, `port/tools/windows-build` with the Windows cross toolchain. `port/tools/gui-lane` gives a GUI tool its own desktop. Builds and tests do not run on a laptop.
-- Comparison with VS Code. `port/tools/pixel-check` compares a still window with the reference. `port/tools/ui-pair` drives both apps through the same steps and saves both screenshots. `port/tools/ref-dom`, `port/tools/ref-hover` and their siblings read sizes and styles from the reference.
-- Extension API. `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. `port/tools/extension-tests` runs the tests of a built-in extension.
-- Performance. `port/tools/bench` measures startup, memory, idle CPU and quit of whole apps from outside.
-- Generators. `port/tools/gen-ledger.ts`, `port/tools/gen-proxy-ids.ts`, `port/tools/default-keybindings`, `port/tools/dump-settings`.
-- Repository checks. `port/tools/ledger-check.ts`, `port/tools/ledger-issues.ts` (by hand, needs `gh`), `port/tools/check-licenses`, `port/tools/docs-check.ts`.
+- Where things run. `port/tools/infra/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/build/linux-build` runs it in a Linux container, `port/tools/build/windows-build` with the Windows cross toolchain. If the Studio is unavailable, you can [build and run non-GUI tests locally](docs/testing.md). GUI tools run on the Studio, where `port/tools/infra/gui-lane` gives each one its own desktop.
+- Comparison with VS Code. `port/tools/ui/pixel-check` compares a still window with the reference. `port/tools/ui/ui-pair` drives both apps through the same steps and saves both screenshots. `port/tools/reference/ref-dom`, `port/tools/reference/ref-hover` and their siblings read sizes and styles from the reference.
+- Extension API. `port/tools/extensions/api-tests` runs upstream's `vscode-api-tests` against the port. `port/tools/extensions/extension-tests` runs the tests of a built-in extension.
+- Performance. `port/tools/perf/bench` measures startup, memory, idle CPU and quit of whole apps from outside.
+- Generators. `port/tools/ledger/gen-ledger.ts`, `port/tools/generate/gen-proxy-ids.ts`, `port/tools/generate/default-keybindings`, `port/tools/generate/dump-settings`.
+- Repository checks. `port/tools/ledger/ledger-check.ts`, `port/tools/ledger/ledger-issues.ts` (by hand, needs `gh`), `port/tools/ci/check-licenses`, `port/tools/ci/docs-check.ts`.
 
 ## Build, packaging, release
 
 - Build inputs. The build needs the upstream checkout: `native/vscode_src.rs` resolves it for the build scripts. `app/build.rs` makes the NLS index from upstream's `localize` calls and renders the Dock icons. A few modules embed upstream files, and tests read upstream fixtures. A binary outside a package also reads the checkout at run time as its app root: `product.json`, icons and the built-in extensions.
-- Build order. Compile upstream once, run `bun port/tools/build-exthost`, then `cargo gc build --release -p app`. `README.md` has the commands. The debug profile builds dependencies with optimization and the port's crates without (`native/Cargo.toml`).
-- Packaging. `port/tools/package-app` makes the signed macOS app and its update files. `port/tools/package-linux` makes the Linux archive. `port/tools/app-files.ts` lists the files a package ships.
+- Build order. Compile upstream once, run `bun port/tools/build/build-exthost`, then `cargo gc build --release -p app`. `README.md` has the commands. The debug profile builds dependencies with optimization and the port's crates without (`native/Cargo.toml`).
+- Packaging. `port/tools/macos/package-app` makes the signed macOS app and its update files. `port/tools/linux/package-linux` makes the Linux archive, AppImage, Debian package and RPM package. `port/tools/package/app-files.ts` lists the files a package ships.
 - CI. `.github/workflows/ci.yml` runs the repository checks and every crate's tests on macOS and Linux for each push to `main` and each pull request (Windows, paused, by hand in `windows.yml`). By hand, `.github/workflows/linux.yml` builds a package, and `.github/workflows/windows.yml` builds the app and runs its tests without a package. A release is a manual step.
 
 ## Cross-cutting rules
 
 - Tests. A fix comes with a test that fails without it. A ported module ports upstream's test cases under their names. The tests of a module are in a `tests.rs` file in the folder named after the module, or in a `tests` module at the end of its file.
 - Memory safety. [docs/memory-safety.md](docs/memory-safety.md) has the rules, the inventory of `unsafe` code and the checks.
-- Performance. `port/results/benchmark.md` has the startup and memory numbers against VS Code, and `port/notes.md` ("Benchmarks", "Scheduling differences") the frame time gates.
+- Performance. `port/results/project/benchmark.md` has the startup and memory numbers against VS Code, and `port/notes.md` ("Benchmarks", "Scheduling differences") the frame time gates.
 - Errors. A function that can fail returns `anyhow::Result` or the crate's error type (`files/src/lib.rs::FileError`). A failure the user must see becomes a notification, as upstream shows it. A value that cannot be missing is used directly: a wrong assumption must panic in a test, not hide behind a default.
 - Text positions. The editor counts chars where upstream counts UTF-16 units. Each module header states its unit. Conversion happens at the extension host boundary.
 - Strings. UI text comes from upstream's NLS keys through `app/src/nls.rs`, so language packs work. Labels use title-style capitalization.
-- No network without the user: no telemetry, no experiments. `port/tools/network-capture` and `port/tools/telemetry-source-check` check it.
+- No network without the user: no telemetry, no experiments. `port/tools/privacy/network-capture` and `port/tools/privacy/telemetry-source-check` check it.
 
 ## In flight
 

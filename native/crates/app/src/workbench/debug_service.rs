@@ -395,7 +395,7 @@ impl Workbench {
         if send_to_sessions && !change.session_only {
             let ids: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
             for id in ids {
-                self.send_all_breakpoints(&id, cx);
+                self.send_all_breakpoints(&id, &change.removed_uris, cx);
             }
         }
         self.update_breakpoints_hint(cx);
@@ -470,7 +470,7 @@ impl Workbench {
     pub(crate) fn dap_request(&mut self, session_id: &str, command: &str, arguments: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
         let Some(session) = self.debug.session_mut(session_id).filter(|session| !session.exited) else {
-            let _ = sender.send(Err(json!({ "message": format!("No debugger available, can not send '{command}'") })));
+            let _ = sender.send(Err(json!({ "message": crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugSession#noDebugAdapter", "No debugger available, can not send '{0}'", &[command]) })));
             return receiver;
         };
         let message = session.request(command, arguments, sender);
@@ -603,7 +603,7 @@ impl Workbench {
 
     /// debugSession.ts `onDidInitialize`: breakpoints, then `configurationDone`, then the threads.
     fn session_initialized(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let sent = self.send_all_breakpoints(&session_id, cx);
+        let sent = self.send_all_breakpoints(&session_id, &[], cx);
         cx.spawn_in(window, async move |this, cx| {
             for reply in sent {
                 let _ = reply.await;
@@ -624,14 +624,15 @@ impl Workbench {
     }
 
     /// debugService.ts `sendAllBreakpoints` for one session: sources per file, then functions, data and exceptions.
-    pub(crate) fn send_all_breakpoints(&mut self, session_id: &str, cx: &mut Context<Self>) -> Vec<Reply> {
+    /// `cleared` files are sent too, with no breakpoints once their last one is gone.
+    pub(crate) fn send_all_breakpoints(&mut self, session_id: &str, cleared: &[String], cx: &mut Context<Self>) -> Vec<Reply> {
         let Some(session) = self.debug.session(session_id) else { return Vec::new() };
         if session.no_debug() || !session.initialized {
             return Vec::new();
         }
         let capabilities = session.capabilities.clone();
         let activated = self.debug.model.breakpoints_activated;
-        let mut uris: Vec<String> = Vec::new();
+        let mut uris = cleared.to_vec();
         for breakpoint in &self.debug.model.breakpoints {
             if !uris.contains(&breakpoint.uri_string()) {
                 uris.push(breakpoint.uri_string());
@@ -976,6 +977,8 @@ impl Workbench {
         self.send_stack_frame_focus();
         self.debug.scopes.clear();
         self.debug.children.clear();
+        // The Variables view draws the scopes it showed until the new frame's come back unless it draws again now.
+        cx.notify();
         self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
         self.debug_view.call_stack_selects_focus = self.debug_view.call_stack_view_created || self.is_view_visible(super::debug_view::CALL_STACK_VIEW);
         self.disassembly_focus_changed(cx);
@@ -1206,7 +1209,7 @@ impl Workbench {
     }
 
     pub(super) fn debug_remove_folders_veto(&self, folders: &[PathBuf]) -> Option<String> {
-        (!self.sessions_in_folders(folders).is_empty()).then(|| "A debug session is running.".to_owned())
+        (!self.sessions_in_folders(folders).is_empty()).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#active debug session removing folder"), "A debug session is running.").into_owned())
     }
 
     /// debugUtils.ts `stopSessionsAndWaitForEnd`: stops the sessions in `folders`; the receivers answer once each ended,
@@ -1394,7 +1397,7 @@ impl Workbench {
         let (session_id, ending) = (session.id.clone(), session.terminated);
         // A connection that closes after a disconnect is the end the session asked for, not a crash.
         if let Some(error) = error.filter(|_| !ending) {
-            self.notify_error(format!("Debug adapter process has terminated unexpectedly ({error})"));
+            self.notify_error(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#debugAdapterCrash", "Debug adapter process has terminated unexpectedly ({0})", &[&error]));
         }
         self.session_ended(&session_id, window, cx);
     }
@@ -1609,8 +1612,8 @@ async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
             }
             match launch.as_ref().and_then(|launch| launch.configuration(name)) {
                 Some(config) => Some(config),
-                None if launch.is_some() => return Err(format!("Configuration '{name}' is missing in 'launch.json'.")),
-                None => return Err("'launch.json' does not exist for passed workspace folder.".into()),
+                None if launch.is_some() => return Err(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#configMissing", "Configuration '{0}' is missing in 'launch.json'.", &[name])),
+                None => return Err(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#launchJsonDoesNotExist"), "'launch.json' does not exist for passed workspace folder.").into_owned()),
             }
         }
         Value::Object(_) => Some(name_or_config.clone()),
@@ -1647,7 +1650,7 @@ async fn save_all_before_debug_start(this: &WeakEntity<Workbench>, cx: &mut Asyn
 /// A compound: each named configuration of the same launch.json, a success only when all start.
 async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, launch: Launch, compound: Value, options: Value) -> Result<bool, String> {
     let Some(names) = compound["configurations"].as_array() else {
-        return Err("Compound must have \"configurations\" attribute set in order to start multiple configurations.".into());
+        return Err(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#compoundMustHaveConfigurations"), "Compound must have \"configurations\" attribute set in order to start multiple configurations.").into_owned());
     };
     if !run_task_and_check_errors(this, cx, &compound["preLaunchTask"]).await? {
         return Ok(false);
@@ -1659,7 +1662,7 @@ async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
             all = false;
             continue;
         }
-        let Some(config) = launch.configuration(name) else { return Err(format!("Could not find launch configuration '{name}' in the workspace.")) };
+        let Some(config) = launch.configuration(name) else { return Err(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#noConfigurationNameInWorkspace", "Could not find launch configuration '{0}' in the workspace.", &[name])) };
         all &= Box::pin(create_session(this, cx, folder.clone(), Some(config), options.clone(), launch.inputs.clone(), DebugTasks::PreLaunch)).await?;
     }
     Ok(all)
@@ -1755,14 +1758,14 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         && let Some(label) = language_label
     {
         let label = if label.contains(' ') { format!("'{label}'") } else { label };
-        let message = format!("You don't have an extension for debugging {label}. Should we find a {label} extension in the Marketplace?");
-        if super::explorer_actions::confirm(this, cx, gpui::PromptLevel::Warning, message, None, &format!("Find {label} extension")).await {
+        let message = crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugAdapterManager#CouldNotFindLanguage", "You don't have an extension for debugging {0}. Should we find a {0} extension in the Marketplace?", &[&label]);
+        if super::explorer_actions::confirm(this, cx, gpui::PromptLevel::Warning, message, None, &crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugAdapterManager#findExtension", "&&Find {0} extension", &[&label])).await {
             on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command("debug.installAdditionalDebuggers", vec![json!(label)], window, cx)))?;
         }
         return Ok(None);
     }
     let (entries, picks) = select_debugger_picks(&candidates, &dynamic, &contributed, language_label.as_deref());
-    let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", entries, window, cx))?;
+    let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugAdapterManager#selectDebug"), "Select debugger"), entries, window, cx))?;
     let Some(handle) = picked.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return Ok(None) };
     let debug_type = match &picks[handle] {
         GuessPick::Debugger(debug_type) => debug_type.clone(),
@@ -1804,7 +1807,7 @@ fn select_debugger_picks(candidates: &[(String, String, bool)], dynamic: &[(Stri
     };
     let (suggested, other): (Vec<_>, Vec<_>) = candidates.iter().partition(|(_, _, suggested)| *suggested);
     if !suggested.is_empty() {
-        entries.push(Entry::Separator(Some("Suggested".into())));
+        entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugAdapterManager#suggestedDebuggers"), "Suggested").into_owned())));
         for (debug_type, label, _) in suggested {
             push(&mut entries, label.clone(), GuessPick::Debugger(debug_type.clone()));
         }
@@ -1822,13 +1825,13 @@ fn select_debugger_picks(candidates: &[(String, String, bool)], dynamic: &[(Stri
             entries.push(Entry::Separator(None));
         }
         for (debug_type, label) in dynamic {
-            push(&mut entries, format!("More {label} options..."), GuessPick::Dynamic(debug_type.clone()));
+            push(&mut entries, crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugAdapterManager#moreOptionsForDebugType", "More {0} options...", &[label]), GuessPick::Dynamic(debug_type.clone()));
         }
     }
     entries.push(Entry::Separator(None));
     let install = match language_label {
-        Some(label) => format!("Install an extension for {label}..."),
-        None => "Install extension...".to_owned(),
+        Some(label) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugAdapterManager#installLanguage", "Install an extension for {0}...", &[label]),
+        None => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugAdapterManager#installExt"), "Install extension...").into_owned(),
     };
     push(&mut entries, install, GuessPick::Install);
     for (command, title) in contributed {
@@ -1932,14 +1935,14 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let request = config["request"].as_str();
     if request != Some("launch") && request != Some("attach") {
         return Err(match request {
-            Some(request) => format!("Attribute 'request' has an unsupported value '{request}' in the chosen debug configuration."),
-            None => "Attribute 'request' is missing from the chosen debug configuration.".into(),
+            Some(request) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#debugRequestNotSupported", "Attribute '{0}' has an unsupported value '{1}' in the chosen debug configuration.", &["request", request]),
+            None => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#debugRequesMissing", "Attribute '{0}' is missing from the chosen debug configuration.", &["request"]),
         });
     }
     if !registered {
         return Err(match config["type"].as_str() {
-            Some(debug_type) if !debug_type.is_empty() => format!("Configured debug type '{debug_type}' is not supported."),
-            _ => "Missing property 'type' for the chosen launch configuration.".into(),
+            Some(debug_type) if !debug_type.is_empty() => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#debugTypeNotSupported", "Configured debug type '{0}' is not supported.", &[debug_type]),
+            _ => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#debugTypeMissing"), "Missing property 'type' for the chosen launch configuration.").into_owned(),
         });
     }
     let session_id = on_workbench(this, cx, |workbench, _, cx| {

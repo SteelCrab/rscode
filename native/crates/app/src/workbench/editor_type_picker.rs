@@ -58,7 +58,8 @@ fn available_editors(editors: Vec<(String, String, String, u8, bool)>, current: 
         .filter(|(id, _, _, _, universal_option)| id == current || (!universal_option && !hidden.contains(&id.as_str())))
         .map(|(id, label, provider, _, _)| (id, label, provider))
         .collect();
-    (editors.len() > 1).then_some(editors)
+    // 1.151.0 (#352734): also none when the active editor is not among the matched ones.
+    (editors.len() > 1 && editors.iter().any(|(id, _, _)| id == current)).then_some(editors)
 }
 
 /// `labelWithSource`: an extension's editor names its extension, a built-in one does not.
@@ -73,7 +74,7 @@ impl EditorTypes {
     /// `editorTypeDisplayLabel`: a diff's text editor is the "Text Diff Editor".
     fn label(&self, id: &str, label: &str) -> String {
         match self.diff.is_some() && id == "default" {
-            true => "Text Diff Editor".to_owned(),
+            true => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorTypePicker#textDiffEditor"), "Text Diff Editor").into_owned(),
             false => label.to_owned(),
         }
     }
@@ -108,6 +109,9 @@ impl Workbench {
         if self.editors.active_tab().is_some_and(|tab| self.editors.side_by_sides.contains_key(&tab.model_id) && !self.editors.plain_side_by_sides.contains(&tab.model_id)) {
             current = SPLIT_SETTINGS_EDITOR_ID.to_owned();
         }
+        if !self.can_switch_untitled_editor(&resource, &current) {
+            return None;
+        }
         let (scheme, path) = uri_parts(&resource).ok()?;
         let is_diff = diff.is_some();
         let mut editors = self.resource_editors(scheme, &path, is_diff);
@@ -117,7 +121,7 @@ impl Workbench {
             if default_id == TEXT_EDITOR_ID && (default_id.clone(), pattern.clone()) == self.default_editor(scheme, &path, false, false) {
                 (default_id, pattern) = (SPLIT_SETTINGS_EDITOR_ID.to_owned(), "**/settings.json".to_owned());
             }
-            editors.insert(0, (SPLIT_SETTINGS_EDITOR_ID.to_owned(), "Split Settings Editor".to_owned(), "Built-in".to_owned(), 0, false));
+            editors.insert(0, (SPLIT_SETTINGS_EDITOR_ID.to_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/preferences/common/preferencesContribution#splitSettingsEditorLabel"), "Split Settings Editor").into_owned(), "Built-in".to_owned(), 0, false));
         }
         let editors = available_editors(editors, &current, hidden)?;
         Some(EditorTypes { resource, diff, current, editors, default_id, pattern })
@@ -165,7 +169,7 @@ impl Workbench {
                 .child(measure)
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()))
                 .child(chevron)
-                .child(self.hover_target("breadcrumbs-editor-type-hover", HoverContent::Text(format!("Editor: {label}")), HoverOptions::mouse()))
+                .child(self.hover_target("breadcrumbs-editor-type-hover", HoverContent::Text(crate::nls::localize_args("vs/workbench/browser/parts/editor/breadcrumbsControl#editorType.hover", "Editor: {0}", &[&label])), HoverOptions::mouse()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -245,7 +249,7 @@ impl Workbench {
                 let side_id = format!("{OPEN_TO_SIDE_PREFIX}{id}");
                 let (editor_id, side_resource) = (id.clone(), types.resource.clone());
                 self.commands.register(&side_id, move |workbench, _, window, cx| workbench.open_editor_type_to_side(&side_resource, &editor_id, window, cx));
-                (side_id, format!("{title} (Open to the Side)"))
+                (side_id, crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.openToSide", "{0} (Open to the Side)", &[&title]))
             });
             reopen.push(MenuAction::Command { id: reopen_id, title: title.clone(), enabled: true, checked: *id == types.current, alt });
             let default_command = format!("{SET_DEFAULT_PREFIX}{id}");
@@ -261,17 +265,21 @@ impl Workbench {
             set_default.push(MenuAction::Command { id: default_command, title, enabled: true, checked: *id == types.default_id, alt: None });
         }
         let mut actions = reopen;
-        actions.push(MenuAction::Separator);
-        let submenu_title = match diff {
-            true => format!("Set Default (Diff Only) for '{}'", types.pattern),
-            false => format!("Set Default for '{}'", types.pattern),
-        };
-        actions.push(MenuAction::Submenu { title: submenu_title, actions: set_default, checked: false });
+        // Only for a resource with an extension (1.151.0, #352734), as the open with picker: no `*.txt` association
+        // from an untitled file without one.
+        if uri_parts(&types.resource).is_ok_and(|(_, path)| path.extension().is_some()) {
+            actions.push(MenuAction::Separator);
+            let submenu_title = match diff {
+                true => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefaultDiff", "Set Default (Diff Only) for '{0}'", &[&types.pattern]),
+                false => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefault", "Set Default for '{0}'", &[&types.pattern]),
+            };
+            actions.push(MenuAction::Submenu { title: submenu_title, actions: set_default, checked: false });
+        }
         if let Some((original, modified)) = types.diff {
             actions.push(MenuAction::Separator);
-            for (command, title, side) in [(OPEN_ORIGINAL, "Open Original", original), (OPEN_MODIFIED, "Open Modified", modified)] {
+            for (command, title, side) in [(OPEN_ORIGINAL, crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorTypePicker#editorType.openOriginal"), "Open Original").into_owned(), original), (OPEN_MODIFIED, crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorTypePicker#editorType.openModified"), "Open Modified").into_owned(), modified)] {
                 self.commands.register(command, move |workbench, _, window, cx| workbench.open_with_resolver(&side, None, json!({}), window, cx));
-                actions.push(MenuAction::Command { id: command.to_owned(), title: title.to_owned(), enabled: true, checked: false, alt: None });
+                actions.push(MenuAction::Command { id: command.to_owned(), title, enabled: true, checked: false, alt: None });
             }
         }
         actions

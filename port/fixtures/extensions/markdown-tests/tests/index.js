@@ -1,4 +1,4 @@
-// Markdown preview checks run by `FIXTURE=markdown-tests port/tools/webview-check` against the built-in
+// Markdown preview checks run by `FIXTURE=markdown-tests port/tools/extensions/webview-check` against the built-in
 // markdown-language-features, markdown-math and mermaid-markdown-features.
 const assert = require('assert');
 const vscode = require('vscode');

@@ -128,6 +128,25 @@ pub fn grid_origin(bounds: Bounds<Pixels>, instance: &TerminalInstance) -> gpui:
     point(bounds.origin.x + px(GUTTER), bounds.origin.y + px(instance.grid_top))
 }
 
+/// `search::find_matches` and the paint loop both walk in buffer order. Keep the original match
+/// index for the active highlight, including matches above the viewport and spanning soft wraps.
+pub(super) fn match_at(matches: &[crate::terminal::search::Match], next: &mut usize, point: Point) -> Option<usize> {
+    while let Some(found) = matches.get(*next) {
+        if *found.end() >= point {
+            return (*found.start() <= point).then_some(*next);
+        }
+        *next += 1;
+    }
+    None
+}
+
+/// Empty parts of a pane already have the terminal background. Keep styled blanks, overlays
+/// and the focused block cursor on the normal path; the other cursor shapes paint separately.
+pub(super) fn skip_blank(cell: &Cell, selected: bool, block: bool, highlighted: bool) -> bool {
+    cell.c == ' ' && cell.bg == Color::Background && cell.flags.is_empty() && cell.zerowidth.is_empty()
+        && !selected && !block && !highlighted
+}
+
 pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, window: &mut Window) {
     let metrics = look.metrics;
     let term = &instance.term;
@@ -148,14 +167,19 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     let mut rows_text: Vec<RowText> = (0..rows).map(|_| RowText::default()).collect();
     let cell = |column: usize, row: usize| Bounds::new(origin + point(px(column as f32 * metrics.cell_width), px(row as f32 * metrics.cell_height)), size(px(metrics.cell_width), px(metrics.cell_height)));
 
-    let (top, bottom) = (-offset, rows as i32 - 1 - offset);
-    let visible_matches: Vec<(usize, &crate::terminal::search::Match)> = look.find_matches.iter().enumerate().filter(|(_, found)| found.end().line.0 >= top && found.start().line.0 <= bottom).collect();
+    let mut next_match = 0;
     let viewport = term.viewport_rows();
     for (row, column) in (0..rows).flat_map(|row| (0..cols).map(move |column| (row, column))) {
         let point = Point::new(Line(row as i32 - offset), Column(column));
         let content = &viewport[row][Column(column)];
         let flags = content.flags;
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let is_block = block_cursor && point == cursor_point;
+        let selected = selection.as_ref().is_some_and(|selection| selection.contains(point));
+        let highlight = match_at(look.find_matches, &mut next_match, point);
+        if skip_blank(content, selected, is_block, highlight.is_some()) {
             continue;
         }
         let bold = flags.contains(Flags::BOLD);
@@ -173,12 +197,10 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
             fg.a *= 0.5;
         }
         let width = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let is_cursor = point == cursor_point && cursor_shape != CursorShape::Hidden;
-        let selected = selection.as_ref().is_some_and(|selection| selection.contains(point));
         if selected && let Some(selection_foreground) = colors.selection_foreground {
             fg = selection_foreground;
         }
-        if is_cursor && block_cursor {
+        if is_block {
             bg = Some(colors.cursor);
             fg = colors.cursor_accent;
         } else if look.minimum_contrast_ratio > 1. {
@@ -193,10 +215,10 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
         if let Some(bg) = bg {
             window.paint_quad(fill(cell_bounds, bg));
         }
-        if let Some((index, _)) = visible_matches.iter().find(|(_, found)| found.contains(&point)) {
-            window.paint_quad(fill(cell_bounds, if look.find_current == Some(*index) { look.find_match } else { look.find_highlight }));
+        if let Some(index) = highlight {
+            window.paint_quad(fill(cell_bounds, if look.find_current == Some(index) { look.find_match } else { look.find_highlight }));
         }
-        if selected && !(is_cursor && block_cursor) {
+        if selected && !is_block {
             let selection = if look.focused { colors.selection } else { colors.inactive_selection };
             window.paint_quad(fill(cell_bounds, selection));
         }
@@ -207,8 +229,9 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
         let y = f32::from(origin.y) + row as f32 * metrics.cell_height + metrics.cell_height - metrics.descent;
         px((y * metrics.scale).round() / metrics.scale)
     };
+    let mut runs = Vec::new();
     for (row, line) in rows_text.into_iter().enumerate() {
-        paint_row_text(line, origin.x, baseline(row), metrics, window);
+        paint_row_text(line, origin.x, baseline(row), metrics, &mut runs, window);
     }
 
     for &(line, column) in look.link_underline {
@@ -274,6 +297,7 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
     let overrides = term.color_overrides();
     let resolve = |color: Color, bold: bool| resolve_color(color, bold, &overrides, look);
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
+    let mut runs = Vec::new();
     for row in 0..sticky.count {
         let line = sticky.start + row as i64;
         let y = origin.y + px(row as f32 * metrics.cell_height);
@@ -325,7 +349,7 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
             }
         }
         let baseline = f32::from(y) + metrics.cell_height - metrics.descent;
-        paint_row_text(text, origin.x, px((baseline * metrics.scale).round() / metrics.scale), metrics, window);
+        paint_row_text(text, origin.x, px((baseline * metrics.scale).round() / metrics.scale), metrics, &mut runs, window);
     }
 }
 
@@ -454,11 +478,11 @@ struct CellText {
 
 /// Shapes a row's text in one pass and paints each glyph at its cell, as xterm draws every cell on the grid
 /// whatever the font's advance.
-fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellMetrics, window: &mut Window) {
+fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellMetrics, runs: &mut Vec<TextRun>, window: &mut Window) {
     if line.cells.is_empty() {
         return;
     }
-    let mut runs: Vec<TextRun> = Vec::new();
+    runs.clear();
     let mut run_style = None;
     for (index, cell) in line.cells.iter().enumerate() {
         let end = line.cells.get(index + 1).map_or(line.text.len(), |next| next.start);
@@ -472,7 +496,8 @@ fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellM
         }
     }
     let font_size = px(metrics.font_size);
-    let shaped = window.text_system().shape_line(SharedString::from(line.text), font_size, &runs, None);
+    // We paint decorations ourselves. layout_line also avoids converting a cached row into a SharedString.
+    let shaped = window.text_system().layout_line(line.text, font_size, runs, None);
     let mut cell_index = 0;
     let mut cluster_x = px(0.);
     for run in &shaped.runs {

@@ -32,6 +32,13 @@ fn ambiguous_characters_depend_on_the_word_and_the_locales() {
 }
 
 #[test]
+fn ascii_controls_still_reach_the_unicode_highlighter() {
+    let all = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
+    let result = compute_unicode_highlights(&["\t ordinary text".into(), "x\x00\x7f".into()], 5, &all);
+    assert_eq!(ranges(&result), ["[7,2 -> 7,3]", "[7,3 -> 7,4]"]);
+}
+
+#[test]
 fn non_basic_ascii_marks_every_other_character_and_stops_at_the_cap() {
     let all = UnicodeHighlighterOptions { non_basic_ascii: true, ..options() };
     let result = compute_unicode_highlights(&["é\tx\u{200b}".into()], 0, &all);

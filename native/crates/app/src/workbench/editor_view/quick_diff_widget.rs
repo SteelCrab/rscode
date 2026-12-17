@@ -31,6 +31,20 @@ pub(in crate::workbench) struct PeekWidget {
     deleted_zones: Vec<(u32, usize)>,
 }
 
+/// quickDiffWidget.ts renderTitle picks the plural from all changes and counts only this provider.
+fn quick_diff_detail(label: Option<&str>, position: usize, count: usize, plural: bool) -> String {
+    use crate::nls::localize_args;
+
+    let position = position.to_string();
+    let count = count.to_string();
+    match (label, plural) {
+        (Some(label), true) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#changes", "{0} - {1} of {2} changes", &[label, &position, &count]),
+        (Some(label), false) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#change", "{0} - {1} of {2} change", &[label, &position, &count]),
+        (None, true) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#multiChanges", "{0} of {1} changes", &[&position, &count]),
+        (None, false) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#multiChange", "{0} of {1} change", &[&position, &count]),
+    }
+}
+
 /// quickDiff.ts `getChangeHeight`.
 fn change_height(change: &QuickDiffChange) -> usize {
     let modified = change.end as isize - change.start as isize + 1;
@@ -448,14 +462,19 @@ impl Workbench {
         .h(px(ARROW_HEIGHT));
         let container_height = zone.height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH;
         // `renderTitle`: the position among the provider's changes; the label when no picker shows it.
-        let provider_changes: Vec<usize> = (0..changes.len()).filter(|&at| changes[at].provider == widget.provider).collect();
-        let provider_index = provider_changes.iter().position(|&at| at == widget.index).unwrap_or(0) + 1;
-        let noun = if changes.len() > 1 { "changes" } else { "change" };
+        let mut count = 0;
+        let mut position = 1;
+        for (index, item) in changes.iter().enumerate() {
+            if item.provider == widget.provider {
+                count += 1;
+                if index == widget.index {
+                    position = count;
+                }
+            }
+        }
         let pickable = self.quick_diffs_containing(editor, change);
-        let detail = match pickable.len() > 1 {
-            false => format!("{} - {provider_index} of {} {noun}", entry.quick_diffs[widget.provider].label, provider_changes.len()),
-            true => format!("{provider_index} of {} {noun}", provider_changes.len()),
-        };
+        let label = (pickable.len() <= 1).then(|| entry.quick_diffs[widget.provider].label.as_str());
+        let detail = quick_diff_detail(label, position, count, changes.len() > 1);
         let picker = (pickable.len() > 1).then(|| self.quick_diff_picker(&entry.quick_diffs[widget.provider].label, pickable, widget.provider, cx));
         let title = div()
             .ml(px(20.))
@@ -636,9 +655,9 @@ impl Workbench {
     }
 }
 
-/// The embedded diff editor's options: `ignoreTrimWhitespace` false, the advanced algorithm.
+/// quickDiffWidget.ts fixes `ignoreTrimWhitespace` to false and `diffAlgorithm` to advanced-wasm.
 fn inline_diff(original: &OpenEditor, modified: &OpenEditor) -> diff::LinesDiff {
-    let options = diff::DiffOptions { ignore_trim_whitespace: false, max_computation_time_ms: 5000, compute_moves: false, extend_to_subwords: false };
+    let options = diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() };
     diff::compute_diff(&original.document().lines, &modified.document().lines, options)
 }
 
@@ -646,6 +665,21 @@ fn inline_diff(original: &OpenEditor, modified: &OpenEditor) -> diff::LinesDiff 
 mod tests {
     use super::super::quick_diff::{QuickDiff, QuickDiffKind};
     use super::*;
+
+    #[test]
+    fn localized_quick_diff_detail_reorders_provider_and_preserves_fallback() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/scm/browser/quickDiffWidget": {
+                "changes": "Zmiany {1} z {2} ({0})",
+                "change": "Zmiana {1} z {2} ({0})",
+                "multiChanges": "Zmiany {0} z {1}"
+            }
+        }));
+        assert_eq!(quick_diff_detail(Some("Git {1}"), 2, 3, true), "Zmiany 2 z 3 (Git {1})");
+        assert_eq!(quick_diff_detail(Some("Git"), 1, 1, false), "Zmiana 1 z 1 (Git)");
+        assert_eq!(quick_diff_detail(None, 1, 1, true), "Zmiany 1 z 1");
+        assert_eq!(quick_diff_detail(None, 1, 1, false), "1 of 1 change");
+    }
 
     #[test]
     fn quick_diff_peek_finds_closest_changes_as_quick_diff_model() {

@@ -16,6 +16,9 @@ use super::TabRow;
 
 /// multiEditorTabsControl.ts `TAB_WIDTH.fit`: with less room than this left beside them, sticky tabs scroll too.
 const TAB_WIDTH_FIT: f32 = 120.;
+/// multieditortabscontrol.css `--tab-sizing-fit-max-width` (1.151.0, #350299): a Fit tab is as wide as its label up
+/// to this, and truncates past it.
+pub(in crate::workbench) const FIT_TAB_MAX_WIDTH: f32 = 400.;
 /// `--modern-ui-connected-tab-shoulder-radius` and `--modern-ui-connected-tab-cap-radius`: 6px plus the stroke.
 pub(in crate::workbench) const CONNECTED_TAB_RADIUS: f32 = 7.;
 /// multiEditorTabsControl.ts `MOUSE_WHEEL_EVENT_THRESHOLD` (ms) and `MOUSE_WHEEL_DISTANCE_THRESHOLD`.
@@ -26,14 +29,38 @@ const MOUSE_WHEEL_DISTANCE_THRESHOLD: f32 = 1.5;
 #[derive(Clone, Default)]
 pub(in crate::workbench) struct TabScroll {
     pub(in crate::workbench) handle: ScrollHandle,
-    /// The width of the bar's tabs, sticky and scrolled, as last laid out.
-    area_width: Rc<Cell<f32>>,
+    /// The space for tabs after Add Tab, as last laid out.
+    area_width: Rc<Cell<Option<f32>>>,
     /// The width of the sticky tabs that stay in place before the scrolled ones.
     pub(in crate::workbench) sticky_width: Rc<Cell<f32>>,
     /// The model ids of the scrolled tabs as last laid out: `handle`'s child bounds are theirs.
     laid_out: Rc<RefCell<Vec<u32>>>,
     /// The active tab and the bar's widths the last reveal ran for.
     revealed: Rc<Cell<Option<(u32, f32, f32)>>>,
+}
+
+/// multieditortabscontrol.css: an intrinsic Fit width, a fixed slot (also a wrapped row end), or a
+/// shrinkable label. Only Fit uses --tab-sizing-fit-max-width.
+#[derive(Clone, Copy)]
+pub(super) enum TabWidth {
+    Fit { min: f32, max: f32 },
+    Exact(f32),
+    Shrink,
+}
+
+impl TabWidth {
+    pub(super) fn fit(max: f32, legacy: bool) -> Self {
+        Self::Fit { min: if legacy { max.min(TAB_WIDTH_FIT) } else { 0. }, max }
+    }
+}
+
+/// multiEditorTabsControl.ts `doLayoutTabsNonWrapping` and `updateFitTabMaxWidth`.
+/// The viewport already excludes Add Tab. Use the same sticky reserve for positioning and sizing.
+fn fit_tab_space(viewport: Option<f32>, sticky: f32, connected: bool) -> (f32, f32) {
+    let Some(width) = viewport else { return (0., FIT_TAB_MAX_WIDTH) };
+    let reserve = if width - sticky >= TAB_WIDTH_FIT { sticky } else { 0. };
+    let shoulders = if connected { 2. * CONNECTED_TAB_RADIUS } else { 0. };
+    (reserve, (width - reserve - shoulders).clamp(0., FIT_TAB_MAX_WIDTH))
 }
 
 /// connectedTabClipping.ts `updateConnectedTabClipping` for the active connected tab, in its own coordinates.
@@ -85,15 +112,20 @@ impl Workbench {
         let group = self.editors.id;
         let scroll = self.tab_scroll(group, upper);
         let active = self.editors.active_index().expect("tab bars are drawn only with an editor open");
-        let sticky_width: f32 = tabs.clone().map_while(|index| self.sticky_tab_width(index)).sum();
-        let fixed = match !upper && sticky_width > 0. && scroll.area_width.get() - sticky_width >= TAB_WIDTH_FIT {
-            true => tabs.start + tabs.clone().take_while(|index| self.sticky_tab_width(*index).is_some()).count(),
-            false => tabs.start,
-        };
-        scroll.sticky_width.set(if fixed > tabs.start { sticky_width } else { 0. });
+        let place = if upper { AddTabPlace::UpperBar } else { AddTabPlace::AfterLastTab { gap: 0. } };
+        let add_tab = self.add_tab_button(group, place, window, cx);
+        let connected = !upper && self.connected_editor_tabs();
+        let sticky_count = self.editors.sticky_count().saturating_sub(tabs.start).min(tabs.len());
+        let sticky_width = if sticky_count > 0 { self.sticky_tab_width(tabs.start).unwrap_or_default() * sticky_count as f32 } else { 0. };
+        let available = scroll.area_width.get();
+        let (reserve, cap) = fit_tab_space(available, sticky_width, connected);
+        let fixed = if !upper && reserve > 0. { tabs.start + sticky_count } else { tabs.start };
+        scroll.sticky_width.set(if upper { 0. } else { reserve });
+        let count = if sticky_width > 0. { tabs.len() - sticky_count } else { tabs.len() };
+        let sizing = self.tab_width(available.unwrap_or_default() - sticky_width, count, cap);
         let scrolled = fixed..tabs.end;
         let ids: Vec<u32> = scrolled.clone().map(|index| self.editors.editors[index].model_id).collect();
-        let clip = match !upper && scrolled.contains(&active) && *scroll.laid_out.borrow() == ids {
+        let clip = match connected && scrolled.contains(&active) && *scroll.laid_out.borrow() == ids {
             true => scroll.handle.bounds_for_item(active - fixed).map(|tab| {
                 let bounds = scroll.handle.bounds();
                 let left = f32::from(tab.left() - bounds.left());
@@ -109,9 +141,8 @@ impl Workbench {
         let reveal = scrolled.contains(&active).then(|| active - fixed);
         let has_left_neighbor = active > tabs.start;
         let last = active + 1 == tabs.end;
-        let (measured, laid_out) = (scroll.clone(), scroll.clone());
-        let place = if upper { AddTabPlace::UpperBar } else { AddTabPlace::AfterLastTab { gap: 0. } };
-        let add_tab = self.add_tab_button(group, place, window, cx);
+        let laid_out = scroll.clone();
+        let add_width = add_tab.as_ref().map(|_| self.tab_wrap(group).add_tab_width);
         let end = tabs.end;
         div()
             .relative()
@@ -119,11 +150,10 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .flex()
-            .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
             // multiEditorTabsControl.ts: files dropped on the bar's empty space go after its last tab.
             .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, end, window, cx)))
-            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))))
+            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.measured_tab(index, index == active, row(index), sizing, window, cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
             .child(
@@ -136,18 +166,25 @@ impl Workbench {
                     .pt(px(1.))
                     .h(px(height + 1.))
                     // connectedEditorTabs.css `.connected-tab-last`: the last tab keeps its shoulder and stroke after it.
-                    .when(!upper && self.connected_editor_tabs(), |tabs| tabs.pr(px(CONNECTED_TAB_RADIUS + 1.)))
+                    .when(connected, |tabs| tabs.pr(px(CONNECTED_TAB_RADIUS + 1.)))
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))),
+                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), sizing, window, cx))),
             )
             .children(add_tab)
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))
             // After the tabs' prepaint: their bounds are this frame's.
             .child(
                 canvas(
-                    move |_, window, cx| {
+                    move |area, window, cx| {
+                        let width = f32::from(area.size.width) - add_width.as_ref().map_or(0., |width| width.get());
+                        // Most bars are wider than 400px. Measuring one does not require a second
+                        // frame unless it changes the sizing or sticky positioning.
+                        let previous = laid_out.area_width.replace(Some(width));
+                        if previous != Some(width) && (matches!(sizing, TabWidth::Exact(_)) || fit_tab_space(Some(width), sticky_width, connected) != (reserve, cap)) {
+                            crate::workbench::part_view::redraw_after_frame(window, cx);
+                        }
                         *laid_out.laid_out.borrow_mut() = ids;
                         let Some(child) = reveal else { return };
                         let handle = &laid_out.handle;
@@ -158,11 +195,11 @@ impl Workbench {
                             return;
                         }
                         // The connected fill's shoulders count, and the last tab's 1px border.
-                        let left_shoulder = if has_left_neighbor && !upper { CONNECTED_TAB_RADIUS } else { 0. };
+                        let left_shoulder = if has_left_neighbor && connected { CONNECTED_TAB_RADIUS } else { 0. };
                         let left = (f32::from(tab.left() - bounds.left()) - left_shoulder).floor();
-                        let right = match upper {
-                            true => f32::from(tab.right() - bounds.left()),
-                            false => (f32::from(tab.right() - bounds.left()) + CONNECTED_TAB_RADIUS).ceil() + if last { 1. } else { 0. },
+                        let right = match connected {
+                            false => f32::from(tab.right() - bounds.left()),
+                            true => (f32::from(tab.right() - bounds.left()) + CONNECTED_TAB_RADIUS).ceil() + if last { 1. } else { 0. },
                         };
                         let scroll_left = -f32::from(handle.offset().x);
                         let target = revealed_scroll_left(scroll_left, width, left, right).clamp(0., f32::from(handle.max_offset().x).max(0.));
@@ -174,8 +211,21 @@ impl Workbench {
                     |_, _, _, _| {},
                 )
                 .absolute()
-                .size_0(),
+                .size_full(),
             )
+    }
+
+    /// Compute once per bar. Only the Fit mode uses the 400px limit.
+    pub(super) fn tab_width(&self, available: f32, count: usize, cap: f32) -> TabWidth {
+        match self.setting("workbench.editor.tabSizing").as_str() {
+            Some("shrink") => TabWidth::Shrink,
+            Some("fixed") => {
+                let min = self.setting("workbench.editor.tabSizingFixedMinWidth").as_f64().unwrap_or(50.) as f32;
+                let max = self.setting("workbench.editor.tabSizingFixedMaxWidth").as_f64().unwrap_or(160.) as f32;
+                TabWidth::Exact((available / count.max(1) as f32).clamp(min, max.max(min)))
+            }
+            _ => TabWidth::fit(cap, self.legacy_tab_sizing()),
+        }
     }
 
     /// multiEditorTabsControl.ts `getStickyTabWidth`: a sticky tab's width with `workbench.editor.pinnedTabSizing`
@@ -185,7 +235,7 @@ impl Workbench {
             return None;
         }
         match self.setting("workbench.editor.pinnedTabSizing").as_str() {
-            Some("compact") => Some(28.),
+            Some("compact") => Some(if self.legacy_tab_sizing() { 38. } else { 28. }),
             Some("shrink") => Some(80.),
             _ => None,
         }
@@ -316,6 +366,16 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.tab_scroll(workbench.editors.id, false).laid_out.borrow().len()), 30);
+    }
+
+    #[test]
+    fn fit_tabs_release_the_sticky_reserve_only_below_120_pixels() {
+        assert_eq!(fit_tab_space(None, 56., true), (0., 400.));
+        assert_eq!(fit_tab_space(Some(1200.), 56., true), (56., 400.));
+        assert_eq!(fit_tab_space(Some(176.), 56., false), (56., 120.));
+        assert_eq!(fit_tab_space(Some(176.), 56., true), (56., 106.));
+        assert_eq!(fit_tab_space(Some(175.), 56., true), (0., 161.));
+        assert_eq!(fit_tab_space(Some(10.), 0., true), (0., 0.));
     }
 
     #[test]

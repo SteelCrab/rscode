@@ -33,7 +33,7 @@ Upstream runs every pty in a separate pty host process (`ptyService.ts`). The po
 
 `app/src/terminal/pty.rs::spawn` starts two threads per terminal. `pty-read` reads the master in 64 KiB chunks and sends `PtyEvent::Data`. `pty-wait` waits for the child, then for the reader to finish or 200 ms, then sends `PtyEvent::Exit`. Both send into one unbounded channel, so the exit follows the last output unless the reader is still reading after the 200 ms, as node-pty's `unixTerminal.ts` orders them.
 
-`app/src/workbench/terminal_view.rs::pump_terminal_events` is the one reader of that channel: a task on the main thread that takes every event that is ready and hands the batch to `terminal_events`. Everything after the channel runs on the main thread: UTF-8 decoding, the parser, shell integration, the calls to the extension host.
+`app/src/workbench/terminal_view.rs::pump_terminal_events` is the one reader of that channel. It delivers the first packet immediately and `app/src/workbench/terminal_view/pty_turn.rs::ready` takes already queued packets up to 32 events or 64 KiB per turn. UTF-8 decoding, parsing, shell integration and extension-host calls all run on the foreground thread, so the iterator also checks a 2 ms budget between packets. A single packet can take longer. If more output is ready, `yield_once` requeues the task so pending input and drawing get a turn. An idle terminal waits on its channel, not a timer.
 
 - Writes to the pty (`app/src/terminal/pty.rs::write`) and the resize are direct calls from the main thread. A write after the shell exited fails and is dropped, as node-pty drops it.
 - The channel is unbounded and nothing pauses the reader, where upstream has flow control (`FlowControlConstants`). A process that prints faster than the main thread parses grows the queue.
@@ -45,9 +45,9 @@ Upstream runs every pty in a separate pty host process (`ptyService.ts`). The po
 
 ## From bytes to a frame
 
-`app/src/workbench/terminal_view.rs::terminal_data` is the one entry for process output, a pty's or an extension pseudoterminal's. It calls `app/src/terminal.rs::process`, then acts on what the chunk raised: the clipboard (OSC 52), auto replies, task output, history, the events for the extension host, quick fixes, OSC 99 notifications. Then it notifies, and the next frame draws.
+`app/src/workbench/terminal_view.rs::apply_terminal_data` handles each packet, from `terminal_events` for a pty or `terminal_data` for an extension pseudoterminal. It calls `app/src/terminal.rs::process`, then acts on what the chunk raised: the clipboard (OSC 52), auto replies, task output, history, the events for the extension host, quick fixes, OSC 99 notifications. The pty path shares the theme colors, auto-reply settings and redraw notification across a turn, not the packet-specific side effects.
 
-`process` returns `app/src/terminal.rs::Processed`: the chunk's text and its shell integration events in stream order. Output fed to `process` without `terminal_data` still updates the instance's commands, but is invisible to tasks, to `onDidWriteTerminalData`, to the command history and to the extension host's shell integration events.
+`process` returns `app/src/terminal.rs::Processed`: the chunk's text and its shell integration events in stream order. Output fed to `process` without `apply_terminal_data` still updates the instance's commands, but is invisible to tasks, to `onDidWriteTerminalData`, to the command history and to the extension host's shell integration events.
 
 `app/src/terminal.rs::feed` sets the theme's colors and the cell size on the `Term` before each parse. The parser answers OSC 4, 10, 11 and 12 and `CSI 14 t` while it parses, so the values must be there first.
 
@@ -79,14 +79,14 @@ The `exthost` crate holds no terminal logic, only the proxy ids of the terminal 
 
 ## Restart
 
-On quit the buffers of the persistent terminals are written as escape sequences that redraw them (`app/src/terminal/serialize.rs`, the serialize addon's format) and the layout of the groups beside them. On start `app/src/workbench/terminal_editor.rs::revive_terminals` starts new shells and replays the stored text onto each terminal's screen. The processes are new: only the screen content comes back, where upstream's pty host can reconnect to a live process after a window reload.
+On quit and on a window reload the buffers of the persistent terminals are written as escape sequences that redraw them (`app/src/terminal/serialize.rs`, the serialize addon's format) and the layout of the groups beside them. On start `app/src/workbench/terminal_editor.rs::revive_terminals` starts new shells and replays the stored text onto each terminal's screen. The processes are new: only the screen content comes back, where upstream's pty host can reconnect to a live process after a window reload.
 
 ## Check a change
 
-- The screen: `port/tools/cargo-test -p ghostty_vt the_viewport_rows_match_the_rows_read_one_cell_at_a_time`, or the whole crate with `port/tools/cargo-test -p ghostty_vt`.
-- The instance, the pty and the models: `port/tools/cargo-test terminal::`. One test of the pty: `port/tools/cargo-test a_shell_runs_in_a_pty_and_its_output_reaches_the_screen`.
-- Shell integration: `port/tools/cargo-test shell_integration::`, `port/tools/cargo-test prompt_input::`, `port/tools/cargo-test injection::`.
-- The view and the editor terminals: `port/tools/cargo-test terminal_view::`, `port/tools/cargo-test terminal_editor::`.
-- The extension API has no Rust test of its events. Run upstream's suites: `MOCHA_GREP='vscode API - terminal' port/tools/api-tests` and `MOCHA_GREP='vscode API - Terminal.shellIntegration' port/tools/api-tests`.
+- The screen: `port/tools/checks/cargo-test -p ghostty_vt the_viewport_rows_match_the_rows_read_one_cell_at_a_time`, or the whole crate with `port/tools/checks/cargo-test -p ghostty_vt`.
+- The instance, the pty and the models: `port/tools/checks/cargo-test terminal::`. One test of the pty: `port/tools/checks/cargo-test a_shell_runs_in_a_pty_and_its_output_reaches_the_screen`.
+- Shell integration: `port/tools/checks/cargo-test shell_integration::`, `port/tools/checks/cargo-test prompt_input::`, `port/tools/checks/cargo-test injection::`.
+- The view and the editor terminals: `port/tools/checks/cargo-test terminal_view::`, `port/tools/checks/cargo-test terminal_editor::`.
+- The extension API has no Rust test of its events. Run upstream's suites: `MOCHA_GREP='vscode API - terminal' port/tools/extensions/api-tests` and `MOCHA_GREP='vscode API - Terminal.shellIntegration' port/tools/extensions/api-tests`.
 - The typing budget: `cargo gc test --release -p app -- --ignored terminal_typing_frame_time --nocapture`, on a quiet machine ([performance.md](performance.md)).
 - After a change to `app/src/terminal/pty.rs` or `app/src/terminal/pty/conpty.rs`: `cargo gc clippy --workspace --all-targets --locked -- -D warnings` and the inventory row in [memory-safety.md](memory-safety.md).

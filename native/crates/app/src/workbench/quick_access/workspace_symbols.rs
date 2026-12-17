@@ -77,7 +77,7 @@ impl Workbench {
         let Some(symbols) = self.quick_access.workspace_symbols.as_ref().and_then(|state| state.symbols.as_ref()) else { return Some((Vec::new(), Vec::new(), true)) };
         let (entries, picks) = workspace_symbol_entries(symbols, &query, |uri| self.workspace_symbol_path(uri));
         if picks.is_empty() {
-            let no_results = Item { handle: 0, label: NO_RESULTS.into(), ..Item::default() };
+            let no_results = Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/symbolsQuickAccess#noSymbolResults"), NO_RESULTS).into_owned(), ..Item::default() };
             return Some((vec![Entry::Item(no_results)], vec![Accept::Nothing], false));
         }
         Some((entries, picks.into_iter().map(Accept::WorkspaceSymbol).collect(), false))

@@ -81,7 +81,7 @@ impl Workbench {
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.model_id == model_id) else { return };
                 let preferred = editor.sticky_outline.as_ref().and_then(|(_, provider)| provider.clone());
                 editor.sticky_outline = outline.and_then(|outline| from_outline_model(&outline, preferred.as_deref()));
-                cx.notify();
+                workbench.notify_active_editor_parts(cx);
             });
         })
         .detach();

@@ -98,7 +98,7 @@ impl Workbench {
 
     /// Runs before the webview panels update each render (webviewViewPane.ts `updateTreeVisibility`): a pane whose body
     /// shows activates `onView:<id>` and is resolved once its provider is there; the host hears visibility changes.
-    pub(super) fn update_webview_views(&mut self) {
+    pub(super) fn update_webview_views(&mut self, cx: &mut Context<Self>) {
         let views: Vec<_> = self.tree_views.views.iter().filter(|view| view.webview).map(|view| (view.id, view.name.clone(), self.tree_view_body_visible(view.id))).collect();
         for (id, name, visible) in views {
             let pane = self.webview_views.panes.entry(id.to_owned()).or_default();
@@ -109,13 +109,13 @@ impl Workbench {
             }
             pane.visible = visible;
             if visible && pane.handle.is_none() {
-                self.resolve_webview_view(id, name);
+                self.resolve_webview_view(id, name, cx);
             }
         }
     }
 
     /// webviewViewPane.ts `activate`, then mainThreadWebviewViews.ts `resolve`.
-    fn resolve_webview_view(&mut self, id: &str, name: String) {
+    fn resolve_webview_view(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
         drop(self.host.activate_by_event(&format!("onView:{id}")));
         let Some((extension, retain)) = self.webview_views.providers.get(id).cloned() else { return };
         self.webview_views.next_handle += 1;
@@ -130,7 +130,8 @@ impl Workbench {
         self.webview_panels.panels.push(panel);
         let parsed = state.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
         let title = pane.title.clone().map_or(Value::Null, Value::String);
-        self.host.send("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(id), title, parsed]);
+        let answer = self.host.call_cancellable("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(id), title, parsed]);
+        Self::watch_webview_resolution(handle, id.to_owned(), answer, cx);
     }
 
     /// The webview view whose webview has the keyboard: its pane is the focused view.

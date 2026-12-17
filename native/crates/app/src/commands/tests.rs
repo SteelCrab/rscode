@@ -232,3 +232,26 @@ fn before_the_host_is_up_a_registered_command_runs_without_waiting(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(unknown.borrow().as_ref().unwrap().as_ref().unwrap_err()["message"], "command 'unknownCommandId' not found");
 }
+
+/// commands.contribution.ts `runCommands.invalidArgs`/`runCommands.noCommandsToRun`.
+#[gpui::test]
+fn run_commands_argument_errors_follow_the_display_language_pack(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/commands/common/commands.contribution": {
+            "runCommands.invalidArgs": "'runCommands' hat ein Argument mit falschem Typ erhalten. Bitte überprüfen Sie das übergebene Argument.",
+            "runCommands.noCommandsToRun": "'runCommands' hat keine auszuführenden Befehle erhalten. Haben Sie Befehle im Argument 'runCommands' übergeben?",
+        },
+    }));
+    let messages = |args: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("runCommands", vec![args], window, cx)));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(messages(json!("x"), cx), ["'runCommands' hat ein Argument mit falschem Typ erhalten. Bitte überprüfen Sie das übergebene Argument."]);
+    let messages = messages(json!({ "commands": [] }), cx);
+    assert!(messages.contains(&"'runCommands' hat keine auszuführenden Befehle erhalten. Haben Sie Befehle im Argument 'runCommands' übergeben?".to_owned()), "{messages:?}");
+}

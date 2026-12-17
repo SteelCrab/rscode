@@ -109,6 +109,23 @@ fn paste_as_picks_an_edit_and_paste_as_text_skips_the_providers(cx: &mut TestApp
     assert_eq!(text(&workbench, cx), "[bar]()bar");
 }
 
+/// dataTransfer.ts `URI.file`: a dropped native path keeps `?` and `#` in the file path, not as a URI query or fragment.
+#[gpui::test]
+fn dropped_native_path_is_a_file_not_a_uri(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = open(cx, "drop-native-path", "");
+    let metadata = json!({ "supportsResolve": false, "dropMimeTypes": ["text/uri-list"] });
+    workbench.update(cx, |workbench, _| workbench.language_features.register("$registerDocumentOnDropEditProvider", vec![json!(6), json!("*"), metadata]));
+    let path = std::path::PathBuf::from("/elsewhere/scheme:name/file?.txt#1");
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_into_editor(Position::new(0, 0), vec![path.clone()], window, cx));
+    let call = receiver.try_iter().find(|message| message.method == "$provideDocumentOnDropEdits").expect("the drop asks the providers");
+    let uri = &call.args[4]["items"][0][1]["fileData"]["uri"];
+    assert_eq!(uri["scheme"], json!("file"));
+    assert_eq!(uri["path"], json!(path.to_string_lossy()));
+    assert_eq!(uri["query"], json!(""));
+    assert_eq!(uri["fragment"], json!(""));
+    assert_eq!(call.args[4]["items"][1][1]["asString"], json!(crate::editor_history::file_uri_string(&path)));
+}
+
 /// Files dropped with Shift: the extension's drop edit applies at the drop position, the path edits stay in the
 /// post-drop widget.
 #[gpui::test]
@@ -172,4 +189,26 @@ fn pasted_files_reach_the_providers_as_file_items(cx: &mut TestAppContext) {
     let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$providePasteEdits").collect();
     assert_eq!(calls.len(), 1, "mergeInDataFromCopy adds the resources Explorer copied as a uri list");
     assert_eq!(calls[0].args[4]["items"][1][1]["asString"], json!(crate::editor_history::file_uri_string(&image)));
+}
+
+#[gpui::test]
+fn polish_paste_picker_preserves_provider_titles(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, _) = open(cx, "paste-as-polish", "");
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/dropOrPasteInto/browser/copyPasteController": { "pasteAsPickerPlaceholder": "Wybierz akcję wklejania" },
+        "vs/editor/contrib/dropOrPasteInto/browser/defaultProviders": { "text.label": "Wstaw zwykły tekst" },
+        "vs/workbench/contrib/dropOrPasteInto/browser/commands": {
+            "configureDefaultPaste.label": "Skonfiguruj preferowaną akcję wklejania...",
+            "configureDefaultDrop.label": "Skonfiguruj preferowaną akcję upuszczania..."
+        }
+    }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let provider = paste_edit(Some(5), &json!({ "title": "Insert Plain Text", "insertText": "abc" }));
+        workbench.show_paste_as_pick(vec![provider, default_text_edit("abc")], Vec::new(), window, cx);
+        let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.placeholder.as_deref(), Some("Wybierz akcję wklejania"));
+        let labels: Vec<_> = input.order.iter().map(|row| input.rows[*row].item.label.as_str()).collect();
+        assert_eq!(labels, ["Insert Plain Text", "Wstaw zwykły tekst", "Skonfiguruj preferowaną akcję wklejania..."]);
+    });
+    assert_eq!(configure_label(true), "Skonfiguruj preferowaną akcję upuszczania...");
 }

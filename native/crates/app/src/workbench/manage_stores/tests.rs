@@ -472,3 +472,18 @@ fn install_specific_version_installs_from_the_store_of_its_row(cx: &mut gpui::Te
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
 }
+
+#[gpui::test]
+fn empty_gallery_and_filters_follow_the_display_language(cx: &mut gpui::TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/extensions/browser/extensionsViews": {"no extensions found": "Nie znaleziono rozszerzeń."},
+        "vs/workbench/contrib/extensions/browser/extensions.contribution": {"featured filter": "Polecane"}
+    }));
+    let (_fixture, workbench, cx) = workbench_on_stores("empty-gallery", both(serve_gallery(vec![]), serve_gallery(vec![])), cx);
+    search(&workbench, cx, "missing");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.extensions_viewlet.panes[0].message.as_ref().unwrap().1, "Nie znaleziono rozszerzeń.");
+        let actions = super::super::extensions_list_view::extensions_filter_actions(&workbench.stores);
+        assert!(matches!(&actions[0], crate::menus::MenuAction::Command { id, title, .. } if id == "extensions.filter.featured" && title == "Polecane"));
+    });
+}

@@ -95,13 +95,13 @@ impl Workbench {
             entries.push(Entry::Separator(None));
         }
         let select_another = picked.len() as i64;
-        entries.push(Entry::Item(Item { handle: select_another, label: "Select Another Kernel...".into(), ..Default::default() }));
+        entries.push(Entry::Item(Item { handle: select_another, label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectAnotherKernel.more"), "Select Another Kernel...").into_owned(), ..Default::default() }));
         let ids: Vec<String> = picked.iter().map(|kernel| kernel.id.clone()).collect();
         let label = self.notebook_uri_label(&uri);
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(match selected {
-            Some(_) => format!("Change kernel for '{label}'"),
-            None => format!("Select kernel for '{label}'"),
+            Some(_) => crate::nls::localize_args("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#prompt.placeholder.change", "Change kernel for '{0}'", &[&label]),
+            None => crate::nls::localize_args("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#prompt.placeholder.select", "Select kernel for '{0}'", &[&label]),
         });
         input.set_items(entries);
         let choice = self.choose(input, window, cx);
@@ -147,9 +147,9 @@ impl Workbench {
         let (view_type, uri) = (model.view_type.clone(), model.uri.clone());
         let picks = self.kernel_sources(&key, &view_type, window);
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some(if kernel_list_empty { "Select Kernel" } else { "Select Another Kernel" }.into());
-        input.placeholder = Some("Type to choose a kernel source".into());
-        input.buttons = vec![Button { handle: BACK, codicon: Some("quick-input-back".into()), tooltip: Some("Back".into()), ..Button::default() }];
+        input.title = Some(if kernel_list_empty { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#select"), "Select Kernel") } else { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectAnotherKernel"), "Select Another Kernel") }.into_owned());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectKernel.placeholder"), "Type to choose a kernel source").into_owned());
+        input.buttons = vec![Button { handle: BACK, codicon: Some("quick-input-back".into()), tooltip: Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickInput#quickInput.back"), "Back").into_owned()), ..Button::default() }];
         // `updateItems(isInitial)`: an empty first list keeps the progress bar.
         input.busy = picks.is_empty();
         input.set_items(picks.iter().enumerate().map(|(index, (item, _))| Entry::Item(Item { handle: index as i64, ..item.clone() })).collect());
@@ -254,10 +254,10 @@ impl Workbench {
             if enabled == extension_ids.len() {
                 return Vec::new();
             }
-            let item = Item { label: "$(lightbulb) Install/Enable suggested extensions".into(), description: Some(display_name.into()), ..Default::default() };
+            let item = Item { label: format!("$(lightbulb) {}", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#installSuggestedKernel"), "Install/Enable suggested extensions")), description: Some(display_name.into()), ..Default::default() };
             picks.push((item, SourcePick::Install(extension_ids.iter().map(|id| (*id).to_owned()).collect())));
         }
-        picks.push((Item { label: "Browse marketplace for kernel extensions".into(), ..Default::default() }, SourcePick::Marketplace));
+        picks.push((Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#searchForKernels"), "Browse marketplace for kernel extensions").into_owned(), ..Default::default() }, SourcePick::Marketplace));
         picks
     }
 
@@ -267,7 +267,7 @@ impl Workbench {
         let (all, _) = self.host.notebooks.kernels.matching(view_type, &key);
         let kernels: Vec<&Kernel> = kernel_ids.iter().filter_map(|id| all.iter().find(|kernel| kernel.id == *id).copied()).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some(format!("Select Kernel from {source}"));
+        input.title = Some(crate::nls::localize_args("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectKernelFromExtension", "Select Kernel from {0}", &[source]));
         input.set_items(kernels.iter().enumerate().map(|(index, kernel)| Entry::Item(kernel_item(index as i64, kernel, None))).collect());
         let ids: Vec<String> = kernels.iter().map(|kernel| kernel.id.clone()).collect();
         let choice = self.choose(input, window, cx);
@@ -346,8 +346,8 @@ fn kernel_item(handle: i64, kernel: &Kernel, selected: Option<&Kernel>) -> Item 
     let current = selected.is_some_and(|selected| selected.id == kernel.id);
     let description = match (current, &kernel.description) {
         (false, description) => description.clone(),
-        (true, None) => Some("Currently Selected".into()),
-        (true, Some(description)) => Some(format!("{description} - Currently Selected")),
+        (true, None) => Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#current1"), "Currently Selected").into_owned()),
+        (true, Some(description)) => Some(crate::nls::localize_args("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#current2", "{0} - Currently Selected", &[description])),
     };
     Item { handle, label: kernel.label.clone(), description, detail: kernel.detail.clone(), picked: current, ..Default::default() }
 }

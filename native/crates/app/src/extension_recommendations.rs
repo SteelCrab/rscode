@@ -3,6 +3,7 @@
 //! extensionIgnoredRecommendationsService.ts drops the unwanted and globally ignored ones.
 //! Port decision: a folder's `extensions.json` is read from `.vscode/` and `.rscode/`, `.rscode/` winning per key.
 
+use crate::nls::localize_key;
 use std::path::Path;
 
 use config::json::{self, ParseOptions};
@@ -103,7 +104,7 @@ pub fn parse_ignored(stored: Option<&str>) -> Vec<String> {
 /// extension and its publisher, else up to two publishers.
 pub fn prompt_message(extensions: &[(String, String)]) -> String {
     let what = match extensions {
-        [(name, publisher)] => format!("'{name}' extension from {publisher}"),
+        [(name, publisher)] => crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#extensionFromPublisher", "'{0}' extension from {1}", &[name, publisher]),
         _ => {
             let mut publishers: Vec<&str> = Vec::new();
             for (_, publisher) in extensions {
@@ -112,14 +113,14 @@ pub fn prompt_message(extensions: &[(String, String)]) -> String {
                 }
             }
             match publishers.as_slice() {
-                [one] => format!("extensions from {one}"),
-                [first, second] => format!("extensions from {first} and {second}"),
-                [first, second, ..] => format!("extensions from {first}, {second} and others"),
+                [one] => crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#extensionsFromPublisher", "extensions from {0}", &[one]),
+                [first, second] => crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#extensionsFromPublishers", "extensions from {0} and {1}", &[first, second]),
+                [first, second, ..] => crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#extensionsFromMultiplePublishers", "extensions from {0}, {1} and others", &[first, second]),
                 [] => String::new(),
             }
         }
     };
-    format!("Do you want to install the recommended {what} for this repository?")
+    crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#recommended", "Do you want to install the recommended {0} for {1}?", &[&what, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#this repository"), "this repository")])
 }
 
 #[cfg(test)]

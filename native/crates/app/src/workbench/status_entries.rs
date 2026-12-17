@@ -203,7 +203,7 @@ impl Workbench {
     /// mouse Manage Extension and Hide.
     pub(super) fn show_status_bar_context_menu(&mut self, under_mouse: Option<&DrawnStatusEntry>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let command = |id: String, title: String, checked: bool| MenuAction::Command { id, title, enabled: true, checked, alt: None };
-        let mut actions = vec![command("workbench.action.toggleStatusbarVisibility".into(), "Hide Status Bar".into(), false), MenuAction::Separator];
+        let mut actions = vec![command("workbench.action.toggleStatusbarVisibility".into(), crate::nls::localize_key(Some("vs/workbench/browser/parts/statusbar/statusbarPart#hideStatusBar"), "Hide Status Bar").into_owned(), false), MenuAction::Separator];
         let hidden = self.hidden_status_entries();
         let drawn = self.drawn_status_entries.borrow().clone();
         let mut handled = HashSet::new();
@@ -226,12 +226,12 @@ impl Workbench {
                 if self.commands.get(&manage).is_none() {
                     self.commands.register(manage.clone(), move |workbench, _, window, cx| workbench.execute_command("_extensions.manage", vec![json!(extension_id)], window, cx));
                 }
-                actions.push(command(manage, "Manage Extension".into(), false));
+                actions.push(command(manage, crate::nls::localize_key(Some("vs/workbench/browser/parts/statusbar/statusbarActions#manageExtension"), "Manage Extension").into_owned(), false));
             }
             let hide = format!("{HIDE_ENTRY_PREFIX}{}", entry.id);
             let id = entry.id.clone();
             self.register_status_entry_command(&hide, move |workbench, cx| workbench.set_status_entry_hidden(&id, true, cx));
-            actions.push(command(hide, format!("Hide '{}'", entry.name), false));
+            actions.push(command(hide, crate::nls::localize_args("vs/workbench/browser/parts/statusbar/statusbarActions#hide", "Hide '{0}'", &[&entry.name]), false));
         }
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
@@ -333,22 +333,22 @@ fn status_item_hover_key(kind: Option<&str>, part: &str) -> String {
 }
 
 /// The name of an editor status entry (editorStatus.ts, editorStatusBar.ts, mediaPreviewStatusBar.ts).
-pub(super) fn editor_status_entry_name(id: &str) -> &'static str {
+pub(super) fn editor_status_entry_name(id: &str) -> String {
     match id {
-        "status.editor.columnSelectionMode" => "Column Selection Mode",
-        "status.editor.tabFocusMode" => "Accessibility Mode",
-        "status.editor.inputMode" => "Enable Insert Mode",
-        "status.editor.selection" => "Editor Selection",
-        "status.editor.indentation" => "Editor Indentation",
-        "status.editor.encoding" => "Editor Encoding",
-        "status.editor.eol" => "Editor End of Line",
-        "status.editor.mode" => "Editor Language",
-        "status.editor.info" => "File Information",
-        "notebook.status.indentation" => "Notebook Indentation",
-        "notebook.activeCellStatus" => "Notebook Editor Selections",
-        "status.imagePreview.zoom" => "Image Zoom",
-        "status.imagePreview.dimensions" => "Image Dimensions",
-        "status.mediaPreview.fileSize" => "Media File Size",
+        "status.editor.columnSelectionMode" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.columnSelectionMode"), "Column Selection Mode").into_owned(),
+        "status.editor.tabFocusMode" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.tabFocusMode"), "Accessibility Mode").into_owned(),
+        "status.editor.inputMode" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.enableInsertMode"), "Enable Insert Mode").into_owned(),
+        "status.editor.selection" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.selection"), "Editor Selection").into_owned(),
+        "status.editor.indentation" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.indentation"), "Editor Indentation").into_owned(),
+        "status.editor.encoding" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.encoding"), "Editor Encoding").into_owned(),
+        "status.editor.eol" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.eol"), "Editor End of Line").into_owned(),
+        "status.editor.mode" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.mode"), "Editor Language").into_owned(),
+        "status.editor.info" => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#status.editor.info"), "File Information").into_owned(),
+        "notebook.status.indentation" => crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.indentation"), "Notebook Indentation").into_owned(),
+        "notebook.activeCellStatus" => crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.activeCellStatusName"), "Notebook Editor Selections").into_owned(),
+        "status.imagePreview.zoom" => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.zoomStatus"), "Image Zoom").into_owned(),
+        "status.imagePreview.dimensions" => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.dimensionsStatus"), "Image Dimensions").into_owned(),
+        "status.mediaPreview.fileSize" => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#mediaPreview.fileSizeStatus"), "Media File Size").into_owned(),
         id => panic!("no editor status entry {id}"),
     }
 }

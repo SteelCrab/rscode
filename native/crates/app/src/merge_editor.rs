@@ -3,7 +3,7 @@
 //! model/mapping.ts (the base ranges both inputs change), model/textModelDiffs.ts (the result's diff from base) and
 //! model/editing.ts. Drawn by `workbench/editor_view/merge_editor_view.rs`.
 
-use diff::{DiffOptions, LineRange, LineRangeMapping};
+use diff::{DiffAlgorithm, DiffOptions, LineRange, LineRangeMapping};
 use serde_json::{Value, json};
 
 use crate::diff_editor::Side;
@@ -67,7 +67,7 @@ impl MergeInput {
 
     /// `MergeEditorInput.getName`.
     pub fn name(&self) -> String {
-        format!("Merging: {}", self.result.name())
+        crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/mergeEditorInput#name", "Merging: {0}", &[&self.result.name()])
     }
 
     /// mainThreadEditorTabs.ts `_buildTabObject` of a `MergeEditorInput`: a `TextMergeInput` tab keyed by its result.
@@ -181,6 +181,7 @@ impl ModifiedBaseRange {
 /// `MergeEditorModel`: the modified base ranges of base, input1 and input2 (as of `versions`), the accepted and
 /// handled state of each, and the result's diff from base (as of `result_version`).
 pub struct MergeModel {
+    pub algorithm: DiffAlgorithm,
     pub versions: (u32, u32, u32),
     pub base: Vec<String>,
     pub input1: Vec<String>,
@@ -198,20 +199,22 @@ pub struct MergeModel {
 }
 
 /// mergeEditor's `MergeDiffComputer`: no whitespace trimming, no time limit, no moves.
-const MERGE_DIFF_OPTIONS: DiffOptions = DiffOptions { ignore_trim_whitespace: false, max_computation_time_ms: 0, compute_moves: false, extend_to_subwords: false };
+fn merge_diff(base: &[String], other: &[String], algorithm: DiffAlgorithm) -> Vec<LineRangeMapping> {
+    diff::compute_diff(base, other, DiffOptions { algorithm, ..Default::default() }).changes
+}
 
 impl MergeModel {
     /// `ModifiedBaseRange.fromDiffs` of the base-to-input diffs; every range starts unaccepted and unhandled until
     /// the first `sync_result`.
-    pub fn new(versions: (u32, u32, u32), base: Vec<String>, input1: Vec<String>, input2: Vec<String>) -> Self {
-        let diffs1 = diff::compute_diff(&base, &input1, MERGE_DIFF_OPTIONS).changes;
-        let diffs2 = diff::compute_diff(&base, &input2, MERGE_DIFF_OPTIONS).changes;
+    pub fn new(versions: (u32, u32, u32), base: Vec<String>, input1: Vec<String>, input2: Vec<String>, algorithm: DiffAlgorithm) -> Self {
+        let diffs1 = merge_diff(&base, &input1, algorithm);
+        let diffs2 = merge_diff(&base, &input2, algorithm);
         let ranges: Vec<ModifiedBaseRange> = align(&diffs1, &diffs2)
             .into_iter()
             .map(|alignment| ModifiedBaseRange { base: alignment.input, input1: alignment.output1, input2: alignment.output2, input1_diffs: alignment.mappings1, input2_diffs: alignment.mappings2 })
             .collect();
         let count = ranges.len();
-        MergeModel { versions, base, input1, input2, ranges, accepted: vec![State::Base; count], handled: vec![(false, false); count], result_diffs: Vec::new(), result_version: None, attached: Vec::new(), alternative_version_id: 0 }
+        MergeModel { algorithm, versions, base, input1, input2, ranges, accepted: vec![State::Base; count], handled: vec![(false, false); count], result_diffs: Vec::new(), result_version: None, attached: Vec::new(), alternative_version_id: 0 }
     }
 
     fn lines(&self, input: Input) -> &[String] {
@@ -239,7 +242,7 @@ impl MergeModel {
         }
         let first_run = self.result_version.is_none();
         self.result_version = Some(version);
-        self.result_diffs = diff::compute_diff(&self.base, result, MERGE_DIFF_OPTIONS).changes;
+        self.result_diffs = merge_diff(&self.base, result, self.algorithm);
         if !derive_states {
             return;
         }

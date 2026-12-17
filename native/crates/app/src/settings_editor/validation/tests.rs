@@ -408,3 +408,16 @@ fn uri_checks_work() {
         uri.accepts(json!(input));
     }
 }
+
+#[test]
+fn translated_limits_and_reordered_patterns_preserve_the_value() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/services/preferences/common/preferencesValidation": {
+            "validations.min": "Minimum to {0}.",
+            "validations.stringArrayItemPattern": "Wzorzec {1} odrzuca {0}."
+        }
+    }));
+    assert_eq!(validate(&json!({"type": "number", "minimum": 4}), &json!(3)), "Minimum to 4.");
+    let schema = json!({"type": "array", "items": {"type": "string", "pattern": "^abc"}});
+    assert_eq!(validate(&schema, &json!(["{1}"])), "Wzorzec '^abc' odrzuca '{1}'.");
+}

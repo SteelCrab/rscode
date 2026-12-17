@@ -47,6 +47,22 @@ fn instance_id(path: &Path) -> Option<u32> {
 }
 
 impl Workbench {
+    /// A change terminal `id` alone shows (its output, scrollback, selection, cursor): the view that drew the
+    /// Terminal view draws again, the other parts keep their frame. Every part draws again for a terminal in an
+    /// editor (its tab and the window title follow its title), while an editor window is open (it draws from the
+    /// Workbench) or before the Terminal view drew.
+    pub(super) fn notify_terminal_parts(&mut self, id: u32, cx: &mut Context<Self>) {
+        let in_editor = self.editors.all_tabs().any(|editor| editor.document().scheme == TERMINAL_EDITOR_SCHEME && instance_id(&editor.document().path) == Some(id));
+        let windows = self.auxiliary_windows.part_ids().next().is_some();
+        match self.terminal_view.drawn_in().filter(|_| !in_editor && !windows) {
+            Some(view) => {
+                self.redraw_root(cx);
+                gpui::App::notify(cx, view);
+            }
+            None => cx.notify(),
+        }
+    }
+
     /// terminalUri.ts `getTerminalUri` as terminalInstance.ts calls it, before the instance has a title: no fragment.
     fn terminal_editor_path(&self, id: u32) -> PathBuf {
         PathBuf::from(format!("/{}/{id}", self.workspace_id()))
@@ -267,17 +283,16 @@ impl Workbench {
 
     /// terminalService.ts `_onBeforeShutdownAsync`: a window shutdown for `reason`, with `window_count` windows open
     /// before it, stores the terminals when `_shouldReviveProcesses` says so. Quit stores them in the app's quit.
+    /// shortcut: a reload stores them too, where upstream's pty host keeps the processes for the window to reattach;
+    /// upgrade when the port has a pty owner that outlives the window.
     pub(super) fn persist_terminal_state_on_shutdown(&self, reason: ShutdownReason, window_count: usize) {
         let enabled = self.setting("terminal.integrated.enablePersistentSessions") != false;
-        if should_revive_processes(enabled, &self.setting("terminal.integrated.persistentSessionReviveProcess"), reason, window_count, cfg!(target_os = "macos")) {
-            self.persist_terminal_state();
+        if (enabled && reason == ShutdownReason::Reload) || should_revive_processes(enabled, &self.setting("terminal.integrated.persistentSessionReviveProcess"), reason, window_count, cfg!(target_os = "macos")) {
+            self.store_terminal_state();
         }
     }
 
-    /// terminalService.ts `_onWillShutdown` on quit and on the window shutdowns `persist_terminal_state_on_shutdown`
-    /// lets through, with localTerminalBackend.ts `persistTerminalState` and ptyService.ts `serializeTerminalState`:
-    /// each persistent terminal with its buffer replay, and the panel's groups (`_saveState`, which upstream stores on
-    /// each change; nothing changes them between the last change and the shutdown).
+    /// terminalService.ts `_onWillShutdown` on quit: stores the terminals unless the settings keep none.
     pub(super) fn persist_terminal_state(&self) {
         if self.setting("terminal.integrated.enablePersistentSessions") == false || self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
             let mut storage = self.workspace_storage.lock().unwrap();
@@ -285,6 +300,13 @@ impl Workbench {
             storage.delete(LAYOUT_INFO_KEY);
             return;
         }
+        self.store_terminal_state();
+    }
+
+    /// localTerminalBackend.ts `persistTerminalState` and ptyService.ts `serializeTerminalState`: each persistent
+    /// terminal with its buffer replay, and the panel's groups (`_saveState`, which upstream stores on each change;
+    /// nothing changes them between the last change and the shutdown).
+    fn store_terminal_state(&self) {
         let scrollback = self.setting("terminal.integrated.persistentSessionScrollback").as_u64().unwrap_or(100) as usize;
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
         let view = &self.terminal_view;
@@ -348,7 +370,7 @@ impl Workbench {
         };
         let size = (replay["cols"].as_u64().unwrap_or(80) as u16, replay["rows"].as_u64().unwrap_or(30) as u16);
         // `initialText` goes out with `writeln`.
-        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
+        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal(&crate::nls::localize_key(Some("vs/platform/terminal/node/ptyService#terminal-history-restored"), "History restored")));
         Some(TerminalRevive { id: self.terminal_view.reserve_id(), launch, size, initial_text })
     }
 

@@ -46,6 +46,10 @@ impl MainThreadWorkspace {
         self.folders = folders;
     }
 
+    pub(crate) fn contains_file(&self, path: &Path) -> bool {
+        self.folders.iter().filter_map(WorkspaceFolder::local_path).any(|folder| path.starts_with(folder))
+    }
+
     /// The folders on disk, the ones ripgrep and `workspaceContains` look in: as `search_folders`, other schemes are
     /// skipped (no extension search or file system providers serve them here).
     pub fn file_folders(&self) -> Vec<PathBuf> {

@@ -166,9 +166,9 @@ impl SnippetFile {
         };
         let source = match extension {
             Some((label, _)) => label.to_owned(),
-            None if self.source == SnippetSource::Workspace => "Workspace Snippet".to_owned(),
-            None if self.is_global_snippets => "Global User Snippet".to_owned(),
-            None => "User Snippet".to_owned(),
+            None if self.source == SnippetSource::Workspace => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.workspaceSnippetGlobal"), "Workspace Snippet").into_owned(),
+            None if self.is_global_snippets => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.userSnippetGlobal"), "Global User Snippet").into_owned(),
+            None => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.userSnippet"), "User Snippet").into_owned(),
         };
         let snippet_identifier = match extension {
             Some((_, root)) => format!("{}/{name}", self.location.strip_prefix(root).map_or("undefined".into(), |relative| relative.to_string_lossy())),
@@ -286,24 +286,20 @@ fn to_valid_snippet(extension_name: &str, extension_root: &Path, snippet: &Value
     let shown = |value: Option<&Value>| value.map_or("undefined".to_owned(), |value| value.as_str().map_or_else(|| value.to_string(), String::from));
     let path = snippet.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
     let Some(path) = path else {
-        return Err(format!("Expected string in `contributes.{extension_name}.path`. Provided value: {}", shown(snippet.get("path"))));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.path.0", "Expected string in `contributes.{0}.path`. Provided value: {1}", &[extension_name, &shown(snippet.get("path"))]));
     };
     let language = snippet.get("language").and_then(Value::as_str).filter(|language| !language.trim().is_empty());
     if language.is_none() && !path.ends_with(".code-snippets") {
-        return Err(format!("When omitting the language, the value of `contributes.{extension_name}.path` must be a `.code-snippets`-file. Provided value: {path}"));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.language.0", "When omitting the language, the value of `contributes.{0}.path` must be a `.code-snippets`-file. Provided value: {1}", &[extension_name, path]));
     }
     if let Some(language) = language
         && !is_registered_language(language)
     {
-        return Err(format!("Unknown language in `contributes.{extension_name}.language`. Provided value: {language}"));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.language", "Unknown language in `contributes.{0}.language`. Provided value: {1}", &[extension_name, language]));
     }
     let location = crate::extension_point_messages::join_path(extension_root, path);
     if !location.starts_with(extension_root) {
-        return Err(format!(
-            "Expected `contributes.{extension_name}.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.",
-            crate::extension_point_messages::uri_path(&location),
-            crate::extension_point_messages::uri_path(extension_root)
-        ));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.path.1", "Expected `contributes.{0}.path` ({1}) to be included inside extension's folder ({2}). This might make the extension non-portable.", &[extension_name, &crate::extension_point_messages::uri_path(&location), &crate::extension_point_messages::uri_path(extension_root)]));
     }
     let language = snippet.get("language").and_then(Value::as_str).filter(|language| !language.is_empty()).map(String::from);
     Ok((language, location))

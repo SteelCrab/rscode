@@ -1,5 +1,5 @@
 // files.autoGuessEncoding in the packaged app: the guess worker runs on the bundle's bun and node_modules.
-// port/tools/app-smoke copies encoding.test.ts's fixtures into the opened folder and turns the setting on.
+// port/tools/checks/app-smoke copies encoding.test.ts's fixtures into the opened folder and turns the setting on.
 const assert = require('assert');
 const vscode = require('vscode');
 

@@ -656,7 +656,8 @@ fn standard_token_type(scope: &str) -> Option<StandardTokenType> {
             continue;
         }
         for (word, token_type) in [("comment", Some(StandardTokenType::Comment)), ("string", Some(StandardTokenType::String)), ("regex", Some(StandardTokenType::RegEx)), ("meta.embedded", Some(StandardTokenType::Other))] {
-            if scope[start..].starts_with(word) && !is_word(start + word.len()) {
+            // Bytes, not `&scope[start..]`: `start` can fall inside a non-ASCII character of a substituted name.
+            if bytes[start..].starts_with(word.as_bytes()) && !is_word(start + word.len()) {
                 return token_type;
             }
         }
@@ -833,5 +834,20 @@ mod tests {
         let (tokens, state) = grammar.tokenize_line(&line, None).unwrap();
         assert!(state.equals(&grammar.initial_state()));
         assert!(tokens.last().unwrap().end < line.len() - 1, "the line stopped before the `{{`");
+    }
+
+    // rscode#649: HTML names an unknown attribute `meta.attribute.unrecognized.<name>.html`, so a scope can hold any
+    // text, and slicing it at a byte inside a non-ASCII character panicked.
+    #[test]
+    fn a_scope_name_with_non_ascii_text_gets_its_token_type() {
+        assert_eq!(standard_token_type("meta.attribute.unrecognized.устройства.html"), None);
+        assert_eq!(standard_token_type("meta.attribute.unrecognized.测试😀café.html"), None);
+        assert_eq!(standard_token_type("é.string.quoted"), Some(StandardTokenType::String));
+        assert_eq!(standard_token_type("éstring"), Some(StandardTokenType::String));
+        let source = r#"{"scopeName": "text.attr", "patterns": [{"match": "<ID (\\S+)>", "name": "meta.attribute.unrecognized.$1.html"}]}"#;
+        let raw = RawGrammarSource::parse(source, "attr.json").unwrap().instantiate(None);
+        let grammar = Grammar::new(raw, &GrammarConfiguration::default(), &Registry::default());
+        let (tokens, _) = grammar.tokenize_line("Задача <ID устройства>", None).unwrap();
+        assert!(tokens.iter().any(|t| t.scopes.scope_name == "meta.attribute.unrecognized.устройства.html"));
     }
 }

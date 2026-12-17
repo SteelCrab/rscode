@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
-use exthost::rpc::{VSBUFFER_KEY, WITH_BUFFERS_KEY};
+use exthost::rpc::{VSBUFFER_KEY, WITH_BUFFERS_KEY, undefined};
 use futures::channel::oneshot;
 use gpui::{AsyncApp, Context, WeakEntity, Window};
 use serde_json::{Value, json};
@@ -381,7 +381,9 @@ impl Workbench {
             })
             .collect();
         let mut applied = model.apply_edits(edits).map_err(|error| serialized_error(&error))?;
-        let (uri, dirty, metadata, view_type) = (model.uri.clone(), model.dirty, model.metadata.clone(), model.view_type.clone());
+        let (uri, dirty, view_type) = (model.uri.clone(), model.dirty, model.view_type.clone());
+        // mainThreadNotebookDocuments.ts only passes metadata for ChangeDocumentMetadata.
+        let metadata = applied.document_metadata_changed.then(|| model.metadata.clone());
         // replEditor.ts `handleAppend`: a REPL editor that gets a cell is the most recent one.
         if !applied.added.is_empty() && self.host.notebooks.interactives.iter().any(|interactive| interactive.repl && interactive.notebook == key) {
             self.host.notebooks.most_recent_repl = Some(key.to_owned());
@@ -400,8 +402,7 @@ impl Workbench {
         let removed: Vec<(String, std::path::PathBuf)> = applied.removed.iter().filter_map(|cell| uri_parts(&cell.uri).ok()).map(|(scheme, path)| (scheme.to_owned(), path)).collect();
         self.editors.models.retain(|model| !removed.iter().any(|(scheme, path)| model.document().is(scheme, path)));
         if let Some(event) = &applied.event {
-            let metadata = if applied.document_metadata_changed { metadata } else { Value::Null };
-            self.host.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ WITH_BUFFERS_KEY: event }), json!(dirty), metadata]);
+            self.host.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ WITH_BUFFERS_KEY: event }), json!(dirty), metadata.unwrap_or_else(undefined)]);
         }
         if dirty != was_dirty {
             self.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![uri, json!(dirty)]);
@@ -703,11 +704,13 @@ impl Workbench {
     /// Opens or activates the notebook's editor; the editor id the host knows it by.
     pub(super) fn show_notebook(&mut self, key: &str, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> NotebookResult {
         let path = Path::new(key);
-        self.activate_column(&options["position"], Some((NOTEBOOK_EDITOR_SCHEME, path)));
-        let pinned = options["pinned"] != false;
-        if !options["position"].as_i64().is_some_and(|column| column >= 0) {
-            self.leave_locked_group(NOTEBOOK_EDITOR_SCHEME, path);
+        if !self.enter_requested_modal_group(&options["position"], window, cx) {
+            self.activate_column(&options["position"], Some((NOTEBOOK_EDITOR_SCHEME, path)));
+            if !options["position"].as_i64().is_some_and(|column| column >= 0) {
+                self.leave_locked_group(NOTEBOOK_EDITOR_SCHEME, path);
+            }
         }
+        let pinned = options["pinned"] != false;
         let previous = self.editors.active_tab().map(|editor| editor.model_id);
         match self.editors.editors.iter().position(|editor| editor.document().is(NOTEBOOK_EDITOR_SCHEME, path)) {
             Some(index) => {
@@ -801,8 +804,7 @@ impl Workbench {
         self.interactive_input_changed();
         self.release_notebooks();
         let visible: Vec<(Option<usize>, u32)> = self
-            .groups_in_grid_order()
-            .into_iter()
+            .groups_including_modal()
             .enumerate()
             .filter_map(|(column, group)| self.editors.group_active_tab(group).filter(|editor| editor.document().scheme == NOTEBOOK_EDITOR_SCHEME).map(|editor| (Some(column), editor.model_id)))
             .collect();

@@ -327,6 +327,18 @@ fn size_shows_the_title_reply_and_some_comments_no_taller_than_content_or_editor
 }
 
 #[test]
+fn a_grown_reply_rises_to_show_its_bottom_and_stops_at_the_room_below_the_comments() {
+    assert_eq!(rise_to_show_bottom(100., 400., 300.), 92.);
+    assert_eq!(rise_to_show_bottom(10., 400., 300.), 2.);
+    let mut model = model();
+    model.fit_editor_height(200.);
+    let room = model.room_below_comments(heights(200., 300.));
+    assert!(room < 0., "a reply already taller than a short editor has no more room: {room}");
+    model.fit_editor_height(2000.);
+    assert!(model.room_below_comments(heights(100., 40.)) > 0.);
+}
+
+#[test]
 fn size_fits_its_content_up_to_part_of_the_editor_unless_the_user_chose_a_height() {
     let mut model = model();
     model.update_growth(COLLAPSED_REPLY);

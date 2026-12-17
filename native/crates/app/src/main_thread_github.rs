@@ -26,7 +26,7 @@ impl Workbench {
         match method {
             "$getAnonymousClient" => {
                 if !self.github_clients.anonymous.insert(handle) {
-                    return Outcome::Ready(Ok(error("unknown", "The GitHub client could not be created.")));
+                    return Outcome::Ready(Ok(error("unknown", &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadGitHub#github.invalidHandle"), "The GitHub client could not be created."))));
                 }
                 Outcome::Ready(Ok(json!({ "kind": "ok" })))
             }
@@ -44,8 +44,8 @@ impl Workbench {
                     .detach();
                 Outcome::Pending(receiver)
             }
-            "$getClient" => Outcome::Ready(Ok(error("authentication", "The selected GitHub session is not available to this extension."))),
-            _ => Outcome::Ready(Ok(error("disposed", "The GitHub client has been disposed."))),
+            "$getClient" => Outcome::Ready(Ok(error("authentication", &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadGitHub#github.sessionUnavailable"), "The selected GitHub session is not available to this extension.")))),
+            _ => Outcome::Ready(Ok(error("disposed", &crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadGitHub#github.clientDisposed"), "The GitHub client has been disposed.")))),
         }
     }
 }
@@ -95,6 +95,34 @@ fn error(code: &str, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mainThreadGitHub.ts `github.invalidHandle`, `github.sessionUnavailable` and `github.clientDisposed`.
+    #[gpui::test]
+    fn client_errors_follow_the_display_language_pack(cx: &mut gpui::TestAppContext) {
+        use std::path::Path;
+
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/api/browser/mainThreadGitHub": {
+                "github.invalidHandle": "Der GitHub-Client konnte nicht erstellt werden.",
+                "github.sessionUnavailable": "Die ausgewählte GitHub-Sitzung ist für diese Erweiterung nicht verfügbar.",
+                "github.clientDisposed": "Der GitHub-Client wurde entsorgt.",
+            },
+        }));
+        let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let message = |method: &str, cx: &mut gpui::VisualTestContext| {
+            workbench.update(cx, |workbench, cx| match workbench.handle_github_request(method, &[json!(7)], cx) {
+                crate::commands::Outcome::Ready(Ok(value)) => value["error"]["message"].as_str().unwrap_or_default().to_owned(),
+                _ => panic!("a ready error outcome"),
+            })
+        };
+        assert_eq!(message("$getAnonymousClient", cx), "");
+        assert_eq!(message("$getAnonymousClient", cx), "Der GitHub-Client konnte nicht erstellt werden.");
+        assert_eq!(message("$getClient", cx), "Die ausgewählte GitHub-Sitzung ist für diese Erweiterung nicht verfügbar.");
+        assert_eq!(message("$unknown", cx), "Der GitHub-Client wurde entsorgt.");
+    }
 
     #[test]
     fn gists_become_dtos() {

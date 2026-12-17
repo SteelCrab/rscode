@@ -262,6 +262,8 @@ pub struct FoldingMarkers {
     pub start: onig::Regex,
     /// The start pattern with its flags, as `collectRegionHeaders` compiles it.
     pub start_with_flags: onig::Regex,
+    /// A necessary byte for common region markers, independent of case folding.
+    pub(super) region_byte: Option<u8>,
 }
 
 enum MarkerLines {
@@ -277,7 +279,13 @@ impl FoldingMarkers {
         } else {
             MarkerLines::Separate { start: marker_regex(start, start_flags)?, end: marker_regex(end, end_flags)? }
         };
-        Ok(FoldingMarkers { lines, start: marker_regex(start, "")?, start_with_flags: marker_regex(start, start_flags)? })
+        // Match whole patterns only. A custom alternative may have no comment prefix at all.
+        let region_byte = match start {
+            r"^\s*//\s*#?region\b" | r"^\s*//\s*#region\b" => Some(b'/'),
+            r"^\s*#region\b" | r"^\s*#\s*region\b" | r"^\s*#\s*pragma\s+region\b" => Some(b'#'),
+            _ => None,
+        };
+        Ok(FoldingMarkers { lines, region_byte, start: marker_regex(start, "")?, start_with_flags: marker_regex(start, start_flags)? })
     }
 
     /// (is start, is end) for a line.

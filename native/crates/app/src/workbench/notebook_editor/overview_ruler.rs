@@ -31,13 +31,17 @@ struct RulerCell {
 impl Workbench {
     pub(super) fn notebook_overview_ruler(&self, tab: u32, rows: &[CellRow], window: &Window) -> Div {
         let decorations = self.notebook_find_ruler_decorations(tab);
-        let scroller = self.notebook_list_scroller(tab);
+        let scroller = self.notebook_drawn_list_scroller(tab);
         let bounds = scroller.bounds();
         let scroll_height = scroller.max_position().y + f32::from(bounds.size.height);
         let Some(model) = self.host.notebooks.editor(tab).and_then(|editor| self.host.notebooks.model(&editor.notebook)) else { return div() };
+        if decorations.is_empty() {
+            return div().absolute().top_0().right_0().bottom_0().w(px(RULER_WIDTH));
+        }
+        let editors = self.cell_editors();
         let cells: Vec<RulerCell> = rows
             .iter()
-            .map(|row| RulerCell { index: row.index, height: row.layout.height, editor_height: row.layout.editor_height, lines: self.cell_line_count(&model.cells[row.index].uri) })
+            .map(|row| RulerCell { index: row.index, height: row.layout.height, editor_height: row.layout.editor_height, lines: editors.get(&model.cells[row.index].uri).map_or(1, |editor| editor.document().lines.len()) })
             .collect();
         // `getLayoutInfo().height` is the whole editor's, the notebook toolbar's 26px included: the marks sit that much
         // lower than the list's scale, and the canvas runs past the list's bottom.

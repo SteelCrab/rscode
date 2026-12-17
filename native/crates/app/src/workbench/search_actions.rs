@@ -37,8 +37,6 @@ mod tests;
 const SEARCH_HISTORY_KEY: &str = "workbench.search.history";
 /// `SearchUIState` turns slow after this long (`doSearch`'s slowTimer).
 const SLOW_SEARCH: Duration = Duration::from_secs(2);
-/// `searchMaxResultsWarning`.
-const LIMIT_HIT_WARNING: &str = "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.";
 /// replaceService.ts `toReplaceResource`: the file's path with the `private` scheme and its scheme in the query.
 const REPLACE_PREVIEW_QUERY: &str = r#"{"scheme":"file"}"#;
 
@@ -441,7 +439,7 @@ impl Workbench {
     }
 
     /// The Search view's context keys (searchView.ts, constants.ts `SearchContext`).
-    pub(super) fn search_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn search_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let visible = self.side_bar_view == SideBarView::Search;
         context.insert("searchViewletVisible".into(), json!(visible));
         if !visible {
@@ -948,7 +946,7 @@ impl Workbench {
         query.folder_queries.retain(|folder_query| remote_roots.contains(&folder_query.folder) || folder_query.folder.exists());
         if searched > 0 && query.folder_queries.is_empty() {
             let missing = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting).map(|query| query.folder_queries[0].folder.clone());
-            return Err(format!("Search path not found: {}", missing.unwrap_or_default().display()));
+            return Err(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#searchPathNotFoundError", "Search path not found: {0}", &[&missing.unwrap_or_default().to_string_lossy()]));
         }
         Ok(query)
     }
@@ -1013,13 +1011,13 @@ impl Workbench {
             let (message, link) = no_results_message(completed, self.search.only_open_editors, include, exclude);
             self.search.message = Some(vec![MessagePart::Text(message), MessagePart::Link(link)]);
             if self.folder.is_none() {
-                self.search.message = Some(vec![MessagePart::Text("You have not opened or specified a folder. Only open files are currently searched - ".into()), MessagePart::Link(MessageLink::OpenFolder)]);
+                self.search.message = Some(vec![MessagePart::Text(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#searchWithoutFolder"), "You have not opened or specified a folder. Only open files are currently searched - ").into_owned()), MessagePart::Link(MessageLink::OpenFolder)]);
             }
         } else {
             self.update_result_count_message();
         }
         if completed && complete.limit_hit {
-            self.search.warnings.push(LIMIT_HIT_WARNING.to_string());
+            self.search.warnings.push(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#searchMaxResultsWarning"), "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.").into_owned());
         }
         if completed {
             self.search.warnings.extend(complete.messages);
@@ -1042,10 +1040,10 @@ impl Workbench {
         let mut parts = vec![MessagePart::Text(result_count_message(view.result.count(), files))];
         if files > 0 {
             if !view.use_excludes_and_ignore_files {
-                parts.extend([MessagePart::Text(" - exclude settings and ignore files are disabled (".into()), MessagePart::Link(MessageLink::EnableExcludes), MessagePart::Text(")".into())]);
+                parts.extend([MessagePart::Text(format!(" - {} (", crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#useIgnoresAndExcludesDisabled"), "exclude settings and ignore files are disabled"))), MessagePart::Link(MessageLink::EnableExcludes), MessagePart::Text(")".into())]);
             }
             if view.only_open_editors {
-                parts.extend([MessagePart::Text(" - searching only in open files (".into()), MessagePart::Link(MessageLink::DisableOpenEditors), MessagePart::Text(")".into())]);
+                parts.extend([MessagePart::Text(format!(" - {} (", crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#onlyOpenEditors"), "searching only in open files"))), MessagePart::Link(MessageLink::DisableOpenEditors), MessagePart::Text(")".into())]);
             }
             parts.extend([MessagePart::Text(" - ".into()), MessagePart::Link(MessageLink::OpenInEditor)]);
         }
@@ -1086,15 +1084,17 @@ impl Workbench {
     }
 
     /// A model with results changed: its file's matches are found again in it (`FileMatchImpl.updateMatchesForModel`).
-    pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) {
-        let Some(pattern) = self.search.pattern.as_ref() else { return };
-        let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return };
-        let Some(model) = self.editors.model(scheme, path) else { return };
+    /// Returns whether it had results, which the Search view shows.
+    pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) -> bool {
+        let Some(pattern) = self.search.pattern.as_ref() else { return false };
+        let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
+        let Some(model) = self.editors.model(scheme, path) else { return false };
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
         self.search.result.set_model_matches(folder, path, &model.document().lines, &params);
         self.update_result_count_message();
+        true
     }
 
     /// A click on a result row: a match opens in a preview editor, keeping the focus (`onPointer`), or pinned and
@@ -1249,7 +1249,7 @@ impl Workbench {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let preview_uri = json!({ "$mid": 1, "scheme": "private", "path": path.to_string_lossy(), "query": REPLACE_PREVIEW_QUERY });
         let options = json!([null, { "preserveFocus": preserve_focus, "pinned": pinned, "revealIfVisible": true }]);
-        drop(self.execute_command("_workbench.diff", vec![file_uri, preview_uri, json!(format!("{name} \u{2194} {name} (Replace Preview)")), options], window, cx));
+        drop(self.execute_command("_workbench.diff", vec![file_uri, preview_uri, json!(crate::nls::localize_args("vs/workbench/contrib/search/browser/replaceService#fileReplaceChanges", "{0} ↔ {1} (Replace Preview)", &[&name, &name])), options], window, cx));
     }
 
     /// `ReplacePreviewModel`'s `onReplaceTermChanged` and `fileMatch.onChange`: every open preview shows the file with
@@ -1397,7 +1397,7 @@ impl Workbench {
         let replace_value = self.search.value(SearchField::Replace).to_string();
         let message = replace_all_confirmation_message(occurrences, files, &replace_value);
         cx.spawn_in(window, async move |workbench, cx| {
-            if !confirm(&workbench, cx, PromptLevel::Info, message, None, "Replace").await {
+            if !confirm(&workbench, cx, PromptLevel::Info, message, None, &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#replaceAll.confirm.button"), "&&Replace")).await {
                 return;
             }
             let _ = workbench.update(cx, |workbench, cx| {

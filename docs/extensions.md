@@ -24,7 +24,7 @@ How an extension gets on disk and into a window: the folders, the scan, the stor
 - Built-in extensions: `<app root>/extensions`, or the folder in `VSCODE_GPUI_EXTENSIONS`, plus the product.json `builtInExtensions` under `<app root>/.build/builtInExtensions` (`app/src/main.rs::scan_system_extensions`). Nothing writes there at run time.
 - User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/stores/mod.rs::extension_key` for a store install (it adds `-<targetPlatform>`).
 - `extensions.json` is the list of what a profile has installed. The default profile's file is in the extensions folder; another profile has its own file and shares the folders. The default profile's file also holds the application scoped extensions of every profile (`port/notes.md`, "Application scope").
-- `.obsolete` lists `<id>-<version>` keys of folders to delete at the next start. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
+- `.obsolete` lists the actual extension folder names to delete at the next start, including a gallery target platform suffix. Startup cleanup also recognizes legacy `<id>-<version>` keys and removes matching platform folders that no profile uses. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
 - Store downloads: `<user data>/CachedExtensionVSIXs/<store id>/<key>`, a folder per store, so two stores' packages of one id and version stay apart (`exthost/src/stores/mod.rs::download_location`). A VSIX cached at the folder's root before the per-store folders is never read again, and, like every cached VSIX, never removed.
 
 The layout is upstream's (`extensionsProfileScannerService.ts`, `extensionManagementService.ts` `ExtensionsScanner`), down to the old `location` each entry keeps beside `relativeLocation`.
@@ -124,20 +124,20 @@ Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtensi
 
 ## Built-in extensions
 
-The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/fetch-builtin-extensions` puts in place.
+The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.
 
 - A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`WindowExtensions::run`, `Job::Uninstall`).
-- To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
+- To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
 - Which extensions of the scanned set run is a separate question: enablement, workspace trust and proposed API ([extension-host.md](extension-host.md), "Extensions as data").
 
 ## Check a change
 
-- `port/tools/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
-- `port/tools/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
-- `port/tools/cargo-test -p exthost sign` and `port/tools/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
-- `port/tools/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
-- `port/tools/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).
-- `port/tools/cargo-test -p app cli_process`: the CLI commands, the stores of its settings and policies.
-- `port/tools/cargo-test -p app manage_stores`: the merged search, error rows and Retry, no enabled store, `@store:`, Manage Stores, Remove Store, Add Store, installs from a row's store.
-- `port/tools/extensions-check` (on the Studio, after `port/tools/build-exthost`): packs the fixture VSIXs and installs and uninstalls them in a running app; `PORT_GALLERY=1` adds an install from Open VSX.
+- `port/tools/checks/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
+- `port/tools/checks/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
+- `port/tools/checks/cargo-test -p exthost sign` and `port/tools/checks/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
+- `port/tools/checks/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
+- `port/tools/checks/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).
+- `port/tools/checks/cargo-test -p app cli_process`: the CLI commands, the stores of its settings and policies.
+- `port/tools/checks/cargo-test -p app manage_stores`: the merged search, error rows and Retry, no enabled store, `@store:`, Manage Stores, Remove Store, Add Store, installs from a row's store.
+- `port/tools/extensions/extensions-check` (on the Studio, after `port/tools/build/build-exthost`): packs the fixture VSIXs and installs and uninstalls them in a running app; `PORT_GALLERY=1` adds an install from Open VSX.
 - `exthost/src/bin/exthost-probe.rs` with `--install-vsix <file> --uninstall <id>`: the same against a host, without a window.

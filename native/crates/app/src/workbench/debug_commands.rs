@@ -1,7 +1,6 @@
 //! The debug commands of debugCommands.ts, debugEditorActions.ts and the views' actions, with the context keys of
 //! debug.ts that their keybindings and menus read.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use futures::channel::oneshot;
@@ -174,7 +173,7 @@ impl Workbench {
             workbench.breakpoints_changed(crate::debug::BreakpointsChange::default(), true, cx);
             let ids: Vec<String> = workbench.debug.sessions.iter().map(|session| session.id.clone()).collect();
             for id in ids {
-                workbench.send_all_breakpoints(&id, cx);
+                workbench.send_all_breakpoints(&id, &[], cx);
             }
             Outcome::done()
         });
@@ -493,7 +492,7 @@ impl Workbench {
     pub(super) fn open_folder_launch_json(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let file = config::service::folder_config_dir(&folder).join("launch.json");
         if !file.exists() {
-            let content = "{\n\t// Use IntelliSense to learn about possible attributes.\n\t// Hover to view descriptions of existing attributes.\n\t// For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387\n\t\"version\": \"0.2.0\",\n\t\"configurations\": []\n}";
+            let content = initial_launch_json();
             let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&file, content));
             if let Err(error) = written {
                 return Outcome::error(format!("writing {}: {error}", file.display()));
@@ -504,7 +503,7 @@ impl Workbench {
     }
 
     /// debug.ts context keys.
-    pub(super) fn debug_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn debug_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let state = self.debug.state();
         let focused = self.debug.focused_session();
         context.insert("debugState".into(), json!(state.context_value()));
@@ -556,6 +555,14 @@ impl Workbench {
     }
 }
 
+/// debugger.ts `getInitialConfigurationContent` with no initial configurations.
+fn initial_launch_json() -> String {
+    let attributes = crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugger#launch.config.comment1"), "Use IntelliSense to learn about possible attributes.");
+    let descriptions = crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugger#launch.config.comment2"), "Hover to view descriptions of existing attributes.");
+    let link = crate::nls::localize_args("vs/workbench/contrib/debug/common/debugger#launch.config.comment3", "For more information, visit: {0}", &["https://go.microsoft.com/fwlink/?linkid=830387"]);
+    format!("{{\n\t// {attributes}\n\t// {descriptions}\n\t// {link}\n\t\"version\": \"0.2.0\",\n\t\"configurations\": []\n}}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -566,6 +573,16 @@ mod tests {
     use super::*;
     use crate::debug::session::Session;
     use crate::editor::{Position, Selection};
+
+    #[test]
+    fn localized_launch_comments_preserve_the_link_and_json_keys() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({"vs/workbench/contrib/debug/common/debugger": {
+            "launch.config.comment3": "Więcej informacji: {0}"
+        }}));
+        let content = super::initial_launch_json();
+        assert!(content.contains("// Więcej informacji: https://go.microsoft.com/fwlink/?linkid=830387"));
+        assert!(content.contains("\"configurations\": []"));
+    }
 
     #[gpui::test]
     fn run_to_cursor_continues_the_thread_that_verified_and_removes_its_breakpoint_at_the_stop(cx: &mut TestAppContext) {
@@ -656,6 +673,31 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// rscode#909, debugService.ts `removeBreakpoints`: the file of a removed breakpoint is sent again, with no breakpoints
+    /// once its last one is gone, so the adapter stops there no more.
+    #[gpui::test]
+    fn removing_the_last_breakpoint_of_a_file_sends_the_file_with_none(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let uri = crate::debug::uri_from_string("file:///tmp/a.dart");
+        workbench.update(cx, |workbench, _| {
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "dart", "request": "launch" }), json!({}), None, json!({}));
+            session.initialized = true;
+            workbench.debug.sessions.push(session);
+            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(2)]);
+        });
+        host.try_iter().count();
+
+        workbench.update(cx, |workbench, cx| workbench.toggle_breakpoint(&uri, 2, None, cx));
+        let sent: Vec<Value> = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).collect();
+        let set = sent.iter().find(|request| request["command"] == "setBreakpoints").expect("the file is sent again");
+        assert_eq!(set["arguments"]["source"]["path"]["path"], "/tmp/a.dart");
+        assert_eq!(set["arguments"]["breakpoints"], json!([]));
     }
 
     #[gpui::test]
@@ -767,7 +809,7 @@ mod tests {
                 let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(3) };
                 workbench.set_debug_focus(focus, super::super::debug_service::Reveal::TakingFocus, window, cx);
                 if !laid_out {
-                    workbench.editor_laid_out(viewport, None, cx);
+                    _ = workbench.editor_laid_out(viewport, None);
                 }
                 workbench.editors.active().unwrap().scroll.top
             })

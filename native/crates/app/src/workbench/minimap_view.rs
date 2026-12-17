@@ -305,7 +305,7 @@ impl Workbench {
         let background = self.minimap_background();
         let label_background = Rgba { a: 0.7, ..background };
         let label_foreground = Rgba { a: 1., ..self.theme.color("editor.foreground").unwrap_or_else(|| Rgba::try_from(self.theme.tokens.color_map()[1].as_str()).expect("the token color map holds hex colors")) };
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         // minimap.css: only `.slider-mouseover` hides the slider.
         let opacity = if settings.slider_always { 1. } else { self.minimap.slider.opacity(now, SLIDER_TRANSITION) };
         let minimap_opacity = if settings.autohide == Autohide::None { 1. } else { self.minimap.autohide.opacity(now, AUTOHIDE_TRANSITION) };
@@ -344,7 +344,7 @@ impl Workbench {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                         workbench.update(cx, |workbench, cx| {
                             workbench.minimap.drag = None;
-                            workbench.minimap.update_slider(Instant::now());
+                            workbench.minimap.update_slider(cx.background_executor().now());
                             cx.notify();
                         });
                     }
@@ -630,7 +630,7 @@ impl Workbench {
 
     /// The pointer entered or left the minimap: the slider, and with `autohide: mouseover` the minimap, fade.
     fn minimap_mouse_over_changed(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         self.minimap.update_slider(now);
         if self.editors.active().is_some_and(|editor| self.minimap_settings(editor).autohide == Autohide::Mouseover) {
             self.minimap.autohide.set(self.minimap.mouse_over, now, AUTOHIDE_TRANSITION);
@@ -641,7 +641,7 @@ impl Workbench {
     fn start_minimap_drag(&mut self, pointer: f32, layout: MinimapLayout, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("the minimap shows only with an editor open");
         self.minimap.drag = Some(MinimapDrag { pointer, layout, scroll_top: editor.scroll.top });
-        self.minimap.update_slider(Instant::now());
+        self.minimap.update_slider(cx.background_executor().now());
         cx.notify();
     }
 
@@ -664,7 +664,7 @@ impl Workbench {
         }
         self.minimap.scroll_top = editor.scroll.top;
         if self.minimap_settings(editor).autohide == Autohide::Scroll {
-            self.minimap.autohide.set(true, Instant::now(), AUTOHIDE_TRANSITION);
+            self.minimap.autohide.set(true, cx.background_executor().now(), AUTOHIDE_TRANSITION);
             self.minimap.active = Some(cx.spawn(async move |workbench, cx| {
                 // `_hideSoon`: 500ms, again while the pointer is over the minimap.
                 loop {
@@ -674,7 +674,7 @@ impl Workbench {
                             return false;
                         }
                         workbench.minimap.active = None;
-                        workbench.minimap.autohide.set(false, Instant::now(), AUTOHIDE_TRANSITION);
+                        workbench.minimap.autohide.set(false, cx.background_executor().now(), AUTOHIDE_TRANSITION);
                         cx.notify();
                         true
                     });
@@ -689,12 +689,12 @@ impl Workbench {
             workbench
                 .update(cx, |workbench, cx| {
                     workbench.minimap.scrolling = None;
-                    workbench.minimap.update_slider(Instant::now());
+                    workbench.minimap.update_slider(cx.background_executor().now());
                     cx.notify();
                 })
                 .ok();
         }));
-        self.minimap.update_slider(Instant::now());
+        self.minimap.update_slider(cx.background_executor().now());
     }
 }
 
@@ -753,7 +753,7 @@ impl Workbench {
 fn section_headers(editor: &OpenEditor, options: &SectionHeaderOptions) -> Vec<SectionHeader> {
     let document = &editor.document();
     let options = FindOptions {
-        region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags).filter(|_| options.show_region),
+        region_start: document.folding_markers.as_deref().filter(|_| options.show_region),
         mark_regex: options.mark_regex.as_deref(),
         block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
     };

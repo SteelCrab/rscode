@@ -25,8 +25,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, IsChild, IsWindowVisible, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -82,10 +82,16 @@ impl Host {
         }
     }
 
+    /// The child style is independent of whether an ancestor clip is currently shown.
+    fn requested_visible(&self) -> bool {
+        // SAFETY: the HWND is owned by this live host.
+        unsafe { GetWindowLongW(self.hwnd, GWL_STYLE) & WS_VISIBLE.0 as i32 != 0 }
+    }
+
     fn set_visible(&self, visible: bool) {
         // SAFETY: as in `move_to`.
         unsafe {
-            if IsWindowVisible(self.hwnd).as_bool() == visible {
+            if self.requested_visible() == visible {
                 return;
             }
             let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
@@ -322,7 +328,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         if let Some(frame) = host.frame.get() {
             fit(&controller, frame);
         }
-        controller.SetIsVisible(IsWindowVisible(host.hwnd).as_bool())?;
+        controller.SetIsVisible(host.requested_visible())?;
         *host.webview.borrow_mut() = Some(webview);
         *host.controller.borrow_mut() = Some(controller);
     }

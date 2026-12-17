@@ -179,10 +179,10 @@ impl MultiDiffInput {
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
     pub fn name(&self) -> String {
-        let label = self.label.as_deref().unwrap_or("Multi Diff Editor");
+        let label = self.label.as_deref().map(std::borrow::Cow::Borrowed).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#name"), "Multi Diff Editor"));
         match self.files.len() {
-            1 => format!("{label} (1 file)"),
-            count => format!("{label} ({count} files)"),
+            1 => crate::nls::localize_args("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#nameWithOneFile", "{0} (1 file)", &[&label]),
+            count => crate::nls::localize_args("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#nameWithFiles", "{0} ({1} files)", &[&label, &count.to_string()]),
         }
     }
 
@@ -511,10 +511,10 @@ impl FileDiff {
     /// (`min_hidden` and `min_context` lines) of a new diff. Each side is its lines and version.
     pub fn update(&mut self, original: (&[String], u32), modified: (&[String], u32), options: DiffOptions, min_hidden: usize, min_context: usize) {
         let versions = (original.1, modified.1);
-        let key = (options.ignore_trim_whitespace, options.max_computation_time_ms, options.compute_moves);
-        if !self.diff.as_ref().is_some_and(|diff| diff.versions == versions && diff.options == key) {
+        if !self.diff.as_ref().is_some_and(|diff| diff.versions == versions && diff.options == options) {
             let diff = diff::compute_diff(original.0, modified.0, options);
-            self.diff = Some(ComputedDiff { versions, options: key, diff });
+            self.diff = Some(ComputedDiff { versions, options, diff });
+            self.unchanged_key = None;
         }
         let unchanged_key = (versions, min_hidden, min_context);
         if self.unchanged_key == Some(unchanged_key) {
@@ -700,6 +700,18 @@ mod tests {
         file.update((&EMPTY_MODEL, 0), (&modified, 1), DiffOptions::default(), 3, 3);
         assert_eq!(file.status(), Some("A"));
         assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true, false, &[], &[]), vec![line(Some(0), Some(0)), line(None, Some(1))]);
+    }
+
+    #[test]
+    fn changing_the_algorithm_realigns_an_added_file_with_a_final_newline() {
+        let modified = lines("added\n");
+        let mut file = FileDiff::new(None, side("/new.txt"), None);
+        let rows = |file: &FileDiff| file.rows(&EMPTY_MODEL, modified.len(), true, false, &[], &[]);
+        file.update((&EMPTY_MODEL, 0), (&modified, 1), DiffOptions::default(), 3, 3);
+        assert_eq!(rows(&file), [line(None, Some(0)), line(Some(0), Some(1))]);
+        let builtin = DiffOptions { algorithm: diff::DiffAlgorithm::Advanced, ..Default::default() };
+        file.update((&EMPTY_MODEL, 0), (&modified, 1), builtin, 3, 3);
+        assert_eq!(rows(&file), [line(Some(0), Some(0)), line(None, Some(1))]);
     }
 
     #[test]
