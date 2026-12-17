@@ -119,6 +119,7 @@ mod tests {
                 assert!(!exited);
                 match event {
                     PtyEvent::Data(bytes) => data.extend(bytes),
+                    PtyEvent::Ready(_) => {}
                     PtyEvent::Exit(code) => {
                         assert_eq!(code, Some(42));
                         exited = true;

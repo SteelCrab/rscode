@@ -216,6 +216,8 @@ fn a_remote_windows_file_menu_closes_the_remote_connection(cx: &mut TestAppConte
     assert_eq!(remote[at - 1], ("workbench.action.remote.close".to_owned(), "Close Re&&mote Connection".to_owned(), true));
     // remoteIndicator.ts `miCloseRemote`, which the reference (a local window) has no key for.
     let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/workbench/contrib/remote/browser/remoteIndicator": { "miCloseRemote": "Remoteverbindung sch&&ließen" } }));
+    // menus.rs `workbench_menus` localizes the registry when it is built, as `MenuItemAction` reads its title.
+    workbench.update(cx, |workbench, _| workbench.menus = crate::menus::workbench_menus());
     assert!(file_ids(cx).iter().any(|(id, title, _)| id == "workbench.action.remote.close" && title == "Remoteverbindung sch&&ließen"));
 }
 
