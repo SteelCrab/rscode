@@ -1,12 +1,10 @@
 //! viewsWelcomeContribution.ts and viewPane.ts `ViewWelcomeController`: the welcome content of the Explorer's
 //! empty view, the Source Control view and empty extension tree views, registered by the workbench and by `contributes.viewsWelcome`.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use exthost::scan::ScannedExtension;
 use gpui::{div, prelude::FluentBuilder, px, Context, Div, InteractiveElement, InteractiveText, ParentElement, StatefulInteractiveElement, Styled, StyledText, Window};
-use serde_json::Value;
 
 use super::opener::{OpenOptions, Target};
 use super::Workbench;
@@ -28,30 +26,47 @@ pub struct ViewContent {
     pub order: Option<f64>,
 }
 
-const OPEN_FOLDER: &str = "[Open Folder](command:workbench.action.files.openFolder)";
-
 /// explorerViewlet.ts and scm.contribution.ts registrations for a local desktop window (the remote one is left out).
 fn workbench_contents(view: &str) -> Vec<ViewContent> {
     let content = |content: String, when: &str, group: Option<&str>| ViewContent { content, when: Some(when.into()), precondition: None, group: group.map(str::to_owned), order: group.map(|_| 1.) };
     match view {
-        EXPLORER_EMPTY_VIEW => vec![
-            content("You have not yet added a folder to the workspace.\n[Open Folder](command:workbench.action.addRootFolder)".into(), "workbenchState == 'workspace' && openFolderWorkspaceSupport", Some("2_open")),
-            content(
-                "You have not yet opened a folder.\n[Open Folder](command:workbench.action.files.openFolderViaWorkspace)\n[Open Recent](command:workbench.action.openRecent)".into(),
-                "workbenchState == 'workspace' && !openFolderWorkspaceSupport",
-                Some("2_open"),
-            ),
-            content(
-                format!("You have not yet opened a folder.\n{OPEN_FOLDER}\nOpening a folder will close all currently open editors. To keep them open, [add a folder](command:workbench.action.addRootFolder) instead."),
-                "editorIsOpen && (workbenchState != 'workspace' && remoteName == '' || workbenchState != 'workspace' && isWeb)",
-                Some("2_open"),
-            ),
-            content(format!("You have not yet opened a folder.\n{OPEN_FOLDER}"), "!editorIsOpen && (workbenchState != 'workspace' && remoteName == '' || workbenchState != 'workspace' && isWeb)", Some("2_open")),
-        ],
+        super::view_panes::SCM_HISTORY_VIEW => vec![content(
+            crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scm.contribution#no history items"), "The selected source control provider does not have any source control history items.").into_owned(),
+            "scmHistoryItemCount == 0",
+            None,
+        )],
+        EXPLORER_EMPTY_VIEW => {
+            let open = crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/explorerViewlet#openFolder"), "Open Folder");
+            let recent = crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/explorerViewlet#openRecent"), "Open Recent");
+            let add = crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/explorerViewlet#addAFolder"), "add a folder");
+            let open_folder = format!("[{open}](command:workbench.action.files.openFolder)");
+            vec![
+                content(crate::nls::localize_args("vs/workbench/contrib/files/browser/explorerViewlet#noWorkspaceHelp", "You have not yet added a folder to the workspace.\n{0}", &[&format!("[{open}](command:workbench.action.addRootFolder)")]), "workbenchState == 'workspace' && openFolderWorkspaceSupport", Some("2_open")),
+                content(
+                    crate::nls::localize_args("vs/workbench/contrib/files/browser/explorerViewlet#noFolderHelpWeb", "You have not yet opened a folder.\n{0}\n{1}", &[&format!("[{open}](command:workbench.action.files.openFolderViaWorkspace)"), &format!("[{recent}](command:workbench.action.openRecent)")]),
+                    "workbenchState == 'workspace' && !openFolderWorkspaceSupport",
+                    Some("2_open"),
+                ),
+                content(
+                    crate::nls::localize_args("vs/workbench/contrib/files/browser/explorerViewlet#noFolderButEditorsHelp", "You have not yet opened a folder.\n{0}\nOpening a folder will close all currently open editors. To keep them open, {1} instead.", &[&open_folder, &format!("[{add}](command:workbench.action.addRootFolder)")]),
+                    "editorIsOpen && (workbenchState != 'workspace' && remoteName == '' || workbenchState != 'workspace' && isWeb)",
+                    Some("2_open"),
+                ),
+                content(crate::nls::localize_args("vs/workbench/contrib/files/browser/explorerViewlet#noFolderHelp", "You have not yet opened a folder.\n{0}", &[&open_folder]), "!editorIsOpen && (workbenchState != 'workspace' && remoteName == '' || workbenchState != 'workspace' && isWeb)", Some("2_open")),
+            ]
+        }
         SCM_VIEW => vec![
-            content("No source control providers registered.".into(), "default", None),
-            content("None of the registered source control providers work in Restricted Mode.".into(), "scm.providerCount == 0 && isWorkspaceTrustEnabled && !isWorkspaceTrusted", None),
-            content("[Manage Workspace Trust](command:workbench.trust.manage)".into(), "scm.providerCount == 0 && isWorkspaceTrustEnabled && !isWorkspaceTrusted", None),
+            content(crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scm.contribution#no open repo"), "No source control providers registered.").into_owned(), "default", None),
+            content(
+                crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scm.contribution#no open repo in an untrusted workspace"), "None of the registered source control providers work in Restricted Mode.").into_owned(),
+                "scm.providerCount == 0 && isWorkspaceTrustEnabled && !isWorkspaceTrusted",
+                None,
+            ),
+            content(
+                format!("[{}](command:workbench.trust.manage)", crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scm.contribution#manageWorkspaceTrustAction"), "Manage Workspace Trust")),
+                "scm.providerCount == 0 && isWorkspaceTrustEnabled && !isWorkspaceTrusted",
+                None,
+            ),
         ],
         _ => Vec::new(),
     }
@@ -104,7 +119,7 @@ pub fn view_contents(view: &str, extensions: &[ScannedExtension]) -> Vec<ViewCon
 }
 
 /// `ViewWelcomeController.getContentDescriptors`: the contents whose `when` holds, else the default one.
-pub fn visible_contents(contents: &[ViewContent], context: &HashMap<String, Value>) -> Vec<ViewContent> {
+pub fn visible_contents(contents: &[ViewContent], context: &crate::contextkey::KeyContext) -> Vec<ViewContent> {
     let holds = |when: &Option<String>| when.as_deref().and_then(Expr::deserialize).is_none_or(|when| when.evaluate(context));
     let visible: Vec<ViewContent> = contents.iter().filter(|content| content.when.as_deref() != Some("default") && holds(&content.when)).cloned().collect();
     if visible.is_empty() {
@@ -116,7 +131,10 @@ pub fn visible_contents(contents: &[ViewContent], context: &HashMap<String, Valu
 impl Workbench {
     /// The view's `.welcome-view-content`, or `None` when no content shows.
     pub(super) fn view_welcome(&self, view: &str, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let context = self.key_context(window);
+        let mut context = self.key_context(window);
+        if view == super::view_panes::SCM_HISTORY_VIEW {
+            context.insert("scmHistoryItemCount".into(), serde_json::json!(self.scm_graph.view_models.len()));
+        }
         let contents = visible_contents(&view_contents(view, &self.extensions), &context);
         if contents.is_empty() {
             return None;
@@ -198,7 +216,7 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -206,7 +224,7 @@ mod tests {
         ScannedExtension { id: "vscode.git".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "viewsWelcome": welcomes } }).into() }
     }
 
-    fn context(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
+    fn context(pairs: &[(&str, Value)]) -> crate::contextkey::KeyContext {
         pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect()
     }
 
@@ -235,6 +253,27 @@ mod tests {
     }
 
     #[test]
+    fn scm_welcome_uses_the_pack_and_keeps_git_content_and_trust_command() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/scm/browser/scm.contribution": {
+                "no history items": "Brak historii.",
+                "no open repo": "Brak dostawców.",
+                "no open repo in an untrusted workspace": "Tryb ograniczony.",
+                "manageWorkspaceTrustAction": "Zarządzaj zaufaniem"
+            }
+        }));
+        let graph = view_contents(crate::workbench::view_panes::SCM_HISTORY_VIEW, &[]);
+        assert_eq!(visible_contents(&graph, &context(&[("scmHistoryItemCount", json!(0))]))[0].content, "Brak historii.");
+        assert!(visible_contents(&graph, &context(&[("scmHistoryItemCount", json!(1))])).is_empty());
+        let contents = view_contents(SCM_VIEW, &[extension(json!([]), json!([{ "view": "scm", "contents": "Zainstaluj Git", "when": "git.missing" }]))]);
+        let shown = |pairs: &[(&str, Value)]| visible_contents(&contents, &context(pairs)).into_iter().map(|content| content.content).collect::<Vec<_>>();
+        assert_eq!(shown(&[("scm.providerCount", json!(0))]), ["Brak dostawców."]);
+        assert_eq!(shown(&[("git.missing", json!(true))]), ["Zainstaluj Git"]);
+        assert_eq!(shown(&[("scm.providerCount", json!(0)), ("isWorkspaceTrustEnabled", json!(true)), ("isWorkspaceTrusted", json!(false))]),
+            ["Tryb ograniczony.", "[Zarządzaj zaufaniem](command:workbench.trust.manage)"]);
+    }
+
+    #[test]
     fn default_shows_only_without_other_content() {
         let contents = view_contents(SCM_VIEW, &[extension(json!([]), json!([{ "view": "scm", "contents": "git missing", "when": "git.missing" }]))]);
         let shown = |pairs: &[(&str, Value)]| visible_contents(&contents, &context(pairs)).into_iter().map(|content| content.content).collect::<Vec<_>>();
@@ -243,10 +282,23 @@ mod tests {
     }
 
     #[test]
+    fn localized_empty_explorer_keeps_command_links() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/files/browser/explorerViewlet": {
+                "openFolder": "Otwórz folder",
+                "noFolderHelp": "Nie otwarto folderu.\n{0}"
+            }
+        }));
+        let contents = view_contents(EXPLORER_EMPTY_VIEW, &[]);
+        let shown = visible_contents(&contents, &context(&[("editorIsOpen", json!(false)), ("workbenchState", json!("empty")), ("remoteName", json!(""))]));
+        assert_eq!(shown[0].content, "Nie otwarto folderu.\n[Otwórz folder](command:workbench.action.files.openFolder)");
+    }
+
+    #[test]
     fn explorer_help_follows_open_editors() {
         let contents = view_contents(EXPLORER_EMPTY_VIEW, &[]);
         let shown = |open: bool| visible_contents(&contents, &context(&[("editorIsOpen", json!(open)), ("workbenchState", json!("empty")), ("remoteName", json!("")), ("openFolderWorkspaceSupport", json!(true))]));
-        assert!(shown(false)[0].content.ends_with(OPEN_FOLDER));
+        assert!(shown(false)[0].content.ends_with("[Open Folder](command:workbench.action.files.openFolder)"));
         assert!(shown(true)[0].content.contains("add a folder"));
         assert_eq!(shown(true).len(), 1);
     }

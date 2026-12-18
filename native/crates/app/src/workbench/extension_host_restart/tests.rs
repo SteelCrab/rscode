@@ -190,18 +190,22 @@ fn a_debug_session_vetoes_the_restart_until_confirmed(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     let stopped = || receiver.try_iter().any(|message| message.method == "stopExtensionHost");
-    let answer = |button: usize, cx: &mut gpui::VisualTestContext| {
+    let answer = |button: usize, expected: (&str, Option<&str>), cx: &mut gpui::VisualTestContext| {
         workbench.update(cx, |workbench, cx| {
             let dialog = &workbench.dialogs[0].dialog;
-            assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), ("Please confirm restart of extensions.", Some("A debug session is still running that would terminate.")));
+            assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), expected);
             workbench.close_custom_dialog(button, cx);
         });
         cx.run_until_parked();
     };
     restart(cx);
-    answer(1, cx);
+    answer(1, ("Please confirm restart of extensions.", Some("A debug session is still running that would terminate.")), cx);
     assert!(!stopped(), "a veto keeps the host");
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/services/extensions/common/abstractExtensionService": {"extensionStopVetoMessage": "Erweiterungen neu starten?"},
+        "vs/workbench/contrib/debug/browser/debugService": {"active debug session": "Eine Debugsitzung läuft noch."}
+    }));
     restart(cx);
-    answer(0, cx);
+    answer(0, ("Erweiterungen neu starten?", Some("Eine Debugsitzung läuft noch.")), cx);
     assert!(stopped());
 }

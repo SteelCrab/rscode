@@ -17,7 +17,7 @@ pub fn running_bundle() -> Option<PathBuf> {
     (bundle.extension()? == "app" && executable.parent()?.ends_with("Contents/MacOS")).then(|| bundle.to_path_buf())
 }
 
-/// The Linux and Windows archive's folder (port/tools/package-linux): the executable beside `resources/app`.
+/// The Linux and Windows archive's folder (port/tools/linux/package-linux): the executable beside `resources/app`.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn running_bundle() -> Option<PathBuf> {
     let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();

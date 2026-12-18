@@ -99,12 +99,24 @@ mod tests {
         }
         let (_, cx) = cx.add_window_view(|_, _| Layered);
         cx.run_until_parked();
+        // Only Metal blurs (`Window::paint_backdrop_blur`): on the other platforms the blur outside the layer is its
+        // tint quad too.
+        let (outside, inside) = (hsla(0.6, 0.5, 0.5, 0.5), hsla(0.3, 0.5, 0.5, 0.5));
+        let (blurs, tints) = if cfg!(target_os = "macos") {
+            (vec![outside], vec![inside])
+        } else {
+            (vec![], vec![outside, inside])
+        };
         cx.update(|window, _| {
             let scene = &window.rendered_frame.scene;
             let sprites: Vec<_> = scene.polychrome_sprites.iter().map(backdrop_tint).collect();
-            assert_eq!(sprites, [hsla(0.6, 0.5, 0.5, 0.5)]);
+            assert_eq!(sprites, blurs);
             let quads: Vec<_> = scene.quads.iter().map(|quad| quad.background.solid).collect();
-            assert!(!quads.is_empty() && quads.iter().all(|color| *color == hsla(0.3, 0.5, 0.5, 0.5)), "{quads:?}");
+            assert!(
+                tints.iter().all(|tint| quads.contains(tint))
+                    && quads.iter().all(|color| tints.contains(color)),
+                "{quads:?}"
+            );
         });
     }
 }

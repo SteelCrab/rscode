@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -15,9 +15,10 @@ function script(path: string, body: string) {
 
 // Starts AppRun as the AppImage does: the executable name filled in, APPDIR set by the runtime. `app` is the body of
 // the fake binary, `ldd` the output of the fake ldd. A fake zenity records the dialog it would show.
-function run({ app, ldd = '', lddError = '', display = true, args = [] as string[] }) {
+function run({ app, bundled = false, ldd = '', lddError = '', display = true, args = [] as string[] }) {
 	const dir = mkdtempSync(join(tmpdir(), 'apprun-'));
 	dirs.push(dir);
+	if (bundled) mkdirSync(join(dir, 'webkit'));
 	const appRun = join(dir, 'AppRun');
 	writeFileSync(appRun, readFileSync(join(import.meta.dir, 'AppRun'), 'utf8').replaceAll('@@NAME@@', 'rscode'));
 	script(join(dir, 'rscode'), app);
@@ -81,4 +82,13 @@ test('an ordinary error exit does not display a loader dialog', () => {
 	expect(code).toBe(1);
 	expect(stderr).toBe('ordinary-error\n');
 	expect(dialog).toBeUndefined();
+});
+
+test.skipIf(process.platform !== 'linux')('WebKit finds helpers under the mount without exporting a library path', () => {
+	const { code, stdout } = run({
+		bundled: true,
+		app: 'test "$(readlink /proc/self/fd/9)" = "$APPDIR/webkit" && test "$WEBKIT_INJECTED_BUNDLE_PATH" = "$APPDIR/webkit/injected-bundle" && echo "$LD_LIBRARY_PATH"',
+	});
+	expect(code).toBe(0);
+	expect(stdout.trim()).toBe(process.env.LD_LIBRARY_PATH ?? '');
 });

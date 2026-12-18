@@ -1,7 +1,6 @@
 //! output.contribution.ts actions of the Output view: switch output, Show Output Channels, clear, auto scroll, open
 //! in editor, the active channel's log level, the level and category filters and the filter text.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Pixels, Window};
 use serde_json::{Value, json};
@@ -39,7 +38,7 @@ pub enum OutputPick {
 }
 
 /// The level toggles of the filter menu, with `LogLevelToString` and `LogLevelToLocalizedString`.
-const LEVEL_FILTERS: [(Level, &str, &str); 5] = [(Level::Trace, "trace", "Trace"), (Level::Debug, "debug", "Debug"), (Level::Info, "info", "Info"), (Level::Warning, "warn", "Warning"), (Level::Error, "error", "Error")];
+const LEVEL_FILTERS: [(Level, &str, u8); 5] = [(Level::Trace, "trace", 1), (Level::Debug, "debug", 2), (Level::Info, "info", 3), (Level::Warning, "warn", 4), (Level::Error, "error", 5)];
 
 impl Workbench {
     pub(super) fn register_output_actions(&mut self) {
@@ -81,7 +80,7 @@ impl Workbench {
             }
             Outcome::done()
         });
-        for (level, _, _) in LOG_LEVELS {
+        for (level, _) in LOG_LEVELS {
             self.commands.register(format!("workbench.action.output.activeOutputLogLevel.{level}"), move |workbench, _, _, _| {
                 if let Some(id) = workbench.output.active.clone() {
                     workbench.set_output_log_level(&id, level);
@@ -108,7 +107,7 @@ impl Workbench {
         // outputServices.ts `outputLocation` under windowLogsPath; task.contribution.ts registers the Tasks channel in it.
         let output_location = file.parent().expect("a window logs folder").join(format!("output_{}", exthost::utc::logs_folder_name(std::time::SystemTime::now())));
         self.output.register_window_log(file);
-        self.output.register_channel(OutputChannel::new(TASKS_OUTPUT_CHANNEL_ID.into(), "Tasks".into(), output_location.join("tasks.log"), false));
+        self.output.register_channel(OutputChannel::new(TASKS_OUTPUT_CHANNEL_ID.into(), crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/task.contribution#tasks"), "Tasks").into_owned(), output_location.join("tasks.log"), false));
         self.sync_output_channel_commands();
     }
 
@@ -129,7 +128,7 @@ impl Workbench {
     }
 
     /// outputServices.ts context keys of the active channel and the view's filters.
-    pub(super) fn output_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn output_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert(format!("{OUTPUT_VIEW_ID}.active"), json!(true));
         context.insert("inOutput".into(), json!(self.output_focused(window)));
         context.insert("outputView.scrollLock".into(), json!(self.output_view.scroll_lock));
@@ -202,9 +201,9 @@ impl Workbench {
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
             }
-            for (level, name, title) in LEVEL_FILTERS {
+            for (level, name, number) in LEVEL_FILTERS {
                 let checked = self.output.filters.level_shown(level);
-                actions.push(MenuAction::Command { id: format!("workbench.actions.{OUTPUT_VIEW_ID}.toggle.{name}"), title: title.into(), enabled: true, checked, alt: None });
+                actions.push(MenuAction::Command { id: format!("workbench.actions.{OUTPUT_VIEW_ID}.toggle.{name}"), title: crate::output::log_level_label(number), enabled: true, checked, alt: None });
             }
         }
         let context = self.key_context(window);
@@ -218,12 +217,12 @@ impl Workbench {
         let current = self.output.channel_log_level(&id);
         let mut actions: Vec<MenuAction> = LOG_LEVELS
             .iter()
-            .map(|&(level, _, title)| MenuAction::Command { id: format!("workbench.action.output.activeOutputLogLevel.{level}"), title: title.into(), enabled: true, checked: current == Some(level), alt: None })
+            .map(|&(level, _)| MenuAction::Command { id: format!("workbench.action.output.activeOutputLogLevel.{level}"), title: crate::output::log_level_label(level), enabled: true, checked: current == Some(level), alt: None })
             .collect();
         let context = self.key_context(window);
         actions.push(MenuAction::Separator);
         let is_default = context.get("activeLogOutput.levelIsDefault") == Some(&json!(true));
-        actions.push(MenuAction::Command { id: "workbench.action.output.activeOutputLogLevelDefault".into(), title: "Set As Default".into(), enabled: !is_default, checked: false, alt: None });
+        actions.push(MenuAction::Command { id: "workbench.action.output.activeOutputLogLevelDefault".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#logLevelDefault.label"), "Set As Default").into_owned(), enabled: !is_default, checked: false, alt: None });
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
@@ -231,11 +230,11 @@ impl Workbench {
     pub(super) fn show_output_more_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
         let actions = vec![
-            command("workbench.action.saveActiveLogOutputAs", "Save Output As..."),
-            command("workbench.action.exportLogs", "Export Logs..."),
+            command("workbench.action.saveActiveLogOutputAs", &crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#saveActiveOutputAs"), "Save Output As...")),
+            command("workbench.action.exportLogs", &crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#exportLogs"), "Export Logs...")),
             MenuAction::Separator,
-            command("workbench.action.output.addCompoundLog", "Add Compound Log..."),
-            command("workbench.action.importLog", "Import Log..."),
+            command("workbench.action.output.addCompoundLog", &crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#addCompoundLog"), "Add Compound Log...")),
+            command("workbench.action.importLog", &crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#importLog"), "Import Log...")),
         ];
         self.show_context_menu_right_aligned(actions, anchor, window, cx);
     }
@@ -262,7 +261,7 @@ impl Workbench {
         for channel in &core {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
-        self.show_output_picker("Select Output Channel", picks, &[], window, cx);
+        self.show_output_picker(&crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectOutput"), "Select Output Channel"), picks, &[], window, cx);
     }
 
     /// A quick pick whose items run an `OutputPick`; `active` are the handles of its active items.

@@ -2,7 +2,7 @@
 //! and testingExplorerView.ts `TestsFilter`).
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -30,12 +30,13 @@ const EXECUTED: &str = "@executed";
 const CURRENT_DOC: &str = "@doc";
 const OPENED_FILES: &str = "@openedFiles";
 const HIDDEN: &str = "@hidden";
-const TERMS: [(&str, &str); 5] = [
-    (FAILED, "Show Only Failed Tests"),
-    (EXECUTED, "Show Only Executed Tests"),
-    (CURRENT_DOC, "Show in Active File Only"),
-    (OPENED_FILES, "Show in Opened Files Only"),
-    (HIDDEN, "Show Hidden Tests"),
+type FilterDescription = fn() -> std::borrow::Cow<'static, str>;
+const TERMS: [(&str, FilterDescription); 5] = [
+    (FAILED, || crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.showOnlyFailed"), "Show Only Failed Tests")),
+    (EXECUTED, || crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.showOnlyExecuted"), "Show Only Executed Tests")),
+    (CURRENT_DOC, || crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.currentFile"), "Show in Active File Only")),
+    (OPENED_FILES, || crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.openedFiles"), "Show in Opened Files Only")),
+    (HIDDEN, || crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.showExcludedTests"), "Show Hidden Tests")),
 ];
 
 static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?@([^ ,:]+)").unwrap());
@@ -444,7 +445,7 @@ impl Workbench {
     }
 
     /// The history input's keys while the filter box has the focus.
-    pub(super) fn testing_filter_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.testing_view.filter.focus.is_focused(window) {
             return;
         }
@@ -477,7 +478,7 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_testing_filter_menu(bounds.get(), window, cx);
             }));
-        let look = InputLook { password: false, placeholder: Some("Filter (e.g. text, !exclude, @tag)".into()), focused };
+        let look = InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testExplorerFilter"), "Filter (e.g. text, !exclude, @tag)").into_owned()), focused };
         let input = div()
             .relative()
             .flex_1()
@@ -502,13 +503,13 @@ impl Workbench {
     fn show_testing_filter_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let state = &self.testing_view.filter.state;
         let item = |id: String, title: &str, checked: bool, enabled: bool| MenuAction::Command { id, title: title.into(), enabled, checked, alt: None };
-        let mut actions: Vec<MenuAction> = TERMS[..4].iter().map(|(term, title)| item(format!("testing.filters.toggle{term}"), title, state.is_filtering_for(term), true)).collect();
+        let mut actions: Vec<MenuAction> = TERMS[..4].iter().map(|(term, title)| item(format!("testing.filters.toggle{term}"), &title(), state.is_filtering_for(term), true)).collect();
         actions.push(MenuAction::Separator);
-        actions.push(item("testing.filters.toggleFuzzy".into(), "Fuzzy Match", state.fuzzy, true));
+        actions.push(item("testing.filters.toggleFuzzy".into(), &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.fuzzyMatch"), "Fuzzy Match"), state.fuzzy, true));
         actions.push(MenuAction::Separator);
         let any_hidden = !self.testing.excluded.is_empty();
-        actions.push(item(format!("testing.filters.toggle{HIDDEN}"), TERMS[4].1, state.is_filtering_for(HIDDEN), any_hidden));
-        actions.push(item("testing.unhideAllTests".into(), "Unhide All Tests", false, any_hidden));
+        actions.push(item(format!("testing.filters.toggle{HIDDEN}"), &TERMS[4].1(), state.is_filtering_for(HIDDEN), any_hidden));
+        actions.push(item("testing.unhideAllTests".into(), &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerFilter#testing.filters.removeTestExclusions"), "Unhide All Tests"), false, any_hidden));
         let context = self.key_context(window);
         self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }

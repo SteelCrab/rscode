@@ -52,3 +52,18 @@ fn view_as_list_shows_the_leaves_and_the_more_menu_checks_the_mode(cx: &mut Test
         assert_eq!(checked(workbench), ["View as List", "Sort by Duration"]);
     });
 }
+
+#[gpui::test]
+fn localized_test_run_summary_and_explorer_actions(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/testing/browser/testing.contribution": {"test": "Testowanie"},
+        "vs/workbench/contrib/testing/browser/testingExplorerView": {"testingCountBadgeFailed": "Nieudane testy: {0}"},
+        "vs/workbench/contrib/testing/browser/testExplorerActions": {"testing.viewAsTree": "Widok drzewa"}
+    }));
+    let (workbench, cx) = workbench(cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.testing_view.activity_title, "Testowanie");
+        assert_eq!(workbench.testing_badge_description(3), "Nieudane testy: 3");
+        assert_eq!(checked(workbench), ["Widok drzewa", "Sort by Location"]);
+    });
+}

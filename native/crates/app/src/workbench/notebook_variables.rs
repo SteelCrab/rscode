@@ -97,7 +97,7 @@ impl Element {
             start += page;
         }
         if self.indexed_children_count > INDEXED_CHILD_COUNT_LIMIT {
-            ranges.push(range(format!("{}{}", self.id, last + 1), "Display limit reached".into(), 0, None));
+            ranges.push(range(format!("{}{}", self.id, last + 1), crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/notebookVariables/notebookVariablesDataSource#notebook.indexedChildrenLimitReached"), "Display limit reached").into_owned(), 0, None));
         }
         ranges
     }
@@ -276,7 +276,7 @@ impl Workbench {
 
     pub(super) fn notebook_variables_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
         // notebookVariablesView.ts `setActiveNotebook`: `REPL_TITLE` for a composite notebook editor.
-        let title = if self.notebook_variables.repl { "REPL Variables" } else { "Notebook Variables" };
+        let title = if self.notebook_variables.repl { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/notebookVariables/notebookVariablesTree#notebook.ReplVariables"), "REPL Variables") } else { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/notebookVariables/notebookVariablesTree#notebook.notebookVariables"), "Notebook Variables") };
         let focus = self.debug_view.list_focus[NOTEBOOK_VARIABLES_VIEW].clone();
         let menu_return = self.context_menu.as_ref().and_then(|menu| menu.focus_to_return.as_ref());
         let list_focused = focus.is_focused(window) || menu_return == Some(&focus);

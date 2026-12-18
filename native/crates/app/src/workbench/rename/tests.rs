@@ -131,13 +131,14 @@ fn an_unchanged_name_asks_for_no_edits_and_escape_cancels(cx: &mut TestAppContex
 
 #[gpui::test]
 fn no_result_falls_back_to_the_next_provider_then_an_info_notification(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({"vs/editor/contrib/rename/browser/rename": {"no result": "Brak wyniku."}}));
     let (workbench, cx, receiver) = open(cx, false);
     run(&workbench, cx, "editor.action.rename");
     workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
     run(&workbench, cx, "acceptRenameInput");
     assert_eq!(answer(&receiver, "$provideRenameEdits", Value::Null, cx).len(), 1);
     assert_eq!(text(&workbench, cx), "main();\nfunction main() {}\n");
-    workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == "No result.")));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == "Brak wyniku.")));
 }
 
 #[gpui::test]

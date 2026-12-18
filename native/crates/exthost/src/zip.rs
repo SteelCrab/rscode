@@ -102,7 +102,12 @@ impl Archive {
             0 => data.to_vec(),
             8 => {
                 let mut contents = Vec::new();
-                flate2::read::DeflateDecoder::new(data).read_to_end(&mut contents).with_context(|| format!("inflating {}", entry.name))?;
+                // The inflate stops one byte past the declared size, so an entry whose stream expands far past the size
+                // it declares cannot exhaust memory before the size check below (#630).
+                flate2::read::DeflateDecoder::new(data).take(entry.size as u64 + 1).read_to_end(&mut contents).with_context(|| format!("inflating {}", entry.name))?;
+                if contents.len() > entry.size {
+                    bail!("{} inflates past its declared size", entry.name);
+                }
                 contents
             }
             method => bail!("unsupported compression method {method}: {}", entry.name),
@@ -216,6 +221,61 @@ pub fn write_stored(files: &[(&str, &[u8])]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-entry archive whose only deflated entry declares `declared_size` as its uncompressed size, which need not
+    /// be what `payload` inflates to, so a decompression bomb can be built.
+    fn write_deflated(name: &str, payload: &[u8], declared_size: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut crc = flate2::Crc::new();
+        crc.update(payload);
+        let fields = |out: &mut Vec<u8>| {
+            out.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            out.extend_from_slice(&crc.sum().to_le_bytes());
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(declared_size as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+        };
+        let mut out = LOCAL_FILE_HEADER.to_le_bytes().to_vec();
+        fields(&mut out);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&compressed);
+        let central_offset = out.len() as u32;
+        let mut central = CENTRAL_DIRECTORY_HEADER.to_le_bytes().to_vec();
+        central.extend_from_slice(&[20, 3]);
+        fields(&mut central);
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&END_OF_CENTRAL_DIRECTORY.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_a_deflated_entry() {
+        let payload = b"the quick brown fox jumps over the lazy dog".repeat(64);
+        let archive = Archive::open(write_deflated("extension/package.json", &payload, payload.len())).unwrap();
+        assert_eq!(archive.read(archive.entry("extension/package.json").unwrap()).unwrap(), payload);
+    }
+
+    #[test]
+    fn refuses_an_entry_that_inflates_past_its_declared_size() {
+        // A small deflate stream of a repetitive payload expands to far more than the four bytes it declares.
+        let archive = Archive::open(write_deflated("extension/package.json", &[0u8; 1 << 16], 4)).unwrap();
+        let error = archive.read(archive.entry("extension/package.json").unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "extension/package.json inflates past its declared size");
+    }
 
     #[test]
     fn reads_and_extracts_the_source_path() {

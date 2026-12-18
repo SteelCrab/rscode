@@ -53,7 +53,7 @@ The callback then runs on `file-watcher`. It must only send: every caller pushes
 Who watches what:
 
 - The workbench: `app/src/workbench/text_files.rs::start_file_watcher` watches each workspace folder recursively minus `files.watcherExclude`, plus the visible file outside the folders, one watch at a time (`watch_visible_file`). `files_changed` is the single entry for these events in the workbench; a new consumer of disk changes is called from there.
-- The session: `exthost/src/main_thread_files.rs::MainThreadFiles` watches the same folders again for the host, and serves the host's `$watch` calls. A correlated flat watch or a `vscode-userdata` watch gets a `Watcher` of its own, because a batch carries no watch id: the callback is the only place that knows the session and the scheme.
+- The session: `exthost/src/main_thread_files.rs::MainThreadFiles` subscribes to the window's batches through `files/src/watcher.rs::FileChanges` and serves the host's `$watch` calls. A correlated flat watch or a `vscode-userdata` watch gets a `Watcher` of its own, because a batch carries no watch id: the callback is the only place that knows the session and the scheme.
 - Single folders: settings (`app/src/workbench/configuration.rs`), `keybindings.json` (`app/src/workbench/keyboard.rs`), the profile's extensions (`app/src/workbench/extension_management.rs`), and the policy file on Linux (`app/src/policy/linux.rs`). Each makes its own `Watcher` and watches flat.
 
 Errors: `files/src/watcher.rs::Watcher::on_error` hears the errors of a watch (`watch` keeps a failed one, suspended), those of a watch registered again after `unwatch` or once its suspended path appears, and those notify meets later. Every watcher of the window passes the window's handler, `app/src/workbench/workspace_watcher.rs::watch_errors` (fileService.ts `onDidWatchError`); only the extensions and policy watchers do not, as upstream's run outside the window. The watch limit (`files/src/watcher.rs::is_watch_limit`) prompts, a recursive watch's once per window (`files/src/watcher.rs::is_recursive_watch_limit`); another error of a recursive watch is tagged EUNKNOWN (`files/src/watcher.rs::unexpected`, read by `files/src/watcher.rs::is_unexpected`) and offers a reload.
@@ -67,7 +67,7 @@ Traps:
 - Paths are keyed ignoring case in `coalesce` and exclude patterns match ignoring case, as upstream does on macOS. This holds on every OS here.
 - The callback and the error handler are dropped by `Drop` of `Watcher` on the dropping thread, not on `file-watcher`: a channel sender dropped there would wake a GPUI foreground task off the main thread. Drop a `Watcher` on the thread its callback's captures belong to: the main thread in `app`, the session thread in `exthost`. The session's watchers also hold the window's `watch_errors`, a sender to a main-thread task, as the session thread's `status` sender does (`app/src/extension_host_start.rs::run_extension_host`): the session may drop the last clone, which only wakes that task.
 - A restart drops the failed `notify` watcher, but its thread can go on calling its handler: the inotify loop repeats a failing read every turn and sees the drop only once a read stops failing. `files/src/watcher.rs::Handler` carries the restart count its backend was made at, and the errors without a path of an older backend are ignored, so the repeats neither restart again nor use up `MAX_RESTARTS`.
-- A workspace folder is under two recursive watches (workbench and session). A change to watcher cost counts twice.
+- The window shares its recursive workspace watches with the extension host. Flat watches can still bypass workspace excludes.
 
 ## Search
 
@@ -101,11 +101,11 @@ Traps:
 
 ## Check a change
 
-- The file service, operations: `port/tools/cargo-test -p files moves_and_copies`, `port/tools/cargo-test -p files operations`. `files/src/disk.rs` has no unit test.
-- Globs (upstream's `glob.test.ts` cases): `port/tools/cargo-test -p files glob`.
-- The watcher: `port/tools/cargo-test -p files coalesces_like_the_event_coalescer reports_changes_below_the_requested_path`. The second one writes real files and waits for FSEvents.
-- Watcher events in the workbench: `port/tools/cargo-test clean_models_follow_their_file_and_deleted_files_orphan_them`.
-- Watcher errors: `port/tools/cargo-test -p files watcher`, `port/tools/cargo-test -p app workspace_watcher`, `port/tools/cargo-test -p exthost main_thread_files`. The watch limit tests re-run themselves in a user namespace and skip where `unshare -r` fails.
-- Search: `port/tools/cargo-test -p search file_search`, `port/tools/cargo-test -p search text_search`, `port/tools/cargo-test -p search too_many_symlink_loops`.
-- The host side (`workspace.fs`, watch sessions, `findFiles`): `port/tools/cargo-test -p exthost user_data_watch_events_keep_their_scheme`, then upstream's API tests with `port/tools/api-tests` ([testing.md](testing.md)).
-- After a rename or a move: `bun port/tools/docs-check.ts`.
+- The file service, operations: `port/tools/checks/cargo-test -p files moves_and_copies`, `port/tools/checks/cargo-test -p files operations`. `files/src/disk.rs` has no unit test.
+- Globs (upstream's `glob.test.ts` cases): `port/tools/checks/cargo-test -p files glob`.
+- The watcher: `port/tools/checks/cargo-test -p files coalesces_like_the_event_coalescer reports_changes_below_the_requested_path`. The second one writes real files and waits for FSEvents.
+- Watcher events in the workbench: `port/tools/checks/cargo-test clean_models_follow_their_file_and_deleted_files_orphan_them`.
+- Watcher errors: `port/tools/checks/cargo-test -p files watcher`, `port/tools/checks/cargo-test -p app workspace_watcher`, `port/tools/checks/cargo-test -p exthost main_thread_files`. The watch limit tests re-run themselves in a user namespace and skip where `unshare -r` fails.
+- Search: `port/tools/checks/cargo-test -p search file_search`, `port/tools/checks/cargo-test -p search text_search`, `port/tools/checks/cargo-test -p search too_many_symlink_loops`.
+- The host side (`workspace.fs`, watch sessions, `findFiles`): `port/tools/checks/cargo-test -p exthost user_data_watch_events_keep_their_scheme`, then upstream's API tests with `port/tools/extensions/api-tests` ([testing.md](testing.md)).
+- After a rename or a move: `bun port/tools/ci/docs-check.ts`.

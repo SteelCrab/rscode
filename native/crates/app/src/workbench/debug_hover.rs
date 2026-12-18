@@ -560,7 +560,7 @@ impl Workbench {
             .flex_col()
             .child(caption(div()).border_b_1().border_color(rule).text_color(self.value_color(&shown.value)).child(shown.value.value.clone()))
             .child(tree)
-            .child(caption(div()).border_t_1().border_color(rule).opacity(0.5).child("Hold Option key to switch to editor language hover"))
+            .child(caption(div()).border_t_1().border_color(rule).opacity(0.5).child(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugHover#quickTip", "Hold {0} key to switch to editor language hover", &[if cfg!(target_os = "macos") { "Option" } else { "Alt" }])))
             .into_any_element()
     }
 
@@ -957,7 +957,7 @@ impl Workbench {
     }
 
     /// `WorkbenchAsyncDataTree`'s context keys while the hover's tree has the focus.
-    pub(super) fn debug_hover_context(&self, window: &Window, context: &mut std::collections::HashMap<String, serde_json::Value>) {
+    pub(super) fn debug_hover_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let find_focused = self.debug_hover.find.focus.is_focused(window);
         let Some(shown) = self.debug_hover.shown.as_ref().filter(|shown| shown.value.has_children() && (find_focused || self.debug_hover_focus.is_focused(window))) else { return };
         context.insert("listFocus".into(), json!(true));

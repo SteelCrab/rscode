@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,6 +62,9 @@ pub struct FileTree {
     provider_children: RefCell<HashMap<PathBuf, Option<Result<Vec<Child>, String>>>>,
     /// The folders `provider_children` misses, for the workbench to read (`take_provider_reads`).
     provider_reads: RefCell<Vec<(PathBuf, files::Resource)>>,
+    /// The last drawn scroll offset and rows, also used by `focused_row` for `Workbench::key_context`.
+    shown_rows: RefCell<Option<(f32, Rc<[Row]>)>>,
+    focused_row: RefCell<Option<(PathBuf, Option<FocusedRow>)>>,
 }
 
 #[derive(PartialEq)]
@@ -98,6 +102,13 @@ pub struct Row {
     /// The folders of a compact row (`explorer.compactFolders`), first to last; `path` and `name` are the last's.
     /// Empty for any other row.
     pub compressed: Vec<(PathBuf, String)>,
+}
+
+/// The focused row of the tree, with whether the row after it is its child: listService.ts `updateCollapseContextKeys`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FocusedRow {
+    pub row: Row,
+    pub has_child: bool,
 }
 
 /// explorerViewer.ts `CompressedNavigationController`: the folders of a compact row and the one keyboard and
@@ -195,6 +206,8 @@ impl FileTree {
             children_cache: RefCell::default(),
             provider_children: RefCell::default(),
             provider_reads: RefCell::default(),
+            shown_rows: RefCell::default(),
+            focused_row: RefCell::default(),
         }
     }
 
@@ -225,6 +238,7 @@ impl FileTree {
             let ids = state[key].as_array().map(Vec::as_slice).unwrap_or_default();
             ids.iter().filter_map(|id| crate::editor_history::file_path(id.as_str()?.split("::").nth(1)?)).collect()
         };
+        self.invalidate_rows();
         self.expanded = paths("expanded").into_iter().collect();
         let shown: HashSet<PathBuf> = self.rows().into_iter().map(|row| row.path).collect();
         self.focused = paths("focus").into_iter().find(|path| shown.contains(path));
@@ -241,6 +255,7 @@ impl FileTree {
     /// Expands the folders above `path` and selects it, as `explorer.autoReveal` does for the active editor.
     pub fn reveal(&mut self, path: &Path) {
         let Some(root) = self.workspace.folder_of(path).map(|folder| folder.fs_path().to_path_buf()) else { return };
+        self.invalidate_rows();
         for folder in path.ancestors().skip(1).take_while(|folder| *folder != root) {
             self.expanded.insert(folder.to_path_buf());
         }
@@ -275,6 +290,7 @@ impl FileTree {
         for path in expanded {
             self.set_expanded(&path, false);
         }
+        self.invalidate_rows();
         self.expanded.clear();
     }
 
@@ -292,6 +308,7 @@ impl FileTree {
         let open_roots: Vec<PathBuf> = self.workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).filter(|root| self.expanded.contains(root)).collect();
         let root_child_expanded = self.shows_roots() && self.expanded.iter().any(|path| path.parent().is_some_and(|parent| open_roots.iter().any(|root| root == parent)));
         self.collapse_all();
+        self.invalidate_rows();
         if root_child_expanded {
             for root in open_roots {
                 self.collapsed_nests.remove(&root);
@@ -324,6 +341,7 @@ impl FileTree {
     /// explorerService.ts `onDidRunOperation` for a move: the moved item and the items under it keep their
     /// focus, selection and expansion, as upstream moves the model element itself.
     pub fn move_item(&mut self, old: &Path, new: &Path) {
+        self.invalidate_rows();
         // Joining an empty rest would add a trailing slash.
         let moved = |path: &PathBuf| path.strip_prefix(old).ok().map(|rest| if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) });
         for path in self.focused.iter_mut().chain(self.anchor.iter_mut()).chain(self.selected.iter_mut()) {
@@ -438,6 +456,7 @@ impl FileTree {
                 _ => None,
             };
         };
+        count_disk_read();
         files::resolve(&mut files::disk::Disk, &files::Resource::file(local.to_string_lossy())).err().map(|error| error.message)
     }
 
@@ -483,7 +502,10 @@ impl FileTree {
     /// Whether an item is a folder: as its provider last listed it, else on the disk.
     pub fn is_folder(&self, path: &Path) -> bool {
         match self.provider_resource(path) {
-            None => path.is_dir(),
+            None => {
+                count_disk_read();
+                path.is_dir()
+            }
             Some(_) => self.is_root(path) || self.provider_listed(path).is_some_and(|is_dir| is_dir),
         }
     }
@@ -515,12 +537,20 @@ impl FileTree {
             entries.into_iter().map(to_child).collect()
         });
         self.provider_children.borrow_mut().insert(folder, Some(children));
+        self.invalidate_rows();
+    }
+
+    pub fn refresh(&self) {
+        self.entries_cache.borrow_mut().clear();
+        self.children_cache.borrow_mut().clear();
+        self.forget_provider_children();
     }
 
     /// Refresh Explorer and a provider's change events: the provider folders are read again when the rows next
     /// want them.
     pub fn forget_provider_children(&self) {
         self.provider_children.borrow_mut().clear();
+        self.invalidate_rows();
     }
 
     /// The items of `folder` in no order, excluded names too: from the disk, or as its provider last read them.
@@ -564,6 +594,7 @@ impl FileTree {
     }
 
     pub fn set_expanded(&mut self, path: &Path, expanded: bool) {
+        self.invalidate_rows();
         match expanded {
             true => {
                 self.expanded.insert(path.to_path_buf());
@@ -623,6 +654,7 @@ impl FileTree {
             Some(filter) => (filter.start_state, filter.expanded_before),
             None => (self.view_state(scroll_top), self.expanded.clone()),
         };
+        self.invalidate_rows();
         self.expanded = expanded_before.clone();
         self.expanded.extend(marked.iter().filter(|path| path.is_dir()).cloned());
         self.filter = Some(Filter { marked, start_state, expanded_before });
@@ -640,6 +672,45 @@ impl FileTree {
 
     fn is_filtered_out(&self, path: &Path) -> bool {
         self.filter.as_ref().is_some_and(|filter| !filter.marked.contains(path))
+    }
+
+    /// Reuse the last listing when the viewport scrolls. A stationary redraw still checks the disk for changes the
+    /// watcher missed or excluded, and `invalidate_rows` makes even a scrolling redraw list the rows again.
+    pub fn list_rows(&self, scroll_offset: f32) -> Rc<[Row]> {
+        if let Some((previous_offset, rows)) = self.shown_rows.borrow_mut().as_mut()
+            && *previous_offset != scroll_offset
+        {
+            *previous_offset = scroll_offset;
+            return rows.clone();
+        }
+        let rows: Rc<[Row]> = self.rows().into();
+        *self.shown_rows.borrow_mut() = Some((scroll_offset, rows.clone()));
+        self.focused_row.borrow_mut().take();
+        rows
+    }
+
+    /// The tree's state, its settings, its workspace or the disk under it changed: the kept rows are listed again
+    /// when next read.
+    pub fn invalidate_rows(&self) {
+        self.shown_rows.borrow_mut().take();
+        self.focused_row.borrow_mut().take();
+    }
+
+    /// The focused row, `None` when no row has focus or it is not shown; kept per focused item, so a reader that runs
+    /// each frame does no work in proportion to the tree. From the rows the Explorer last drew, else from the rows on
+    /// the way to it (`rows_to`) until the tree's state changes.
+    pub fn focused_row(&self) -> Option<FocusedRow> {
+        let focused = self.focused.as_ref()?;
+        if let Some((path, row)) = &*self.focused_row.borrow()
+            && path == focused
+        {
+            return row.clone();
+        }
+        let shown = self.shown_rows.borrow().as_ref().map(|(_, rows)| rows.clone());
+        let rows = shown.unwrap_or_else(|| self.rows_to(focused).into());
+        let row = rows.iter().position(|row| row.path == *focused).map(|index| FocusedRow { row: rows[index].clone(), has_child: rows.get(index + 1).is_some_and(|child| child.depth > rows[index].depth) });
+        *self.focused_row.borrow_mut() = Some((focused.clone(), row.clone()));
+        row
     }
 
     /// A folder changed on disk is read again (`entries`), so a redraw shows the folder as it is now.
@@ -883,6 +954,7 @@ struct Child {
 
 /// The folder's mtime once it is old enough that a change within the file system's mtime granularity would show.
 fn settled_mtime(folder: &Path) -> Option<SystemTime> {
+    count_disk_read();
     let mtime = std::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok()?;
     let fine = mtime.duration_since(UNIX_EPOCH).is_ok_and(|since| since.subsec_nanos() != 0);
     let racy = if fine { Duration::from_millis(100) } else { Duration::from_secs(2) };
@@ -891,6 +963,7 @@ fn settled_mtime(folder: &Path) -> Option<SystemTime> {
 
 /// The items of `folder` in no order, excluded names too.
 fn read_children(folder: &Path) -> Vec<Child> {
+    count_disk_read();
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut children = Vec::new();
     for entry in entries.flatten() {
@@ -904,6 +977,17 @@ fn read_children(folder: &Path) -> Vec<Child> {
         });
     }
     children
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The folder listings and stats `FileTree` made on this thread, for tests that check a path reads no disk.
+    pub(crate) static DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_disk_read() {
+    #[cfg(test)]
+    DISK_READS.with(|reads| reads.set(reads.get() + 1));
 }
 
 /// explorerViewer.ts `FileSorter` with `explorer.sortOrder`, `explorer.sortOrderLexicographicOptions` and
@@ -1115,6 +1199,32 @@ mod tests {
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
         set_mtime(5);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scrolled_explorer_rows_refresh_after_disk_changes() {
+        let root = std::env::temp_dir().join(format!("explorer-scroll-rows-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
+        let names = |offset| tree.list_rows(offset).iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        let disk_reads = || DISK_READS.with(std::cell::Cell::get);
+
+        assert_eq!(names(0.), ["a.txt"]);
+        let reads = disk_reads();
+        assert_eq!(names(-22.), ["a.txt"]);
+        assert_eq!(disk_reads(), reads);
+
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        assert_eq!(names(-22.), ["b.txt"]);
+
+        assert_eq!(names(-44.), ["b.txt"]);
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        std::fs::write(root.join("c.txt"), "").unwrap();
+        tree.invalidate_rows();
+        assert_eq!(names(-66.), ["c.txt"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

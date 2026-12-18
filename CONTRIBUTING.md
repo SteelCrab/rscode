@@ -1,6 +1,6 @@
 # Contributing to RSCode
 
-RSCode is a 1:1 port of VS Code 1.150.0 to Rust and [GPUI](https://www.gpui.rs): the same look, keyboard, mouse, settings, extension API and tests. The port lives in `native/` (Rust) and `port/` (tools, ledger, notes, patches). Upstream VS Code is a plain checkout of its `1.150.0` tag in `upstream/` and is never edited: the few changes the extension host needs are `port/patches/*.patch`, applied to a build copy, and the port's product settings are `port/product.json`.
+RSCode is a 1:1 port of VS Code 1.151.0 to Rust and [GPUI](https://www.gpui.rs): the same look, keyboard, mouse, settings, extension API and tests. The port lives in `native/` (Rust) and `port/` (tools, ledger, notes, patches). Upstream VS Code is a plain checkout of its `1.150.0` tag in `upstream/` and is never edited: the few changes the extension host needs are `port/patches/*.patch`, applied to a build copy, and the port's product settings are `port/product.json`.
 
 ## Setup
 
@@ -14,14 +14,14 @@ On macOS, check two more prerequisites before building.
 - GPUI uses the [Metal Toolchain](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) to compile shaders. If `xcrun metal --version` reports a missing toolchain, run `xcodebuild -downloadComponent metalToolchain` and check again.
 
 ```sh
-git clone --branch 1.150.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
-bun port/tools/build-exthost
+git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
+(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
+bun port/tools/build/build-exthost
 (cd native && cargo gc build --release -p app)
 native/target/release/rscode
 ```
 
-`port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app; their headers list the options. Run `port/tools/build-exthost` again after a change to `port/patches/` or `port/product.json`.
+`port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app; their headers list the options. Run `port/tools/build/build-exthost` again after a change to `port/patches/` or `port/product.json`.
 
 ### Recover from a Ghostty package hash mismatch on macOS
 
@@ -29,9 +29,9 @@ Older builds can leave AppleDouble entries in Zig's cached Ghostty archives. If 
 
 ```sh
 cache=${ZIG_GLOBAL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zig}
-awk '/^done <</ {packages=1; next} packages && NF == 2 {print $2}' port/tools/fetch-ghostty-zig-packages |
+awk '/^done <</ {packages=1; next} packages && NF == 2 {print $2}' port/tools/build/fetch-ghostty-zig-packages |
   while read -r hash; do rm -f -- "$cache/p/$hash.tar.gz"; done
-port/tools/fetch-ghostty-zig-packages
+port/tools/build/fetch-ghostty-zig-packages
 ```
 
 ## How the code is built
@@ -45,14 +45,14 @@ port/tools/fetch-ghostty-zig-packages
 
 - `port/ledger.md` and `port/ledger/` are the one source of truth. The Work table holds decisions and milestones with their "done when" checks: the open rows in `port/ledger.md`, the closed ones in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger/units`.
 - `port/notes.md` holds decisions, traps and findings per milestone, reached from the ledger rows.
-- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger-check.ts` checks that the tables agree.
+- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger/ledger-check.ts` checks that the tables agree.
 
 ## The bar for a change
 
-- Match upstream 1.150.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
-- A fix comes with a test that fails without it (`port/tools/cargo-test <name>`).
-- A UI change comes with a side-by-side check against VS Code: `port/tools/pixel-check` for still windows, `port/tools/ui-pair` for states reached by clicks and keys.
-- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo gc clippy --workspace --all-targets --locked -- -D warnings` fails without the comment, `bun port/tools/docs-check.ts` without the row.
+- Match upstream 1.151.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
+- A fix comes with a test that fails without it (`port/tools/checks/cargo-test <name>`).
+- A UI change comes with a side-by-side check against VS Code: `port/tools/ui/pixel-check` for still windows, `port/tools/ui/ui-pair` for states reached by clicks and keys.
+- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo gc clippy --workspace --all-targets --locked -- -D warnings` fails without the comment, `bun port/tools/ci/docs-check.ts` without the row.
 - A change to a hot path comes with the numbers of its gate from before and after ([docs/performance.md](docs/performance.md)).
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org): `fix(titlebar): draw disabled Go Back in disabledForeground`.
 - Markdown: one paragraph per source line, no hard wrapping. UI labels use title-style capitalization, as upstream's.

@@ -105,7 +105,7 @@ impl Workbench {
         // `ConfigureTestProfilesAction`: testProfileService.ts `configure` of the picked profile.
         self.commands.register("testing.configureProfile", |workbench, args, window, cx| {
             let group = args.first().and_then(Value::as_u64);
-            let picked = workbench.pick_test_profiles(group, true, None, Some("Select a profile to update"), window, cx);
+            let picked = workbench.pick_test_profiles(group, true, None, Some(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#configureProfile"), "Select a profile to update")), window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let Some(profile) = picked.await.and_then(|profiles| profiles.into_iter().next()) else { return };
                 let request = vec![json!(profile.controller_id), json!(profile.profile_id)];
@@ -140,7 +140,7 @@ impl Workbench {
                 }
                 if only_group.is_none() && header != Some(profile.group) {
                     header = Some(profile.group);
-                    entries.push(Entry::Separator(super::testing_continuous::group_name(profile.group).map(str::to_owned)));
+                    entries.push(Entry::Separator(super::testing_continuous::group_name(profile.group)));
                 }
                 let picked = selected.is_some_and(|selected| selected.iter().any(|chosen| chosen.controller_id == profile.controller_id && chosen.profile_id == profile.profile_id));
                 entries.push(Entry::Item(Item { handle: profiles.len() as i64, label: profile.label.clone(), description: description.clone(), picked, ..Item::default() }));
@@ -149,7 +149,7 @@ impl Workbench {
         }
         let (sender, receiver) = futures::channel::oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(placeholder.unwrap_or("Pick a test profile to use").into());
+        input.placeholder = Some(placeholder.map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingConfigurationUi#testConfigurationUi.pick"), "Pick a test profile to use").into_owned(), str::to_owned));
         input.can_select_many = selected.is_some();
         input.set_items(entries);
         input.select_picked_items();
@@ -178,7 +178,7 @@ impl Workbench {
                 has_configurable |= profile.has_configuration_handler;
                 participating += 1;
                 let is_default = defaults.iter().any(|default| default.controller_id == profile.controller_id && default.profile_id == profile.profile_id);
-                let title = if is_default { format!("{} (Default)", profile.label) } else { profile.label.clone() };
+                let title = if is_default { crate::nls::localize_args("vs/workbench/contrib/testing/browser/testingExplorerView#defaultTestProfile", "{0} (Default)", &[&profile.label]) } else { profile.label.clone() };
                 // The menu runs commands: one per profile stands in for the dropdown's plain actions.
                 let id = format!("_testing.runUsingProfile.{}.{}", profile.controller_id, profile.profile_id);
                 self.commands.unregister(&id);
@@ -196,10 +196,10 @@ impl Workbench {
         let menu = menu_actions(&self.menus, MenuId::TestProfilesContext, &context);
         let mut post_actions = Vec::new();
         if participating > 1 {
-            post_actions.push(self.group_command_action("testing.selectDefaultTestProfiles", "Select Default Profile", group));
+            post_actions.push(self.group_command_action("testing.selectDefaultTestProfiles", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerView#selectDefaultConfigs"), "Select Default Profile"), group));
         }
         if has_configurable {
-            post_actions.push(self.group_command_action("testing.configureProfile", "Configure Test Profiles", group));
+            post_actions.push(self.group_command_action("testing.configureProfile", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerView#configureTestProfiles"), "Configure Test Profiles"), group));
         }
         let mut actions = Vec::new();
         for part in [profile_actions, menu, post_actions] {

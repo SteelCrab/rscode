@@ -1,7 +1,6 @@
 //! Word wrap settings for the active editor (editorOptions.ts `EditorLayoutInfoComputer` wrapping info) and
 //! View: Toggle Word Wrap with its context keys (toggleWordWrap.ts).
 
-use std::collections::HashMap;
 
 use config::configuration::Overrides;
 use serde_json::{Value, json};
@@ -35,7 +34,7 @@ impl Workbench {
     }
 
     /// `canToggleWordWrap` and `editorWordWrap` of the focused or active code editor.
-    pub(super) fn word_wrap_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn word_wrap_context(&self, context: &mut crate::contextkey::KeyContext) {
         let editor = self.editors.active().filter(|_| self.editors.active_diff().is_none());
         context.insert("canToggleWordWrap".into(), json!(editor.is_some()));
         context.insert("editorWordWrap".into(), json!(editor.is_some_and(OpenEditor::wraps)));

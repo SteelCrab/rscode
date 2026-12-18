@@ -194,3 +194,72 @@ fn an_unexpected_watcher_error_offers_a_reload(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// workspaceWatcher.ts `onDidWatchError` with a folder inotify refuses (no read permission): the error reaches the
+/// window's `onDidWatchError`, the window and the extension host session go on, and the session still gets the
+/// changes of the folder after it from the window's watcher (mainThreadFileSystemEventService.ts, `FileChanges`).
+#[cfg(unix)]
+#[gpui::test]
+fn a_folder_that_cannot_be_watched_ends_neither_the_window_nor_the_session(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let root = std::env::temp_dir().join(format!("code-gpui-watch-denied-{}", std::process::id()));
+    let denied = root.join("denied");
+    let watched = root.join("watched");
+    std::fs::create_dir_all(&denied).unwrap();
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&denied).is_ok();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    // A path it cannot stat (a NUL byte) is suspended without an error (parcelWatcher.ts `isPathValid`); the refused
+    // folder comes before the watched one.
+    let mut workspace = config::workspace::Workspace::folder(PathBuf::from("/nonexistent/fol\0der"));
+    for folder in [&denied, &watched] {
+        workspace.folders.push(config::workspace::WorkspaceFolder::file(folder.clone(), folder.file_name().unwrap().to_string_lossy().into_owned()));
+    }
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), root.join("user"), Some(workspace.clone()))));
+    let (errors, reported) = std::sync::mpsc::channel::<String>();
+    let errors = Mutex::new(errors);
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        let window_errors = workbench.watch_errors.clone();
+        workbench.watch_errors = Arc::new(move |error: &WatchError| {
+            errors.lock().unwrap().send(error.to_string()).unwrap();
+            window_errors(error);
+        });
+        workbench
+    });
+    // The watcher's thread wakes the window from outside the test scheduler.
+    cx.executor().allow_parking();
+    workbench.update(cx, |workbench, cx| workbench.start_file_watcher(cx));
+    // extension_host_start.rs `run_session`: the session takes the workspace's changes from the window's watcher.
+    let mut session = workbench.read_with(cx, |workbench, _| {
+        exthost::main_thread_files::MainThreadFiles::new(&workbench.file_changes, &[], settings, exthost::Inbox::default().waker(), workbench.watch_errors.clone())
+    });
+    let file = watched.join("a.txt");
+    let mut seen = false;
+    for _ in 0..100 {
+        std::fs::write(&file, "x").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        if session.take_events().iter().any(|event| event.to_string().contains("a.txt")) {
+            seen = true;
+            break;
+        }
+    }
+    cx.run_until_parked();
+    let window_watches = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().map(|watcher| watcher.roots().len()));
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    // Root, and FSEvents, watch the folder anyway.
+    if cfg!(target_os = "linux") && !readable {
+        let reported: Vec<String> = reported.try_iter().collect();
+        assert_eq!(reported.len(), 1, "the refused folder reaches onDidWatchError once: {reported:?}");
+        assert!(reported[0].contains("denied"), "{reported:?}");
+    }
+    assert_eq!(window_watches, Some(3), "the window's watcher goes on with every folder");
+    assert!(seen, "the session gets the changes of the folder after the refused one");
+}

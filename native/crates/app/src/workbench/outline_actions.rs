@@ -1,7 +1,6 @@
 //! outlineActions.ts and outlineViewState.ts: the Outline view's title actions (Collapse All or Expand All, then
 //! Follow Cursor, Filter on Type and Sort By under More Actions...) and their state in workspace storage.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -40,17 +39,17 @@ impl Default for OutlineViewState {
     }
 }
 
-/// notebookOutline.ts `MenuId.NotebookOutlineFilter`: command, setting and title, in group order.
-const NOTEBOOK_OUTLINE_FILTERS: [(&str, &str, &str); 3] = [
-    ("notebook.outline.toggleShowMarkdownHeadersOnly", "notebook.outline.showMarkdownHeadersOnly", "Markdown Headers Only"),
-    ("notebook.outline.toggleCodeCells", "notebook.outline.showCodeCells", "Code Cells"),
-    ("notebook.outline.toggleCodeCellSymbols", "notebook.outline.showCodeCellSymbols", "Code Cell Symbols"),
+/// notebookOutline.ts `MenuId.NotebookOutlineFilter`: command, setting, localization key and title, in group order.
+const NOTEBOOK_OUTLINE_FILTERS: [(&str, &str, &str, &str); 3] = [
+    ("notebook.outline.toggleShowMarkdownHeadersOnly", "notebook.outline.showMarkdownHeadersOnly", "vs/workbench/contrib/notebook/browser/contrib/outline/notebookOutline#toggleShowMarkdownHeadersOnly", "Markdown Headers Only"),
+    ("notebook.outline.toggleCodeCells", "notebook.outline.showCodeCells", "vs/workbench/contrib/notebook/browser/contrib/outline/notebookOutline#toggleCodeCells", "Code Cells"),
+    ("notebook.outline.toggleCodeCellSymbols", "notebook.outline.showCodeCellSymbols", "vs/workbench/contrib/notebook/browser/contrib/outline/notebookOutline#toggleCodeCellSymbols", "Code Cell Symbols"),
 ];
 
 impl Workbench {
     pub(super) fn register_outline_actions(&mut self) {
         // notebookOutline.ts: the Filter Entries toggles flip their user setting.
-        for (id, setting, _) in NOTEBOOK_OUTLINE_FILTERS {
+        for (id, setting, _, _) in NOTEBOOK_OUTLINE_FILTERS {
             self.commands.register(id, move |workbench, _, _, cx| {
                 let shown = workbench.setting(setting) == true;
                 workbench.update_user_setting(setting, json!(!shown));
@@ -149,23 +148,23 @@ impl Workbench {
     }
 
     /// The `view/title` items of outlineActions.ts.
-    fn outline_menus(&self) -> Vec<MenuItem> {
+    fn outline_menus() -> Vec<MenuItem> {
         let mut items = Vec::new();
-        let mut add = |id: &str, title: &str, group: &str, order, when: &str, toggled: Option<&str>| {
+        let mut add = |id: &str, key: &str, title: &str, group: &str, order, when: &str, toggled: Option<&str>| {
             let entry = Entry::Command { id: id.to_string(), precondition: None, toggled: Toggled::when(toggled.and_then(Expr::deserialize)), alt: None };
-            items.push(MenuItem { menu: MenuId::ViewTitle, entry, title: title.to_string(), group: group.to_string(), order, when: Expr::deserialize(&format!("view == {OUTLINE_VIEW}{when}")) });
+            items.push(MenuItem { menu: MenuId::ViewTitle, entry, title: crate::nls::localize_key(Some(key), title).into_owned(), group: group.to_string(), order, when: Expr::deserialize(&format!("view == {OUTLINE_VIEW}{when}")) });
         };
-        add("outline.collapse", "Collapse All", "navigation", 0., " && outlineAllCollapsed == false", None);
-        add("outline.expand", "Expand All", "navigation", 0., " && outlineAllCollapsed", None);
-        add("outline.followCursor", "Follow Cursor", "config", 1., "", Some("outlineFollowsCursor"));
-        add("outline.filterOnType", "Filter on Type", "config", 2., "", Some("outlineFiltersOnType"));
-        add("outline.sortByPosition", "Sort By: Position", "sort", 1., "", Some("outlineSortMode == 0"));
-        add("outline.sortByName", "Sort By: Name", "sort", 2., "", Some("outlineSortMode == 1"));
-        add("outline.sortByKind", "Sort By: Category", "sort", 3., "", Some("outlineSortMode == 2"));
+        add("outline.collapse", "vs/workbench/contrib/outline/browser/outlineActions#collapse", "Collapse All", "navigation", 0., " && outlineAllCollapsed == false", None);
+        add("outline.expand", "vs/workbench/contrib/outline/browser/outlineActions#expand", "Expand All", "navigation", 0., " && outlineAllCollapsed", None);
+        add("outline.followCursor", "vs/workbench/contrib/outline/browser/outlineActions#followCur", "Follow Cursor", "config", 1., "", Some("outlineFollowsCursor"));
+        add("outline.filterOnType", "vs/workbench/contrib/outline/browser/outlineActions#filterOnType", "Filter on Type", "config", 2., "", Some("outlineFiltersOnType"));
+        add("outline.sortByPosition", "vs/workbench/contrib/outline/browser/outlineActions#sortByPosition", "Sort By: Position", "sort", 1., "", Some("outlineSortMode == 0"));
+        add("outline.sortByName", "vs/workbench/contrib/outline/browser/outlineActions#sortByName", "Sort By: Name", "sort", 2., "", Some("outlineSortMode == 1"));
+        add("outline.sortByKind", "vs/workbench/contrib/outline/browser/outlineActions#sortByKind", "Sort By: Category", "sort", 3., "", Some("outlineSortMode == 2"));
         items
     }
 
-    fn outline_menu_context(&self, window: &Window) -> HashMap<String, Value> {
+    fn outline_menu_context(&self, window: &Window) -> crate::contextkey::KeyContext {
         let state = &self.outline_pane.view_state;
         let mut context = self.key_context(window);
         context.insert("view".into(), json!(OUTLINE_VIEW));
@@ -178,7 +177,7 @@ impl Workbench {
 
     /// The pane's title toolbar: the navigation actions as icons, the rest under More Actions....
     pub(super) fn outline_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let menus = self.outline_menus();
+        let menus = Self::outline_menus();
         let context = self.outline_menu_context(window);
         let navigation: Vec<MenuItem> = menus.iter().filter(|item| item.group == "navigation").cloned().collect();
         let secondary: Vec<MenuItem> = menus.iter().filter(|item| item.group != "navigation").cloned().collect();
@@ -187,13 +186,13 @@ impl Workbench {
         // editor is active.
         if self.active_notebook_editor().is_some() {
             let mut filters = Vec::new();
-            for (index, (id, setting, title)) in NOTEBOOK_OUTLINE_FILTERS.into_iter().enumerate() {
+            for (index, (id, setting, key, title)) in NOTEBOOK_OUTLINE_FILTERS.into_iter().enumerate() {
                 if index == 1 {
                     filters.push(MenuAction::Separator);
                 }
-                filters.push(MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: self.setting(setting) == true, alt: None });
+                filters.push(MenuAction::Command { id: id.into(), title: crate::nls::localize_key(Some(key), title).into_owned(), enabled: true, checked: self.setting(setting) == true, alt: None });
             }
-            let filter = self.outline_menu_button("filter", "Filter Entries".into(), filters, context.clone(), false, cx);
+            let filter = self.outline_menu_button("filter", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/outline/notebookOutline#filter"), "Filter Entries").into_owned(), filters, context.clone(), false, cx);
             bar = bar.child(self.action_bar_item(OUTLINE_VIEW, "filter", filter, cx));
         }
         // Keyed by slot: Collapse All and Expand All take turns.
@@ -207,13 +206,13 @@ impl Workbench {
             bar = bar.child(self.action_bar_item(OUTLINE_VIEW, &slot.to_string(), button, cx));
         }
         let secondary_actions = menu_actions(&secondary, MenuId::ViewTitle, &context);
-        let more = self.outline_menu_button("ellipsis", "More Actions...".into(), secondary_actions, context, true, cx);
+        let more = self.outline_menu_button("ellipsis", crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned(), secondary_actions, context, true, cx);
         bar.child(self.action_bar_item(OUTLINE_VIEW, "more", more, cx))
     }
 
     /// A button opening `actions` where the mouse went down, or below the button for Enter and Space; the view's "..."
     /// when `more`.
-    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: crate::contextkey::KeyContext, more: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (pressed_actions, pressed_context) = (actions.clone(), context.clone());
         let menu = move |workbench: &mut Workbench, actions: Vec<MenuAction>| if more { workbench.view_secondary_actions(OUTLINE_VIEW, actions) } else { actions };
         self.outline_action_button(icon, title)
@@ -241,5 +240,27 @@ impl Workbench {
             .cursor_pointer()
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
             .child(self.hover_target(gpui::SharedString::from(format!("outline-action-hover-{icon}")), HoverContent::Text(title), HoverOptions::action_item()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polish_outline_titles_keep_their_commands() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/outline/browser/outlineActions": {
+                "collapse": "Zwiń wszystko",
+                "followCur": "Śledź kursor",
+                "sortByKind": "Sortuj według kategorii"
+            }
+        }));
+        let menus = Workbench::outline_menus();
+        let title = |command: &str| menus.iter().find(|item| matches!(&item.entry, Entry::Command { id, .. } if id == command)).unwrap().title.as_str();
+        assert_eq!(title("outline.collapse"), "Zwiń wszystko");
+        assert_eq!(title("outline.followCursor"), "Śledź kursor");
+        assert_eq!(title("outline.sortByKind"), "Sortuj według kategorii");
+        assert_eq!(title("outline.expand"), "Expand All");
     }
 }

@@ -78,7 +78,7 @@ impl Workbench {
     }
 
     /// `parameterHintsVisible`, `parameterHintsMultipleSignatures` and `editorHasSignatureHelpProvider`.
-    pub(super) fn parameter_hints_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn parameter_hints_context(&self, context: &mut crate::contextkey::KeyContext) {
         let hints = self.active_parameter_hints();
         context.insert("parameterHintsVisible".into(), json!(hints.is_some()));
         context.insert("parameterHintsMultipleSignatures".into(), json!(hints.is_some_and(|hints| signatures(hints).len() > 1)));

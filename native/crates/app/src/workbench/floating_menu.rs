@@ -3,7 +3,6 @@
 //! the model's or the input's URI. One action draws as `.single-button`, more as a toolbar whose first action is the
 //! primary one.
 
-use std::collections::HashMap;
 
 use gpui::{AnyElement, BoxShadow, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px, rgba};
 
@@ -38,7 +37,7 @@ impl Workbench {
 
     /// multiDiffEditor.ts `MultiDiffEditorContentMenuOverlay` over the diffs' root, shown while the menu has actions;
     /// style.css `.multi-diff-root-floating-menu`: 28px from the right (`spacing-size280`), 24px from the bottom.
-    pub(super) fn multi_diff_floating_menu(&self, context: &HashMap<String, serde_json::Value>, resource: serde_json::Value, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn multi_diff_floating_menu(&self, context: &crate::contextkey::KeyContext, resource: serde_json::Value, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let actions = self.content_menu_actions(MenuId::MultiDiffEditorContent, context);
         let single = actions.len() == 1;
         let widget = self.floating_toolbar("multi-diff-floating-menu", actions, resource, window, cx)?;
@@ -96,7 +95,7 @@ impl Workbench {
     }
 
     /// `getActionBarActions(...).primary` of `menu` without separators and submenus.
-    fn content_menu_actions(&self, menu: MenuId, context: &HashMap<String, serde_json::Value>) -> Vec<FloatingAction> {
+    fn content_menu_actions(&self, menu: MenuId, context: &crate::contextkey::KeyContext) -> Vec<FloatingAction> {
         let mut actions = Vec::new();
         for action in menu_actions(&self.menus, menu, context) {
             if let MenuAction::Command { id, title, enabled, .. } = action {

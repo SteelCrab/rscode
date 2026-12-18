@@ -1,5 +1,5 @@
 // Opens the built-in Simple Browser's own view (its SimpleBrowserManager from the shipped extension) on a local
-// page at startup, for `port/tools/ui-pair` with `ARGS=--extensionDevelopmentPath=<this folder>`. The reference's
+// page at startup, for `port/tools/ui/ui-pair` with `ARGS=--extensionDevelopmentPath=<this folder>`. The reference's
 // `simpleBrowser.show` hands URLs to its integrated browser, which the port removed; calling the manager shows the
 // same Simple Browser view in both apps.
 const http = require('http');

@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
@@ -128,7 +128,7 @@ impl Workbench {
     }
 
     /// `referenceSearchVisible`, and the list keys of the tree when it has the focus.
-    pub(super) fn references_peek_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn references_peek_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("referenceSearchVisible".into(), json!(self.references_peek_visible()));
         // peekView.ts `PeekContext.inPeekEditor` and `isInEmbeddedEditor` of the preview's own context.
         if self.peek_preview_focused(window) {
@@ -255,7 +255,7 @@ impl Workbench {
             self.editors.open_model(document);
         }
         let (languages, settings) = (&self.languages, &self.settings);
-        let preview = self.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), "no preview available", "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap())).editor.model_id;
+        let preview = self.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), &crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/peek/referencesWidget#missingPreviewMessage"), "no preview available"), "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap())).editor.model_id;
         let viewport = Viewport { height: body_height, ..self.code_editor_viewport(preview) };
         let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::References).expect("just shown");
         peek.viewport = viewport;
@@ -439,7 +439,7 @@ impl Workbench {
         let widget = self.references_peek.widget.as_ref().filter(|widget| widget.layout.model_id == editor.model_id)?;
         let head = self.peek_head(self.references_peek_title(widget, cx), vec![self.peek_action("close", "Close", "closeReferenceSearch", cx).into_any_element()]);
         self.peek_zone(PeekKind::References, editor, content_left, char_width, head, |preview_width, body_height, cx| match widget.model.references.is_empty() {
-            true => (self.peek_message("No results".into()), false),
+            true => (self.peek_message(crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/peek/referencesWidget#noResults"), "No results").into_owned()), false),
             false => {
                 let preview = self.peek_preview(preview_width, body_height, window, cx);
                 (div().size_full().flex().child(preview).child(self.peek_tree(widget, body_height, window, cx)).into_any_element(), true)
@@ -461,7 +461,7 @@ impl Workbench {
         };
         let meta = match widget.model.references.is_empty() {
             true => String::new(),
-            false => format!("{} ({})", widget.model.title, widget.model.references.len()),
+            false => crate::nls::localize_args("vs/editor/contrib/gotoSymbol/browser/peek/referencesController#metaTitle.N", "{0} ({1})", &[&widget.model.title, &widget.model.references.len().to_string()]),
         };
         let title = div().id("references-peek-title").cursor_pointer().on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
             let Some(reference) = workbench.focused_reference_row().or_else(|| workbench.references_peek.widget.as_ref()?.revealed) else { return };

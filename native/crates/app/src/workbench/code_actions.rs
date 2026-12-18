@@ -4,12 +4,13 @@
 //! commands and shown in the action widget (`action_widget.rs`).
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, AnyWindowHandle, Bounds, Context, Div, MouseButton, MouseDownEvent, Task, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, AnyWindowHandle, Bounds, Context, Div, HighlightStyle, MouseButton, MouseDownEvent, Task, Window, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -17,7 +18,7 @@ use super::action_widget::Anchor;
 use super::editor_message::MessagePart;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Selection, char_column, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markers::{Marker, ReadOptions};
 
@@ -66,7 +67,7 @@ pub(super) struct MarkerQuickFixes {
 
 /// What the marker hover's status bar shows for quick fixes.
 pub(super) enum QuickFixStatus {
-    Text(&'static str),
+    Text(String),
     QuickFix,
 }
 
@@ -154,7 +155,7 @@ pub(super) struct RowLook {
 impl Workbench {
     pub(super) fn register_code_actions(&mut self) {
         self.commands.register("editor.action.quickFix", |workbench, _, window, cx| {
-            workbench.manual_trigger_code_actions("No code actions available", Source::QuickFix, None, None, window, cx);
+            workbench.manual_trigger_code_actions(&crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.quickFix.noneMessage"), "No code actions available"), Source::QuickFix, None, None, window, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.codeAction", |workbench, args, window, cx| {
@@ -181,14 +182,14 @@ impl Workbench {
             Outcome::done()
         });
         let fixed = [
-            ("editor.action.organizeImports", "source.organizeImports", "No organize imports action available", true, false),
-            ("editor.action.fixAll", "source.fixAll", "No fix all action available", true, false),
-            ("editor.action.autoFix", QUICK_FIX, "No auto fixes available", false, true),
+            ("editor.action.organizeImports", "source.organizeImports", crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.organize.noneMessage"), "No organize imports action available"), true, false),
+            ("editor.action.fixAll", "source.fixAll", crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#fixAll.noneMessage"), "No fix all action available"), true, false),
+            ("editor.action.autoFix", QUICK_FIX, crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.autoFix.noneMessage"), "No auto fixes available"), false, true),
         ];
         for (id, kind, message, include_source_actions, only_preferred) in fixed {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let filter = Filter { include: Some(kind.to_owned()), include_source_actions, only_preferred, ..Default::default() };
-                workbench.manual_trigger_code_actions(message, Source::Default, Some(filter), Some(AutoApply::IfSingle), window, cx);
+                workbench.manual_trigger_code_actions(&message, Source::Default, Some(filter), Some(AutoApply::IfSingle), window, cx);
                 Outcome::done()
             });
         }
@@ -198,7 +199,7 @@ impl Workbench {
     }
 
     /// `editorHasCodeActionsProvider` and `supportedCodeAction` of the active editor.
-    pub(super) fn code_actions_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn code_actions_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
@@ -425,7 +426,8 @@ impl Workbench {
                 true => self.release_code_action_set(set),
                 false => self.set_active_code_actions(Some(set)),
             }
-            return cx.notify();
+            // The lightbulb is the editor's.
+            return self.notify_active_editor_parts(cx);
         }
         if trigger.filter.include.is_some() {
             if let Some(item) = valid_action_to_apply(&trigger, &set) {
@@ -495,8 +497,8 @@ impl Workbench {
             };
             let _ = workbench.update(cx, |workbench, cx| {
                 if let Err(error) = result {
-                    let message = error["message"].as_str().or(error.as_str()).unwrap_or("An unknown error occurred while applying the code action");
-                    workbench.notify_error(message.to_owned());
+                    let message = error["message"].as_str().or(error.as_str()).map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeAction#applyCodeActionFailed"), "An unknown error occurred while applying the code action").into_owned());
+                    workbench.notify_error(message);
                 }
                 workbench.release_code_action_set(set);
                 if retrigger {
@@ -687,13 +689,13 @@ impl Workbench {
         };
         let label = |command: &str| self.keybindings.resolver.lookup_primary_keybinding(command, &self.context_keys).map(|item| crate::keybindings::label(&item.keybinding));
         let title = if auto_run {
-            format!("Run: {}", set.valid[0].action["title"].as_str().unwrap_or_default())
+            crate::nls::localize_args("vs/editor/contrib/codeAction/browser/lightBulbWidget#codeActionAutoRun", "Run: {0}", &[set.valid[0].action["title"].as_str().unwrap_or_default()])
         } else if let Some(preferred) = label("editor.action.autoFix").filter(|_| set.has_auto_fix) {
-            format!("Show Code Actions. Preferred Quick Fix Available ({preferred})")
+            crate::nls::localize_args("vs/editor/contrib/codeAction/browser/lightBulbWidget#preferredcodeActionWithKb", "Show Code Actions. Preferred Quick Fix Available ({0})", &[&preferred])
         } else if let Some(quick_fix) = label("editor.action.quickFix").filter(|_| !set.has_auto_fix) {
-            format!("Show Code Actions ({quick_fix})")
+            crate::nls::localize_args("vs/editor/contrib/codeAction/browser/lightBulbWidget#codeActionWithKb", "Show Code Actions ({0})", &[&quick_fix])
         } else {
-            "Show Code Actions".to_owned()
+            crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/lightBulbWidget#codeAction"), "Show Code Actions").into_owned()
         };
         (icon, color, title)
     }
@@ -775,7 +777,7 @@ impl Workbench {
         if !from_lightbulb {
             bar.extend(set.documentation.iter().map(|command| (command["title"].as_str().unwrap_or_default().to_owned(), Some(command.clone()))));
             if include_disabled && !set.valid.is_empty() && set.all.len() != set.valid.len() {
-                bar.push((if show_disabled { "Hide Disabled" } else { "Show Disabled" }.to_owned(), None));
+                bar.push((if show_disabled { crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionController#hideMoreActions"), "Hide Disabled") } else { crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionController#showMoreActions"), "Show Disabled") }.into_owned(), None));
             }
         }
         self.show_action_widget(items, looks, anchor, bar, super::action_widget::Owner::CodeActions { set, include_disabled, from_lightbulb }, cx);
@@ -784,7 +786,7 @@ impl Workbench {
     /// `toMenuItems`: the actions under their group's header, each group once in `codeActionGroups` order.
     fn code_action_menu_items(&self, shown: &[(usize, &CodeActionItem)], show_headers: bool) -> (Vec<Item<usize>>, Vec<RowLook>) {
         let resolver = self.code_action_keybindings();
-        let look = |item: &CodeActionItem, group: &(&str, &str, Option<&'static str>)| RowLook {
+        let look = |item: &CodeActionItem, group: &CodeActionGroup| RowLook {
             icon: if item.action["isAI"] == true { "sparkle" } else { group.2.unwrap_or("lightbulb") },
             color: (group.2.is_none() && item.action["isAI"] != true).then_some("editorLightBulb.foreground"),
             keybinding: keybinding_for_action(&resolver, &item.action),
@@ -811,7 +813,7 @@ impl Workbench {
             if entries.is_empty() {
                 continue;
             }
-            items.push(Item { label: Some(group.1.to_owned()), ..Item::new(ItemKind::Header) });
+            items.push(Item { label: Some(crate::nls::localize_key(Some(group.3), group.1).into_owned()), ..Item::new(ItemKind::Header) });
             looks.push(RowLook { icon: "", color: None, keybinding: None });
             for (index, item) in entries {
                 let title = item.action["title"].as_str().unwrap_or_default();
@@ -913,18 +915,18 @@ impl Workbench {
     pub(super) fn marker_quick_fix_status(&self, marker: &Marker) -> QuickFixStatus {
         let fixes = &self.code_actions.marker_fixes;
         if fixes.marker.as_deref() != Some(marker) {
-            return QuickFixStatus::Text("\u{a0}");
+            return QuickFixStatus::Text("\u{a0}".into());
         }
         if fixes.set.is_some() {
             return QuickFixStatus::QuickFix;
         }
         let none_before = fixes.recent.as_ref().is_some_and(|(recent, has)| **recent == *marker && !has);
         if fixes.answered || none_before {
-            QuickFixStatus::Text("No quick fixes available")
+            QuickFixStatus::Text(crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#noQuickFixes"), "No quick fixes available").into_owned())
         } else if fixes.checking {
-            QuickFixStatus::Text("Checking for quick fixes...")
+            QuickFixStatus::Text(crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#checkingForQuickFixes"), "Checking for quick fixes...").into_owned())
         } else {
-            QuickFixStatus::Text("\u{a0}")
+            QuickFixStatus::Text("\u{a0}".into())
         }
     }
 
@@ -938,26 +940,13 @@ impl Workbench {
 
     /// The `quickfix-edit-highlight` of the focused action's ranges, or its diagnostics, on model line `index`.
     pub(super) fn code_action_highlights(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
-        let Some(action) = self.action_widget_focused_action() else { return Vec::new() };
-        let ranges = action["ranges"].as_array().filter(|ranges| !ranges.is_empty());
-        let diagnostics = action["diagnostics"].as_array().filter(|diagnostics| !diagnostics.is_empty());
-        let ranges = match (ranges, diagnostics) {
-            (Some(_), Some(diagnostics)) if diagnostics.len() > 1 => diagnostics,
-            (Some(ranges), _) => ranges,
-            (None, Some(diagnostics)) => diagnostics,
-            (None, None) => return Vec::new(),
-        };
-        let text = &editor.document().lines[index];
+        let columns = self.code_action_highlight_columns(editor, index);
+        if columns.is_empty() {
+            return Vec::new();
+        }
         let border = self.theme.color("editor.findMatchHighlightBorder");
         let mut highlights = Vec::new();
-        for range in ranges {
-            let number = |key: &str| range[key].as_u64().unwrap_or(1).max(1) as usize - 1;
-            let (start_line, end_line) = (number("startLineNumber"), number("endLineNumber"));
-            if index < start_line || index > end_line {
-                continue;
-            }
-            let from = if index == start_line { char_column(text, number("startColumn")) } else { 0 };
-            let to = if index == end_line { char_column(text, number("endColumn")) } else { text.chars().count() };
+        for (from, to) in columns {
             let (left, right) = editor.line_layout(index).range(from, to);
             let (left, right) = (left * char_width, right * char_width);
             let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).bg(self.color("editor.findMatchHighlightBackground"));
@@ -968,20 +957,69 @@ impl Workbench {
         }
         highlights
     }
+
+    /// codeActionController.ts `quickfix-edit-highlight-inline` (1.151.0, #352678): the text of the highlighted ranges
+    /// in `editor.findMatchHighlightForeground`, set by the high contrast themes only.
+    pub(super) fn code_action_text_styles(&self, editor: &OpenEditor, index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some(color) = self.theme.color("editor.findMatchHighlightForeground") else { return Vec::new() };
+        let mut columns = self.code_action_highlight_columns(editor, index);
+        if columns.is_empty() {
+            return Vec::new();
+        }
+        let text = &editor.document().lines[index];
+        let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
+        columns.sort_unstable();
+        let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        for (from, to) in columns.into_iter().filter(|(from, to)| from < to) {
+            let range = byte(from)..byte(to);
+            match styles.last_mut() {
+                Some((last, _)) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => styles.push((range, HighlightStyle::from(color))),
+            }
+        }
+        styles
+    }
+
+    /// The character columns the focused action's ranges, or its diagnostics, cover on model line `index`.
+    fn code_action_highlight_columns(&self, editor: &OpenEditor, index: usize) -> Vec<(usize, usize)> {
+        let Some(action) = self.action_widget_focused_action() else { return Vec::new() };
+        let ranges = action["ranges"].as_array().filter(|ranges| !ranges.is_empty());
+        let diagnostics = action["diagnostics"].as_array().filter(|diagnostics| !diagnostics.is_empty());
+        let ranges = match (ranges, diagnostics) {
+            (Some(_), Some(diagnostics)) if diagnostics.len() > 1 => diagnostics,
+            (Some(ranges), _) => ranges,
+            (None, Some(diagnostics)) => diagnostics,
+            (None, None) => return Vec::new(),
+        };
+        let text = &editor.document().lines[index];
+        let mut columns = Vec::new();
+        for range in ranges {
+            let number = |key: &str| range[key].as_u64().unwrap_or(1).max(1) as usize - 1;
+            let (start_line, end_line) = (number("startLineNumber"), number("endLineNumber"));
+            if index < start_line || index > end_line {
+                continue;
+            }
+            let from = if index == start_line { char_column(text, number("startColumn")) } else { 0 };
+            let to = if index == end_line { char_column(text, number("endColumn")) } else { text.chars().count() };
+            columns.push((from, to));
+        }
+        columns
+    }
 }
 
 /// `codeActionGroups`: the kind, the header and the icon of each group; the last takes every other kind.
-const GROUPS: [(&str, &str, Option<&str>); 8] = [
-    (QUICK_FIX, "Quick Fix", None),
-    ("refactor.extract", "Extract", Some("wrench")),
-    ("refactor.inline", "Inline", Some("wrench")),
-    ("refactor.rewrite", "Rewrite", Some("wrench")),
-    ("refactor.move", "Move", Some("wrench")),
-    ("refactor.surround", "Surround With", Some("surround-with")),
-    (SOURCE, "Source Action", Some("symbol-file")),
+type CodeActionGroup = (&'static str, &'static str, Option<&'static str>, &'static str);
+const GROUPS: [CodeActionGroup; 8] = [
+    (QUICK_FIX, "Quick Fix", None, "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.quickfix"),
+    ("refactor.extract", "Extract", Some("wrench"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.extract"),
+    ("refactor.inline", "Inline", Some("wrench"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.inline"),
+    ("refactor.rewrite", "Rewrite", Some("wrench"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.convert"),
+    ("refactor.move", "Move", Some("wrench"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.move"),
+    ("refactor.surround", "Surround With", Some("surround-with"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.surround"),
+    (SOURCE, "Source Action", Some("symbol-file"), "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.source"),
     UNCATEGORIZED,
 ];
-const UNCATEGORIZED: (&str, &str, Option<&str>) = ("", "More Actions...", None);
+const UNCATEGORIZED: CodeActionGroup = ("", "More Actions...", None, "vs/editor/contrib/codeAction/browser/codeActionMenu#codeAction.widget.id.more");
 
 fn auto_trigger() -> Trigger {
     Trigger { kind: AUTO, source: Source::Default, filter: Filter::default(), auto_apply: None, not_available: None, window: None }
@@ -1006,10 +1044,20 @@ fn command_args(arg: Option<&Value>, default_kind: &str, default_apply: AutoAppl
 
 /// The commands' `notAvailableMessage`s: "No code actions available", with `preferred` and the kind asked for.
 fn none_message(arg: Option<&Value>, preferred: bool, what: &str) -> String {
-    let preferred_word = if preferred { "preferred " } else { "" };
-    match arg.and_then(|arg| arg["kind"].as_str()) {
-        Some(kind) => format!("No {preferred_word}{what} for '{kind}' available"),
-        None => format!("No {preferred_word}{what} available"),
+    match (what, preferred, arg.and_then(|arg| arg["kind"].as_str())) {
+        ("code actions", true, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.codeAction.noneMessage.preferred.kind", "No preferred code actions for '{0}' available", &[kind]),
+        ("code actions", true, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.codeAction.noneMessage.preferred"), "No preferred code actions available").into_owned(),
+        ("code actions", false, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.codeAction.noneMessage.kind", "No code actions for '{0}' available", &[kind]),
+        ("code actions", false, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.codeAction.noneMessage"), "No code actions available").into_owned(),
+        ("refactorings", true, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.refactor.noneMessage.preferred.kind", "No preferred refactorings for '{0}' available", &[kind]),
+        ("refactorings", true, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.refactor.noneMessage.preferred"), "No preferred refactorings available").into_owned(),
+        ("refactorings", false, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.refactor.noneMessage.kind", "No refactorings for '{0}' available", &[kind]),
+        ("refactorings", false, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.refactor.noneMessage"), "No refactorings available").into_owned(),
+        ("source actions", true, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.source.noneMessage.preferred.kind", "No preferred source actions for '{0}' available", &[kind]),
+        ("source actions", true, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.source.noneMessage.preferred"), "No preferred source actions available").into_owned(),
+        ("source actions", false, Some(kind)) => crate::nls::localize_args("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.source.noneMessage.kind", "No source actions for '{0}' available", &[kind]),
+        ("source actions", false, None) => crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeActionCommands#editor.action.source.noneMessage"), "No source actions available").into_owned(),
+        _ => unreachable!("only the three registered code action commands"),
     }
 }
 

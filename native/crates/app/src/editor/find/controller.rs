@@ -344,7 +344,7 @@ impl FindController {
 
     /// `getGlobalBufferTerm`: the macOS find pasteboard, when `editor.find.globalFindClipboard` is on.
     fn global_buffer_term(&self, editor: &OpenEditor) -> String {
-        match self.options.global_find_clipboard && !too_large_for_syncing(editor) {
+        match self.options.global_find_clipboard && !editor.document().too_large_for_syncing {
             true => crate::clipboard::read_find_text(),
             false => String::new(),
         }
@@ -352,7 +352,7 @@ impl FindController {
 
     /// `setGlobalBufferTerm`: the search string goes to the macOS find pasteboard.
     fn set_global_buffer_term(&self, editor: &OpenEditor) {
-        if self.options.global_find_clipboard && !too_large_for_syncing(editor) {
+        if self.options.global_find_clipboard && !editor.document().too_large_for_syncing {
             crate::clipboard::write_find_text(&self.state.search_string);
         }
     }
@@ -429,12 +429,6 @@ impl FindController {
 
 fn query_change(query: QueryOptions) -> NewFindState {
     NewFindState { match_case: Some(query.match_case), whole_word: Some(query.whole_word), is_regex: Some(query.is_regex), preserve_case: Some(query.preserve_case), ..Default::default() }
-}
-
-/// `TextModel.isTooLargeForSyncing`: the text is over `_MODEL_SYNC_LIMIT`, 50 MB.
-fn too_large_for_syncing(editor: &OpenEditor) -> bool {
-    let length: usize = editor.document().lines.iter().map(|line| line.len() + 1).sum();
-    length > 50 * 1024 * 1024
 }
 
 #[cfg(test)]

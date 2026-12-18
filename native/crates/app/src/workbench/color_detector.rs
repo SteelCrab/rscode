@@ -144,7 +144,7 @@ impl Workbench {
                 detector.compute = None;
                 workbench.update_color_decorators(model_id, colors);
                 workbench.refresh_language_status(cx);
-                cx.notify();
+                workbench.notify_editor_parts(Some(model_id), cx);
             });
         });
         self.color_detector.editors.entry(model_id).or_default().compute = Some(compute);

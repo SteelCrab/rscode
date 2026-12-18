@@ -57,7 +57,7 @@ fn advanced_fixtures_match_the_expected_diffs() {
         let (first, second, first_name, second_name) = read_fixture(folder);
         let (original, modified) = (split(&first), split(&second));
         let ignore_trim_whitespace = folder.contains("trimws");
-        let diff = compute_diff(&original, &modified, DiffOptions { ignore_trim_whitespace, max_computation_time_ms: 0, compute_moves: true, extend_to_subwords: false });
+        let diff = compute_diff(&original, &modified, DiffOptions { algorithm: DiffAlgorithm::Advanced, ignore_trim_whitespace, compute_moves: true, ..Default::default() });
         if !ignore_trim_whitespace {
             let inner: Vec<RangeMapping> = diff.changes.iter().flat_map(|c| c.inner_changes.clone().unwrap()).collect();
             if apply_range_mappings(&inner, &original, &modified).as_deref() != Some(second.as_str()) {
@@ -101,7 +101,9 @@ fn diffs_of_every_fixture_verify() {
         let (first, second, ..) = read_fixture(folder);
         let (original, modified) = (split(&first), split(&second));
         for ignore_trim_whitespace in [false, true] {
-            let diff = compute_diff(&original, &modified, DiffOptions { ignore_trim_whitespace, ..Default::default() });
+            let diff = compute_diff(&original, &modified, DiffOptions { algorithm: DiffAlgorithm::Advanced, ignore_trim_whitespace, ..Default::default() });
+            let package = compute_diff(&original, &modified, DiffOptions { ignore_trim_whitespace, ..Default::default() });
+            assert_eq!(verify_lines_diff(&package, &original, &modified, ignore_trim_whitespace), Validity::Valid, "{folder} package ignoreTrimWhitespace={ignore_trim_whitespace}");
             let validity = verify_lines_diff(&diff, &original, &modified, ignore_trim_whitespace);
             if validity != Validity::Valid {
                 invalid.push(format!("{folder} advanced ignoreTrimWhitespace={ignore_trim_whitespace}: {validity:?}"));
@@ -187,4 +189,67 @@ fn verify_lines_diff_cases() {
     assert_eq!(verify_lines_diff(&wrong, &original, &modified, false), Validity::Invalid);
     assert_eq!(verify_lines_diff(&wrong, &original, &modified, true), Validity::Valid);
     assert_eq!(verify_lines_diff(&change(None), &original, &modified, false), Validity::Unverified);
+}
+
+/// package-fixtures.mjs records both backends through ExternalLinesDiffComputer, with moves on.
+/// Each entry has [changes, moves] for whitespace kept and ignored, in that order.
+#[test]
+fn package_fixtures_match_both_backends() {
+    fn mapping(lines: &LineRangeMapping, inner: Vec<Value>) -> Value {
+        json!([lines.original.start, lines.original.end, lines.modified.start, lines.modified.end, inner])
+    }
+    fn changes(list: &[LineRangeMapping]) -> Vec<Value> {
+        list.iter().map(|change| {
+            let inner = change.inner_changes.as_ref().unwrap().iter().map(|i| {
+                let (o, m) = (i.original, i.modified);
+                json!([o.start.line, o.start.column, o.end.line, o.end.column, m.start.line, m.start.column, m.end.line, m.end.column])
+            }).collect();
+            mapping(change, inner)
+        }).collect()
+    }
+    let expected: Value = serde_json::from_str(include_str!("../package.expected.json")).unwrap();
+    let mut failures = Vec::new();
+    let fixtures = expected.as_object().unwrap();
+    assert_eq!(fixtures.len(), std::fs::read_dir(fixtures_dir()).unwrap().count());
+    for (folder, results) in fixtures {
+        let (first, second, ..) = read_fixture(folder);
+        let (original, modified) = (split(&first), split(&second));
+        for ignore_trim_whitespace in [false, true] {
+            let diff = compute_diff(&original, &modified, DiffOptions { ignore_trim_whitespace, compute_moves: true, ..Default::default() });
+            let moves: Vec<_> = diff.moves.iter().map(|m| mapping(&m.line_range_mapping, changes(&m.changes))).collect();
+            let actual = json!([changes(&diff.changes), moves]);
+            if actual != results[ignore_trim_whitespace as usize] || diff.hit_timeout {
+                failures.push(format!("{folder} ignoreTrimWhitespace={ignore_trim_whitespace}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} package diffs differ: {failures:?}", failures.len());
+}
+
+#[test]
+fn package_hides_only_single_line_trim_edits_on_both_sides() {
+    let options = DiffOptions { ignore_trim_whitespace: true, ..Default::default() };
+    for (before, after) in [("", " \t"), (" \tabc", "abc"), ("a😀", "a😀 \t"), ("\t", "")] {
+        assert!(compute_diff(&split(before), &split(after), options).changes.is_empty(), "{before:?} -> {after:?}");
+    }
+    for (before, after) in [("a b", "a  b"), ("ab", "a b"), ("", " \n"), ("first\n", "")] {
+        let changes = compute_diff(&split(before), &split(after), options).changes;
+        assert_eq!(changes.len(), 1, "{before:?} -> {after:?}");
+    }
+}
+
+/// dist/api.js `_ensureInnerEditTransformsSlice`: the moved block loses its trailing newline
+/// on the way to EOF and gains one in the opposite direction.
+#[test]
+fn package_move_at_eof_includes_the_line_break_edit() {
+    let block = "moving zero\nmoving one\nmoving two";
+    let rest = "standing zero\nstanding one\nstanding two\nstanding three\nstanding four\nstanding five";
+    let before = split(&format!("{block}\n{rest}"));
+    let after = split(&format!("{rest}\n{block}"));
+    let deletion = RangeMapping { original: Range::new(3, 11, 4, 1), modified: Range::new(9, 11, 9, 11) };
+    for (original, modified, expected) in [(&before, &after, deletion), (&after, &before, deletion.flip())] {
+        let diff = compute_diff(original, modified, DiffOptions { ignore_trim_whitespace: true, compute_moves: true, ..Default::default() });
+        assert_eq!(diff.moves.len(), 1);
+        assert_eq!(diff.moves[0].changes, [line_range_mapping(&expected, original, modified)]);
+    }
 }

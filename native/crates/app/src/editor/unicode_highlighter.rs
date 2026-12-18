@@ -170,7 +170,9 @@ pub fn compute_unicode_highlights(lines: &[String], first_line: usize, options: 
     let mut result = UnicodeHighlights::default();
     for (index, line) in lines.iter().enumerate() {
         // `mightContainNonBasicASCII` per line: every candidate is outside basic ASCII.
-        if line.chars().all(is_basic_ascii) {
+        // Every byte of a multibyte code point is above 0x7f. Keep ASCII controls
+        // in the candidate set without decoding each character of ordinary lines.
+        if line.bytes().all(|byte| is_basic_ascii(char::from(byte))) {
             continue;
         }
         for (column, c) in line.chars().enumerate() {

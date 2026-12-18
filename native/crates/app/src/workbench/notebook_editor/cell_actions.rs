@@ -4,7 +4,6 @@
 //! notebookClipboard.ts, insertCellActions.ts, executeActions.ts, sectionActions.ts, layoutActions.ts).
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{BoxShadow, ClickEvent, Context, Div, MouseButton, Window, canvas, div, point, prelude::*, px, rgba};
@@ -26,7 +25,7 @@ fn is_inline(group: &str) -> bool {
 }
 
 /// The title and delete menus of the cell toolbar: interactiveEditor.ts and replEditor.ts use their own.
-fn cell_toolbar_menus(context: &HashMap<String, Value>) -> (MenuId, MenuId) {
+fn cell_toolbar_menus(context: &crate::contextkey::KeyContext) -> (MenuId, MenuId) {
     match context.get("notebookEditable") == Some(&json!(true)) {
         true => (MenuId::NotebookCellTitle, MenuId::NotebookCellDelete),
         false => (MenuId::InteractiveCellTitle, MenuId::InteractiveCellDelete),
@@ -65,7 +64,7 @@ pub(in crate::workbench) fn toggled_cell_toolbar_position(setting: &Value, view_
 
 impl Workbench {
     /// notebookEditorWidgetContextKeys.ts `_updateKernelContext` and `_updateForInstalledExtension`.
-    pub(in crate::workbench) fn notebook_kernel_context(&self, model: &NotebookModel, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn notebook_kernel_context(&self, model: &NotebookModel, context: &mut crate::contextkey::KeyContext) {
         let (all, _) = self.host.notebooks.kernels.matching(&model.view_type, &model.uri_string());
         context.insert("notebookKernelCount".into(), json!(all.len()));
         context.insert("notebookKernelSourceCount".into(), json!(super::super::kernel_picker::kernel_source_actions(&self.menus, context).len()));
@@ -76,8 +75,8 @@ impl Workbench {
 
     /// The cell toolbar's scoped context keys (cellContextKeys.ts): the row's cell, not the focused one. The toolbar
     /// sits in the notebook editor, so its menus see the editor focused.
-    fn cell_toolbar_context(&self, model: &NotebookModel, row: &CellRow, window: &Window) -> HashMap<String, Value> {
-        let mut context = self.key_context(window);
+    fn cell_toolbar_context(&self, model: &NotebookModel, row: &CellRow, window: &Window) -> crate::contextkey::KeyContext {
+        let mut context = self.notebook_views.base_context.borrow().clone().unwrap_or_else(|| self.key_context(window));
         let cell = &model.cells[row.index];
         let editable = !self.host.notebooks.interactives.iter().any(|interactive| interactive.notebook == model.uri_string());
         context.insert("notebookEditorFocused".into(), json!(true));
@@ -178,7 +177,7 @@ impl Workbench {
             .when(open, |chevron| chevron.bg(self.color("toolbar.activeBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target(("notebook-cell-run-dropdown-hover", handle as usize), HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .child(self.hover_target(("notebook-cell-run-dropdown-hover", handle as usize), HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/codeCellRunToolbar#notebook.moreRunActionsLabel"), "More...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if let Some(view) = workbench.notebook_views.views.get_mut(&tab) {
@@ -233,7 +232,7 @@ impl Workbench {
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target(("notebook-cell-toolbar-more-hover", handle as usize), HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target(("notebook-cell-toolbar-more-hover", handle as usize), HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let Some(model) = workbench.host.notebooks.model(&notebook) else { return };
@@ -267,7 +266,7 @@ impl Workbench {
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("notebook-toolbar-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("notebook-toolbar-more-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let context = workbench.notebook_toolbar_context(window);
@@ -278,8 +277,8 @@ impl Workbench {
     }
 
     /// The notebook toolbar's context: the editor focused, as the toolbar is in it.
-    fn notebook_toolbar_context(&self, window: &Window) -> HashMap<String, Value> {
-        let mut context = self.key_context(window);
+    fn notebook_toolbar_context(&self, window: &Window) -> crate::contextkey::KeyContext {
+        let mut context = self.notebook_views.base_context.borrow().clone().unwrap_or_else(|| self.key_context(window));
         context.insert("notebookEditorFocused".into(), json!(true));
         context
     }
@@ -414,9 +413,20 @@ impl Workbench {
 
     /// foldingModel.ts `recompute` over the notebook's cells.
     pub(in crate::workbench) fn notebook_folding_ranges(&self, model: &NotebookModel) -> Vec<(usize, usize)> {
-        let texts: Vec<String> = model.cells.iter().map(|cell| if cell.kind == MARKUP { self.cell_text(&cell.uri) } else { String::new() }).collect();
-        let sources: Vec<outline::CellSource> = model.cells.iter().zip(&texts).map(|(cell, text)| outline::CellSource { markup: cell.kind == MARKUP, text, executing: false }).collect();
-        outline::folding_ranges(&sources)
+        let editors = self.cell_editors();
+        self.notebook_folding_ranges_with(model, &editors)
+    }
+
+    pub(in crate::workbench) fn notebook_folding_ranges_with(&self, model: &NotebookModel, editors: &super::CellEditors) -> Vec<(usize, usize)> {
+        let levels: Vec<Option<u8>> = model
+            .cells
+            .iter()
+            .map(|cell| match cell.kind == MARKUP {
+                true => editors.get(&cell.uri).and_then(|editor| self.notebook_views.heading_level(editor)),
+                false => None,
+            })
+            .collect();
+        outline::folding_ranges(&levels)
     }
 
     /// Replaces cells with one undo step and moves the editor's focus to `focus`.
@@ -595,7 +605,7 @@ impl Workbench {
         }
         let cells: Vec<&notebook::Cell> = indices.iter().map(|index| &model.cells[*index]).collect();
         if cells.iter().any(|cell| cell.kind != cells[0].kind) {
-            self.notify_warning("Cannot join cells of different kinds");
+            self.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/cellOperations#notebookActions.joinSelectedCells"), "Cannot join cells of different kinds"));
             return;
         }
         let mut data = self.cell_data(cells[0]);

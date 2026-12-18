@@ -457,3 +457,16 @@ fn opening_a_file_adds_the_document_before_requesting_code_actions(cx: &mut Test
         "expected $acceptDocumentsAndEditorsDelta ({delta_index}) before $provideCodeActions ({code_actions_index})"
     );
 }
+
+#[test]
+fn editor_localization_code_actions_preserve_requested_kind() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/codeAction/browser/codeActionCommands": {
+            "editor.action.refactor.noneMessage.kind": "Keine Refactorings für {0}",
+            "editor.action.codeAction.noneMessage.preferred": "Keine bevorzugten Codeaktionen"
+        }
+    }));
+    assert_eq!(none_message(Some(&json!({"kind":"refactor.{0}"})), false, "refactorings"), "Keine Refactorings für refactor.{0}");
+    assert_eq!(none_message(None, true, "code actions"), "Keine bevorzugten Codeaktionen");
+    assert_eq!(none_message(None, false, "source actions"), "No source actions available");
+}

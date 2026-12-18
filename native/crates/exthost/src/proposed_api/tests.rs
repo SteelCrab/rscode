@@ -52,7 +52,7 @@ fn argv_json_enables_the_proposals_of_the_extensions_it_lists() {
 
 #[test]
 fn reads_every_proposal_that_exists() {
-    assert_eq!(ALL_API_PROPOSALS.len(), 190);
+    assert_eq!(ALL_API_PROPOSALS.len(), 192);
     assert!(ALL_API_PROPOSALS.contains("activeComment"));
 }
 

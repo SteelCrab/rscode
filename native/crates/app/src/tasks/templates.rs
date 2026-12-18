@@ -1,5 +1,6 @@
 pub struct Template {
     pub label: &'static str,
+    pub description_key: &'static str,
     pub description: &'static str,
     pub content: &'static str,
 }
@@ -11,6 +12,7 @@ pub fn templates() -> Vec<Template> {
 
 const DOTNET_BUILD: Template = Template {
     label: ".NET Core",
+    description_key: "vs/workbench/contrib/tasks/common/taskTemplates#dotnetCore",
     description: "Executes .NET Core build command",
     content: concat!(
         "{\n",
@@ -42,6 +44,7 @@ const DOTNET_BUILD: Template = Template {
 
 const MSBUILD: Template = Template {
     label: "MSBuild",
+    description_key: "vs/workbench/contrib/tasks/common/taskTemplates#msbuild",
     description: "Executes the build target",
     content: concat!(
         "{\n",
@@ -75,6 +78,7 @@ const MSBUILD: Template = Template {
 
 const COMMAND: Template = Template {
     label: "Others",
+    description_key: "vs/workbench/contrib/tasks/common/taskTemplates#externalCommand",
     description: "Example to run an arbitrary external command",
     content: concat!(
         "{\n",
@@ -94,6 +98,7 @@ const COMMAND: Template = Template {
 
 const MAVEN: Template = Template {
     label: "maven",
+    description_key: "vs/workbench/contrib/tasks/common/taskTemplates#Maven",
     description: "Executes common maven commands",
     content: concat!(
         "{\n",

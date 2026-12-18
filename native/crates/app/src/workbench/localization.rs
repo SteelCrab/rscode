@@ -126,7 +126,7 @@ impl Workbench {
         if !gallery.publisher.eq_ignore_ascii_case("ms-ceintl") {
             return self.search_extensions(&format!("@id:{}", gallery.id), window, cx);
         }
-        let message = localize_key(Some("vs/workbench/services/localization/electron-browser/localeService#installing"), "Installing {0} language support...").replace("{0}", &item.label);
+        let message = crate::nls::localize_args("vs/workbench/services/localization/electron-browser/localeService#installing", "Installing {0} language support...", &[&item.label]);
         let mut progress = Notification::new(Severity::Info, message);
         progress.progress = Some(Progress { infinite: true, ..Progress::default() });
         let key = self.notify(progress);
@@ -192,10 +192,8 @@ impl Workbench {
 
 fn restart_dialog_text(language: &str) -> (String, String) {
     let product = crate::product::name_long();
-    let message = localize_key(Some("vs/workbench/services/localization/electron-browser/localeService#restartDisplayLanguageMessage1"), "Restart {0} to switch to {1}?")
-        .replace("{0}", product).replace("{1}", language);
-    let detail = localize_key(Some("vs/workbench/services/localization/electron-browser/localeService#restartDisplayLanguageDetail1"), "To change the display language to {0}, {1} needs to restart.")
-        .replace("{1}", product).replace("{0}", language);
+    let message = crate::nls::localize_args("vs/workbench/services/localization/electron-browser/localeService#restartDisplayLanguageMessage1", "Restart {0} to switch to {1}?", &[product, language]);
+    let detail = crate::nls::localize_args("vs/workbench/services/localization/electron-browser/localeService#restartDisplayLanguageDetail1", "To change the display language to {0}, {1} needs to restart.", &[language, product]);
     (message, detail)
 }
 

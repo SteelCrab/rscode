@@ -50,6 +50,10 @@ fn settings_schemas_split_the_registry_by_scope() {
     assert!(has("vscode://schemas/settings/workspace", "window.zoomLevel"));
     assert!(has("vscode://schemas/settings/folder", "workbench.localHistory.enabled"));
     assert!(has("vscode://schemas/settings/folder", "editor.tabSize"));
+    assert!(has("vscode://schemas/settings/layout", "workbench.editor.showTabs"));
+    assert!(!has("vscode://schemas/settings/layout", "editor.tabSize"));
+    assert!(!has("vscode://schemas/settings/layout", "[yaml]"));
+    assert!(schema("vscode://schemas/settings/layout").get("patternProperties").is_none());
     assert!(has(RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID, "editor.tabSize"));
     assert!(!has(RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID, "workbench.localHistory.enabled"));
     assert_eq!(schema("vscode://schemas/settings/user")["properties"]["editor.tabSize"]["default"], json!(4));

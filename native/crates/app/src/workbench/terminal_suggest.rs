@@ -544,7 +544,7 @@ impl Workbench {
     }
 
     /// terminalSuggest and simpleSuggestWidget context keys.
-    pub(super) fn terminal_suggest_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn terminal_suggest_context(&self, context: &mut crate::contextkey::KeyContext) {
         let suggest = &self.terminal_view.suggest;
         context.insert("terminalSuggestWidgetVisible".into(), json!(suggest.visible()));
         context.insert("simpleSuggestWidgetHasFocusedSuggestion".into(), json!(suggest.visible() && suggest.focused.is_some()));
@@ -614,8 +614,8 @@ impl Workbench {
             .line_height(px(item_height))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match state {
-            State::Loading => return widget.child(div().px(px(5.)).opacity(0.7).font_family(UI_FONT).child("Loading...")),
-            State::Empty => return widget.child(div().px(px(5.)).opacity(0.7).font_family(UI_FONT).child("No suggestions.")),
+            State::Loading => return widget.child(div().px(px(5.)).opacity(0.7).font_family(UI_FONT).child(crate::nls::localize_key(Some("vs/workbench/services/suggest/browser/simpleSuggestWidget#suggestWidget.loading"), "Loading...").into_owned())),
+            State::Empty => return widget.child(div().px(px(5.)).opacity(0.7).font_family(UI_FONT).child(crate::nls::localize_key(Some("vs/workbench/services/suggest/browser/simpleSuggestWidget#suggestWidget.noSuggestions"), "No suggestions.").into_owned())),
             _ => {}
         }
         widget = widget.child(self.terminal_suggest_rows(height - status_height - 2., item_height, cx));
@@ -722,9 +722,9 @@ impl Workbench {
         let shows_on_type = (!quick.is_null() && quick != false) || on_trigger == true;
         let mode = self.setting("terminal.integrated.suggest.selectionMode");
         let (mode_title, mode_command) = match mode.as_str() {
-            Some("never") => ("Selection Mode: None", "workbench.action.terminal.changeSelectionModeNever"),
-            Some("always") => ("Selection Mode: Always (Tab or Enter)", "workbench.action.terminal.changeSelectionModeAlways"),
-            _ => ("Selection Mode: Partial (Tab)", "workbench.action.terminal.changeSelectionModePartial"),
+            Some("never") => (crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.never"), "Selection Mode: None"), "workbench.action.terminal.changeSelectionModeNever"),
+            Some("always") => (crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.always"), "Selection Mode: Always (Tab or Enter)"), "workbench.action.terminal.changeSelectionModeAlways"),
+            _ => (crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.partial"), "Selection Mode: Partial (Tab)"), "workbench.action.terminal.changeSelectionModePartial"),
         };
         let quick_on = quick["commands"] == "on" || quick["arguments"] == "on";
         let on_type_action = if quick_on && on_trigger == true {
@@ -777,7 +777,7 @@ impl Workbench {
                     .id("terminal-suggest-selection-mode")
                     .pr(px(8.))
                     .cursor_pointer()
-                    .when(shows_on_type, |left| left.child(mode_title))
+                    .when(shows_on_type, |left| left.child(mode_title.into_owned()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |workbench, _, window, cx| {
                         drop(workbench.execute_command(mode_command, Vec::new(), window, cx));

@@ -565,6 +565,61 @@ fn a_part_without_its_default_opens_its_first_container_and_hides_when_none_is_l
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::AuxiliaryBar)));
 }
 
+fn assert_hidden_panel_fallback(move_terminal: bool, cx: &mut TestAppContext) {
+    let (workbench, cx, containers) = removable_containers(cx);
+    if move_terminal {
+        workbench.update(cx, |workbench, _| {
+            let mut customizations = std::rc::Rc::unwrap_or_clone(workbench.view_customizations());
+            customizations["viewContainerLocations"][TERMINAL_VIEW_ID] = serde_json::json!(2);
+            workbench.save_view_customizations(&customizations);
+        });
+    }
+    run(&workbench, cx, "workbench.view.extension.portPanel");
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_some());
+
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![containers], cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_part_visible(Part::Panel));
+        assert_eq!(workbench.active_panel_id(), Some(crate::workbench::problems_view::MARKERS_CONTAINER_ID));
+    });
+}
+
+/// layout.ts `setPanelHidden(false)`: a hidden panel whose last active container has no view left opens the first
+/// panel container with views even when Terminal is in the panel.
+#[gpui::test]
+fn a_hidden_panel_whose_last_container_goes_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    assert_hidden_panel_fallback(false, cx);
+}
+
+#[gpui::test]
+fn a_hidden_panel_without_terminal_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    assert_hidden_panel_fallback(true, cx);
+}
+
+/// layout.ts `setPanelHidden(false)`: a hidden panel whose stored built-in container has no visible view falls back
+/// to the first panel container with views rather than selecting the empty stored view.
+#[gpui::test]
+fn a_hidden_panel_with_an_empty_stored_view_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    let stores = crate::workbench::part_grid::tests::stores();
+    stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", crate::workbench::testing_view::TEST_RESULTS_VIEW_ID.to_string());
+    let (workbench, cx) = crate::workbench::part_grid::tests::open(None, &stores, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.testing.results.is_empty());
+        assert!(!workbench.is_part_visible(Part::Panel));
+    });
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_part_visible(Part::Panel));
+        assert_eq!(workbench.active_panel_id(), Some(crate::workbench::problems_view::MARKERS_CONTAINER_ID));
+    });
+}
+
 /// A side bar left with no container hides; shown again it draws Extensions (`leave_moved_side_bar_container`'s
 /// fallback), not the container that went.
 #[gpui::test]
@@ -677,4 +732,23 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
         _ => panic!("the icon's SVG is kept once read"),
     });
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// viewsExtensionPoint.ts `isValidViewsContainer` messages.
+#[test]
+fn view_container_validation_messages_follow_the_display_language_pack() {
+    use serde_json::json;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/viewsExtensionPoint": {
+            "viewcontainer requirearray": "Ansichtscontainer müssen ein Array sein",
+            "requireidstring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.",
+            "requirestring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
+            "requirenonemptystring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein",
+        },
+    }));
+    assert_eq!(super::validate_view_containers(&json!({})).unwrap_err().1, "Ansichtscontainer müssen ein Array sein");
+    assert_eq!(super::validate_view_containers(&json!([{"title": "T", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
 }

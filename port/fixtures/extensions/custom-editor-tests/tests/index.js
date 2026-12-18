@@ -1,5 +1,5 @@
 // The tests of extensions/vscode-custom-editor-tests/src/test/customEditor.test.ts, which upstream removed in
-// bbe7b54cf4d, run by port/tools/webview-check (FIXTURE=custom-editor-tests). The two upstream skipped stay out.
+// bbe7b54cf4d, run by port/tools/extensions/webview-check (FIXTURE=custom-editor-tests). The two upstream skipped stay out.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

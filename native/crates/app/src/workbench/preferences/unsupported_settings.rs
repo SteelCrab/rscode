@@ -94,7 +94,8 @@ impl Workbench {
         let (start, end) = (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]));
         let markers = self.diagnostics.service.read(ReadOptions { owner: Some(OWNER), resource: Some(&editor.document().uri_string()), ..Default::default() });
         let mut actions = Vec::new();
-        for marker in markers.iter().filter(|marker| marker.message == UNTRUSTED_SETTING_MESSAGE) {
+        let untrusted = crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#untrustedSetting"), UNTRUSTED_SETTING_MESSAGE);
+        for marker in markers.iter().filter(|marker| marker.message == untrusted) {
             // `Range.areIntersectingOrTouching`.
             if (marker.end_line, marker.end_column) < start || end < (marker.start_line, marker.start_column) {
                 continue;
@@ -105,11 +106,11 @@ impl Workbench {
                 "startColumn": marker.start_column,
                 "endLineNumber": marker.end_line,
                 "endColumn": marker.end_column,
-                "message": UNTRUSTED_SETTING_MESSAGE,
+                "message": untrusted,
             });
             actions.push(json!({
-                "title": "Manage Workspace Trust",
-                "command": { "id": "workbench.trust.manage", "title": "Manage Workspace Trust" },
+                "title": crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#manage workspace trust"), "Manage Workspace Trust"),
+                "command": { "id": "workbench.trust.manage", "title": crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#manage workspace trust"), "Manage Workspace Trust") },
                 "diagnostics": [diagnostic],
                 "kind": "quickfix",
             }));
@@ -121,6 +122,9 @@ impl Workbench {
 /// The settings target of `path` and whether its settings sit under the workspace file's `settings` key; `None` for
 /// any other file. A single folder's settings file is the workspace's, as `getEditableSettingsURI` has it.
 pub(super) fn settings_file_target(settings: &Settings, scheme: &str, path: &Path) -> Option<(Target, bool)> {
+    if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+        return config::service::layout::layout_id(&path.to_string_lossy()).map(|_| (Target::Layout, false));
+    }
     let user_files = settings.user_files();
     if scheme == files::user_data::SCHEME {
         let user = path == user_files.settings || user_files.default_settings.as_deref() == Some(path);
@@ -165,11 +169,15 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
     let mut markers = Vec::new();
     for setting in parse_settings(text, in_workspace_file) {
         if is_override_key(&setting.key) {
+            if target == Target::Layout {
+                markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedLayoutLanguageOverrideSetting"), "This setting cannot be applied because a layout cannot define language specific values."), true));
+                continue;
+            }
             for setting in &setting.overrides {
                 match registry.property(&setting.key) {
                     Some(property) if property.scope != Scope::LanguageOverridable => markers.push(hint(
                         &setting.range,
-                        "This setting cannot be applied because it is not registered as language override setting.",
+                        &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportLanguageOverrideSetting"), "This setting cannot be applied because it is not registered as language override setting."),
                         true,
                     )),
                     Some(_) => {}
@@ -191,13 +199,17 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
         let tags = property.schema["tags"].as_array();
         let has_tag = |tag: &str| tags.is_some_and(|tags| tags.iter().any(|value| value == tag));
         if has_tag("preview") {
-            markers.push(hint(&setting.range, PREVIEW_INDICATOR_DESCRIPTION, false));
+            markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/common/preferences#previewIndicatorDescription"), PREVIEW_INDICATOR_DESCRIPTION), false));
         } else if has_tag("experimental") {
-            markers.push(hint(&setting.range, EXPERIMENTAL_INDICATOR_DESCRIPTION, false));
+            markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/common/preferences#experimentalIndicatorDescription"), EXPERIMENTAL_INDICATOR_DESCRIPTION), false));
         }
         // `handlePolicyConfiguration`: a policy value hides the scope checks.
         if !property.schema["policy"].is_null() && policy.get_value(Some(&setting.key)).is_some() {
-            markers.push(hint(&setting.range, "This setting cannot be applied because it is configured in the system policy.", true));
+            markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedPolicySetting"), "This setting cannot be applied because it is configured in the system policy."), true));
+            continue;
+        }
+        if target == Target::Layout && !registry.is_layout_overridable(&setting.key) {
+            markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedLayoutSetting"), "This setting cannot be applied because a layout cannot define it."), true));
             continue;
         }
         let scope = property.scope;
@@ -206,15 +218,15 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
             match profile_file {
                 ProfileFile::DefaultWhileOtherActive { all_profiles } if !applied_for_all(all_profiles) => markers.push(hint(
                     &setting.range,
-                    "This setting cannot be applied while a non-default profile is active. It will be applied when the default profile is active.",
+                    &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#defaultProfileSettingWhileNonDefaultActive"), "This setting cannot be applied while a non-default profile is active. It will be applied when the default profile is active."),
                     true,
                 )),
                 ProfileFile::Profile { .. } if APPLICATION_SCOPES.contains(&scope) => {
-                    markers.push(hint(&setting.range, "This setting has an application scope and can only be set in the settings file from the Default profile.", true));
+                    markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedApplicationSetting"), "This setting has an application scope and can only be set in the settings file from the Default profile."), true));
                 }
                 ProfileFile::Profile { all_profiles } if applied_for_all(all_profiles) => markers.push(hint(
                     &setting.range,
-                    &format!("This setting cannot be applied because it is configured to be applied in all profiles using setting {APPLY_ALL_PROFILES_SETTING}. Value from the default profile will be used instead."),
+                    &crate::nls::localize_args("vs/workbench/contrib/preferences/browser/preferencesRenderers#allProfileSettingWhileInNonDefaultProfileSetting", "This setting cannot be applied because it is configured to be applied in all profiles using setting {0}. Value from the default profile will be used instead.", &[APPLY_ALL_PROFILES_SETTING]),
                     true,
                 )),
                 _ => {}
@@ -222,16 +234,16 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
         }
         if matches!(target, Target::Workspace | Target::WorkspaceFolder) {
             if APPLICATION_SCOPES.contains(&scope) {
-                markers.push(hint(&setting.range, "This setting has an application scope and can only be set in the settings file from the Default profile.", true));
+                markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedApplicationSetting"), "This setting has an application scope and can only be set in the settings file from the Default profile."), true));
             }
             if scope == Scope::Machine {
-                markers.push(hint(&setting.range, "This setting can only be applied in user settings in local window or in remote settings in remote window.", true));
+                markers.push(hint(&setting.range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedMachineSetting"), "This setting can only be applied in user settings in local window or in remote settings in remote window."), true));
             }
         }
         if target == Target::WorkspaceFolder && scope == Scope::Window {
             markers.push(hint(
                 &setting.range,
-                "This setting cannot be applied in this workspace. It will be applied when you open the containing workspace folder directly.",
+                &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unsupportedWindowSetting"), "This setting cannot be applied in this workspace. It will be applied when you open the containing workspace folder directly."),
                 true,
             ));
         }
@@ -242,7 +254,7 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
                 "startColumn": setting.range[1],
                 "endLineNumber": setting.range[2],
                 "endColumn": setting.range[3],
-                "message": UNTRUSTED_SETTING_MESSAGE,
+                "message": crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#untrustedSetting"), UNTRUSTED_SETTING_MESSAGE),
             }));
         }
     }
@@ -270,7 +282,7 @@ fn store_problem_markers(text: &str, value: Range<usize>, product: Option<&Value
 }
 
 fn unknown_configuration_marker(range: &[usize; 4]) -> Value {
-    hint(range, "Unknown Configuration Setting", true)
+    hint(range, &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#unknown configuration setting"), "Unknown Configuration Setting"), true)
 }
 
 fn hint(range: &[usize; 4], message: &str, unnecessary: bool) -> Value {

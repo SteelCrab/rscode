@@ -26,7 +26,7 @@ impl Workbench {
     }
 
     /// `hasSnippetCompletions`, set on every cursor change while tab completion is on.
-    pub(super) fn tab_completion_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn tab_completion_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         if self.suggest_setting(editor, "editor.tabCompletion") != json!("onlySnippets") {
             return;

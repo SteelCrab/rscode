@@ -42,15 +42,21 @@ impl Workbench {
         }
         let context = std::collections::HashMap::new();
         let label = self.keybindings.resolver.lookup_primary_keybinding(CHANGE_LANGUAGE, &context).map(|item| keybindings::label(&item.keybinding));
-        let after_link = match label {
-            Some(label) => format!(" ({label}) to get started. Start typing to dismiss or "),
-            None => " to get started. Start typing to dismiss or ".to_string(),
-        };
+        let message = crate::nls::localize_args(
+            "vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyTextEditorHintController#emptyTextEditorHintWithoutInlineChat",
+            "[[Select a language]] ({0}) to get started. Start typing to dismiss or [[don't show]] this again.",
+            &[label.as_deref().unwrap_or_default()],
+        ).replace(" ()", "");
         let link = gpui::HighlightStyle { color: Some(self.color("textLink.foreground").into()), ..Default::default() };
-        let text = format!("Select a language{after_link}don't show this again.");
-        let language = 0.."Select a language".len();
-        let dont_show_start = "Select a language".len() + after_link.len();
-        let dont_show = dont_show_start..dont_show_start + "don't show".len();
+        // The upstream message requires both links in this order. Measure the translated UTF-8 ranges.
+        let (prefix, rest) = message.split_once("[[")?;
+        let (select, rest) = rest.split_once("]]")?;
+        let (middle, rest) = rest.split_once("[[")?;
+        let (hide, suffix) = rest.split_once("]]")?;
+        let text = format!("{prefix}{select}{middle}{hide}{suffix}");
+        let language = prefix.len()..prefix.len() + select.len();
+        let start = language.end + middle.len();
+        let dont_show = start..start + hide.len();
         let top = editor.line_top(0, self.editors.viewport) - editor.scroll.top;
         let weak = cx.entity().downgrade();
         let styled = StyledText::new(text).with_highlights([(language.clone(), link), (dont_show.clone(), link)]);

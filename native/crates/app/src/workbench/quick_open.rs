@@ -25,7 +25,7 @@ use crate::quick_input::{Button, Entry, Item};
 /// The glob expression a `ResourceGlobMatcher` reads from a folder's settings, or the global ones for `None`.
 pub(super) type ExpressionFor = dyn Fn(search::query::Setting, Option<&Path>) -> serde_json::Map<String, Value>;
 
-pub const PLACEHOLDER: &str = "Search files by name (append : to go to line or @ to go to symbol), or paste a link";
+pub const PLACEHOLDER: &str = "Search files by name (append {0} to go to line or {1} to go to symbol), or paste a link";
 /// `SYMBOL_PICKS_MERGE_DELAY`: how long the history picks wait for the file results before showing alone.
 const MERGE_DELAY: Duration = Duration::from_millis(200);
 /// rawSearchService.ts `new LRUCache(4)`: the rankings of the recent filters a picker keeps.
@@ -62,6 +62,12 @@ impl Workbench {
         self.save_named_layout_on_shutdown();
         self.named_layouts = Default::default();
         self.workspace_storage = storage;
+        // `applyNamedLayoutSettingsAtStartup`: the settings of the active named layout before the workbench renders.
+        let change = self.update_named_layout_settings();
+        if !change.is_empty() {
+            self.host.send_configuration_change(&self.settings.lock().unwrap(), &change);
+        }
+        self.restore_pending_comments();
         self.reset_part_grid();
         self.restore_active_side_bar_container();
         let stored = self.workspace_storage.lock().unwrap().get(HISTORY_STORAGE_KEY).map(str::to_owned);
@@ -93,10 +99,14 @@ impl Workbench {
         if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
             return;
         }
-        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits).
+        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits), a custom editor's
+        // or media preview's the file it shows (historyService.ts keeps the editor input; customEditorInput.ts's resource is
+        // that file, not the webview panel's placeholder). shortcut: a custom editor of another scheme keeps its placeholder,
+        // and reopening an entry uses the file's default editor, so a custom editor picked with Reopen With reopens in the
+        // default one where upstream reopens the same editor; upgrade when the history holds editor inputs.
         let path = match self.active_notebook_resource() {
             Some((_, path)) => path,
-            None => editor.document().path.clone(),
+            None => self.webview_resource(&editor.document().path).unwrap_or_else(|| editor.document().path.clone()),
         };
         if self.quick_access.editor_history.entries.first() == Some(&path) || self.history_exclude_matcher()(&path, None) {
             return;
@@ -216,7 +226,7 @@ impl Workbench {
             self.help_picks(id, &mut entries, &mut accepts, window);
         }
         if !history.is_empty() {
-            entries.push(Entry::Separator(Some("recently opened".into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#recentlyOpenedSeparator"), "recently opened").into_owned())));
             for pick in &history {
                 entries.push(self.file_pick_entry(pick, accepts.len() as i64, true));
                 accepts.push(Accept::File { path: pick.path.clone() });
@@ -225,14 +235,14 @@ impl Workbench {
         let loading = files.is_none();
         let files = files.unwrap_or_default();
         if !files.is_empty() {
-            entries.push(Entry::Separator(Some("file results".into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#fileResultsSeparator"), "file results").into_owned())));
             for pick in &files {
                 entries.push(self.file_pick_entry(pick, accepts.len() as i64, false));
                 accepts.push(Accept::File { path: pick.path.clone() });
             }
         }
         if accepts.is_empty() && !original_filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#noAnythingResults"), "No matching results").into_owned(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         Some((entries, accepts, loading))
@@ -241,11 +251,11 @@ impl Workbench {
     /// `createAnythingPick`: the file icon, the Open to the Side button, and for a history entry the remove button,
     /// kept visible as a dirty dot.
     fn file_pick_entry(&self, pick: &FilePick, handle: i64, in_history: bool) -> Entry {
-        let mut buttons = vec![self.open_to_side_button()];
+        let mut buttons = vec![self.open_to_side_button("vs/workbench/contrib/search/browser/anythingQuickAccess#openToSide", "vs/workbench/contrib/search/browser/anythingQuickAccess#openToBottom")];
         if in_history {
             let dirty = self.editors.find("file", &pick.path).is_some_and(|index| self.editors.editors[index].is_dirty());
             let codicon = if dirty { "circle-filled" } else { "close" };
-            buttons.push(Button { handle: 1, codicon: Some(codicon.into()), tooltip: Some("Remove from Recently Opened".into()), always_visible: dirty, ..Button::default() });
+            buttons.push(Button { handle: 1, codicon: Some(codicon.into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#closeEditor"), "Remove from Recently Opened").into_owned()), always_visible: dirty, ..Button::default() });
         }
         Entry::Item(Item {
             handle,
@@ -260,12 +270,12 @@ impl Workbench {
     }
 
     /// The pick button that opens to the side, after `workbench.editor.openSideBySideDirection`.
-    pub(super) fn open_to_side_button(&self) -> Button {
+    pub(super) fn open_to_side_button(&self, side_key: &str, bottom_key: &str) -> Button {
         let (codicon, tooltip) = match self.setting("workbench.editor.openSideBySideDirection") == "down" {
-            true => ("split-vertical", "Open to the Bottom"),
-            false => ("split-horizontal", "Open to the Side"),
+            true => ("split-vertical", crate::nls::localize_key(Some(bottom_key), "Open to the Bottom")),
+            false => ("split-horizontal", crate::nls::localize_key(Some(side_key), "Open to the Side")),
         };
-        Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), ..Button::default() }
+        Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }
     }
 
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks

@@ -47,13 +47,13 @@ impl Workbench {
         let images = match images {
             Ok(images) => images,
             Err(_) => {
-                self.notify_error("Could not read folder contents.");
+                self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/imageCarousel/browser/imageCarousel.contribution#folderReadError"), "Could not read folder contents.").into_owned());
                 cx.notify();
                 return;
             }
         };
         if images.is_empty() {
-            self.notify(Notification::new(Severity::Info, "No images found in this folder."));
+            self.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/imageCarousel/browser/imageCarousel.contribution#noImagesFound"), "No images found in this folder.").into_owned()));
             cx.notify();
             return;
         }
@@ -203,6 +203,35 @@ mod tests {
         let page = carousel_page(Path::new(env!("VSCODE_SRC")).to_path_buf().as_path(), &[dir.join("</script>.png")], 0);
         assert!(!page.contains("{{"));
         assert!(!page.contains("\"</script>"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// imageCarousel.contribution.ts `folderReadError` and `noImagesFound`.
+    #[gpui::test]
+    fn the_carousel_messages_follow_the_display_language_pack(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/imageCarousel/browser/imageCarousel.contribution": {
+                "folderReadError": "Ordnerinhalt konnte nicht gelesen werden.",
+                "noImagesFound": "In diesem Ordner wurden keine Bilder gefunden.",
+            },
+        }));
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-carousel-nls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_images_in_carousel(Some(dir.join("missing")), true, window, cx);
+            workbench.open_images_in_carousel(Some(dir.clone()), true, window, cx);
+        });
+        let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
+        assert!(messages.iter().any(|message| message == "Ordnerinhalt konnte nicht gelesen werden."), "{messages:?}");
+        assert!(messages.iter().any(|message| message == "In diesem Ordner wurden keine Bilder gefunden."), "{messages:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

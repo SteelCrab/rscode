@@ -114,6 +114,34 @@ struct ExtensionsCriteria<'a> {
     versions: &'a [ExtensionInfo],
 }
 
+/// Failures with upstream messages. The CLI uses Display, the workbench formats the same
+/// arguments with the active language pack after the background request completes.
+#[derive(Debug)]
+pub enum InstallError {
+    NotFound(String, Option<String>),
+    Blocked,
+    Platform(String, &'static str),
+    NoRelease(String),
+    Incompatible(String, String),
+    Signature(&'static str),
+}
+
+impl std::error::Error for InstallError {}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(id, Some(version)) => write!(f, "The extension '{id}' cannot be installed because the requested version '{version}' was not found."),
+            Self::NotFound(id, None) => write!(f, "The extension '{id}' cannot be installed because it was not found."),
+            Self::Blocked => f.write_str(BLOCKED_MESSAGE),
+            Self::Platform(id, platform) => write!(f, "The '{id}' extension is not available in {} for the {platform} platform.", crate::product_name()),
+            Self::NoRelease(name) => write!(f, "Can't install release version of '{name}' extension because it has no release version."),
+            Self::Incompatible(id, version) => write!(f, "Can't install '{id}' extension because it is not compatible with the current version of {} (version {version}).", crate::product_name()),
+            Self::Signature(code) => write!(f, "Signature verification failed with '{code}' error."),
+        }
+    }
+}
+
 /// The client of one vscode store: product.json `extensionsGallery.serviceUrl` of upstream.
 #[derive(Clone, Debug)]
 pub struct Gallery {
@@ -274,10 +302,7 @@ impl Gallery {
     pub fn installable_extension(&self, id: &str, version: Option<&str>, pre_release: bool) -> anyhow::Result<GalleryExtension> {
         let info = ExtensionInfo { id: id.into(), uuid: None, version: version.map(Into::into), pre_release };
         let Some(extension) = self.get_extensions(&[info], false)?.into_iter().next() else {
-            match version {
-                Some(version) => bail!("The extension '{id}' cannot be installed because the requested version '{version}' was not found."),
-                None => bail!("The extension '{id}' cannot be installed because it was not found."),
-            }
+            bail!(InstallError::NotFound(id.into(), version.map(str::to_owned)));
         };
         self.checked_compatible(extension, version.is_some(), pre_release)
     }
@@ -338,21 +363,21 @@ impl Gallery {
     /// `checkAndGetCompatibleVersion`: `extension` or its latest version this product can install.
     fn checked_compatible(&self, extension: GalleryExtension, same_version: bool, pre_release: bool) -> anyhow::Result<GalleryExtension> {
         if extension.blocked {
-            bail!("{BLOCKED_MESSAGE}");
+            bail!(InstallError::Blocked);
         }
         let all = &extension.all_target_platforms;
         if !all.iter().any(|platform| is_target_platform_compatible(platform, all, CURRENT_TARGET_PLATFORM)) {
-            bail!("The '{}' extension is not available in {} for the {} platform.", extension.id, crate::product_name(), target_platform_label(CURRENT_TARGET_PLATFORM));
+            bail!(InstallError::Platform(extension.id, target_platform_label(CURRENT_TARGET_PLATFORM)));
         }
         let compatible = self.compatible_version(&extension, same_version, pre_release)?;
         let Some(compatible) = compatible else {
             if !pre_release && extension.has_pre_release_version && extension.is_pre_release_version {
-                bail!("Can't install release version of '{}' extension because it has no release version.", extension.display_name_or_id());
+                bail!(InstallError::NoRelease(extension.display_name_or_id().to_owned()));
             }
-            bail!("Can't install '{}' extension because it is not compatible with the current version of {} (version {}).", extension.id, crate::product_name(), self.product_version);
+            bail!(InstallError::Incompatible(extension.id, self.product_version.clone()));
         };
         if compatible.blocked {
-            bail!("{BLOCKED_MESSAGE}");
+            bail!(InstallError::Blocked);
         }
         Ok(compatible)
     }
@@ -712,7 +737,7 @@ fn check_verification(code: Option<VerificationCode>, required: bool) -> anyhow:
     match code {
         None | Some(VerificationCode::Success) => Ok(()),
         Some(VerificationCode::NotSigned) if !required => Ok(()),
-        Some(code) => bail!("Signature verification failed with '{}' error.", code.name()),
+        Some(code) => bail!(InstallError::Signature(code.name())),
     }
 }
 

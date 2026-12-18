@@ -73,7 +73,7 @@ impl Workbench {
 
     /// `showContent`: one release notes editor, opened in the active group or revealed there with the new notes.
     fn open_release_notes(&mut self, version: &str, text: &str, base: &str, roots: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let title = format!("Release Notes: {version}");
+        let title = release_notes_title(version);
         let html = release_notes_page(text, base, self.setting("update.showReleaseNotes") == true, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang), &self.tokens_css());
         let options = json!({ "enableScripts": true, "localResourceRoots": roots, "enableCommandUris": ["workbench.action.openSettings"] });
         if let Some(panel) = self.webview_panel_mut(HANDLE) {
@@ -151,12 +151,17 @@ fn fetch_release_notes(releases_url: &str, version: &str) -> anyhow::Result<Stri
     Ok(format!("# {name}\n\n{notes}"))
 }
 
+/// releaseNotesEditor.ts `releaseNotesInputName`.
+fn release_notes_title(version: &str) -> String {
+    crate::nls::localize_args("vs/workbench/contrib/update/browser/releaseNotesEditor#releaseNotesInputName", "Release Notes: {0}", &[version])
+}
+
 /// `renderBody`: upstream's page, its styles read from the shipped source, and the checkbox after the `h1`.
 fn release_notes_page(markdown: &str, base: &str, show_release_notes: bool, highlight: impl Fn(&str, &str) -> String, tokens_css: &str) -> String {
     let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos()));
     let styles = release_notes_styles();
     let body = render_markdown_document(markdown, &SANITIZER, highlight);
-    let label = json!("Show release notes after an update").to_string().replace('<', "\\u003c");
+    let label = json!(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/releaseNotesEditor#showOnUpdate"), "Show release notes after an update").into_owned()).to_string().replace('<', "\\u003c");
     format!(
         r#"<!DOCTYPE html>
 		<html>
@@ -233,5 +238,19 @@ mod tests {
         assert!(page.contains(">RSCode 1.148.0</h1>"));
         assert!(page.contains("src=\"images/a.png\""), "relative media resolves against the base");
         assert!(page.contains("input.checked = true;") && page.contains("\"Show release notes after an update\""));
+    }
+
+    /// releaseNotesEditor.ts `releaseNotesInputName` and `showOnUpdate`.
+    #[test]
+    fn the_panel_title_and_update_label_follow_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/update/browser/releaseNotesEditor": {
+                "releaseNotesInputName": "Versionshinweise: {0}",
+                "showOnUpdate": "Versionshinweise nach einem Update anzeigen",
+            },
+        }));
+        let page = release_notes_page("# RSCode", "https://example.com/", true, |code, _| code.to_owned(), "");
+        assert!(page.contains("\"Versionshinweise nach einem Update anzeigen\""), "the label follows the pack");
+        assert_eq!(release_notes_title("1.151.0"), "Versionshinweise: 1.151.0");
     }
 }

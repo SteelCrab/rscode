@@ -328,16 +328,16 @@ fn hint_decoration(left: f32, width: f32, foreground: Option<Rgba>, border: Opti
 fn markers_tooltip(stats: MarkerStatistics) -> String {
     let mut titles = Vec::new();
     if stats.errors > 0 {
-        titles.push(format!("Errors: {}", stats.errors));
+        titles.push(crate::nls::localize_args("vs/workbench/contrib/markers/browser/markers.contribution#totalErrors", "Errors: {0}", &[&stats.errors.to_string()]));
     }
     if stats.warnings > 0 {
-        titles.push(format!("Warnings: {}", stats.warnings));
+        titles.push(crate::nls::localize_args("vs/workbench/contrib/markers/browser/markers.contribution#totalWarnings", "Warnings: {0}", &[&stats.warnings.to_string()]));
     }
     if stats.infos > 0 {
-        titles.push(format!("Infos: {}", stats.infos));
+        titles.push(crate::nls::localize_args("vs/workbench/contrib/markers/browser/markers.contribution#totalInfos", "Infos: {0}", &[&stats.infos.to_string()]));
     }
     match titles.is_empty() {
-        true => "No Problems".into(),
+        true => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#noProblems"), "No Problems").into_owned(),
         false => titles.join(", "),
     }
 }

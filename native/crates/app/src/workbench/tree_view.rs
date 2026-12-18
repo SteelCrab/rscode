@@ -166,27 +166,27 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                 continue;
             }
             if key == "remote" && !proposed("contribViewsRemote") {
-                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#ViewContainerRequiresProposedAPI", "View container '{0}' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'.", &[key]));
                 continue;
             }
             if key == "agentSessions" && !proposed("chatSessionsProvider") {
-                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"chatSessionsProvider\"]'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#RequiresChatSessionsProposedAPI", "View container '{0}' requires 'enabledApiProposals: [\"chatSessionsProvider\"]'.", &[key]));
                 continue;
             }
             let container = if known_containers.contains(key) {
                 key.clone()
             } else {
-                report(Severity::Warning, format!("View container '{key}' does not exist and all views registered to it will be added to 'Explorer'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#ViewContainerDoesnotExist", "View container '{0}' does not exist and all views registered to it will be added to 'Explorer'.", &[key]));
                 "explorer".to_owned()
             };
             for view in container_views.as_array().expect("validated") {
                 let id = view["id"].as_str().expect("validated");
                 if ids.contains(id) {
-                    report(Severity::Error, format!("Cannot register multiple views with same id `{id}`"));
+                    report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#duplicateView1", "Cannot register multiple views with same id `{0}`", &[id]));
                     continue;
                 }
                 if built_in_views.iter().any(|built_in| built_in == id) {
-                    report(Severity::Error, format!("A view with id `{id}` is already registered."));
+                    report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#duplicateView2", "A view with id `{0}` is already registered.", &[id]));
                     continue;
                 }
                 // `getViewType`: a falsy type is a tree.
@@ -196,7 +196,7 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                     Value::String(kind) if kind == "webview" => true,
                     Value::Number(number) if number.as_f64() == Some(0.) => false,
                     kind => {
-                        report(Severity::Error, format!("Unknown view type `{}`.", kind.as_str().map_or_else(|| kind.to_string(), String::from)));
+                        report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#unknownViewType", "Unknown view type `{0}`.", &[&kind.as_str().map_or_else(|| kind.to_string(), String::from)]));
                         continue;
                     }
                 };
@@ -211,7 +211,7 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
 
 /// viewsExtensionPoint.ts `isValidViewDescriptors`.
 fn validate_view_descriptors(views: &Value) -> Result<(), String> {
-    let Some(views) = views.as_array() else { return Err("views must be an array".into()) };
+    let Some(views) = views.as_array() else { return Err(crate::nls::localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#requirearray"), "views must be an array").into_owned()) };
     // `descriptor.x && typeof descriptor.x !== 'string'`: a JS-truthy value that is not a string.
     let truthy_non_string = |value: &Value| match value {
         Value::Null | Value::Bool(false) | Value::String(_) => false,
@@ -221,18 +221,18 @@ fn validate_view_descriptors(views: &Value) -> Result<(), String> {
     for view in views {
         for property in ["id", "name"] {
             if !view[property].is_string() {
-                return Err(format!("property `{property}` is mandatory and must be of type `string`"));
+                return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[property]));
             }
         }
         for property in ["when", "icon", "contextualTitle"] {
             if truthy_non_string(&view[property]) {
-                return Err(format!("property `{property}` can be omitted or must be of type `string`"));
+                return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#optstring", "property `{0}` can be omitted or must be of type `string`", &[property]));
             }
         }
         let visibility = &view["visibility"];
         let falsy = matches!(visibility, Value::Null | Value::Bool(false)) || visibility == "" || visibility.as_f64() == Some(0.);
         if !falsy && !["visible", "hidden", "collapsed"].iter().any(|value| visibility == value) {
-            return Err("property `visibility` can be omitted or must be one of visible, hidden, collapsed".into());
+            return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#optenum", "property `{0}` can be omitted or must be one of {1}", &["visibility", "visible, hidden, collapsed"]));
         }
     }
     Ok(())
@@ -260,6 +260,7 @@ impl Workbench {
         self.tree_views.views = contributed_views(extensions);
         self.tree_views.containers = containers;
         self.load_raster_icons(cx);
+        *self.movable_views_cache.borrow_mut() = None;
         self.dispose_removed_view_commands();
         self.register_view_container_commands();
         let mut shown = Vec::new();
@@ -449,7 +450,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `TreeViewDataProvider.getChildrenBatch`: `$getChildren` answers one `[index, ...items]` group per parent.
+    /// mainThreadTreeViews.ts `getChildrenBatch`: a parent gets `[index, ...items]`, an error, or no group on cancellation.
     fn fetch_tree_children(&mut self, id: String, parents: Option<Vec<String>>, cx: &mut Context<Self>) -> Task<()> {
         let tree = self.tree_views.trees.entry(id.clone()).or_default();
         let keys: Vec<Option<String>> = match &parents {
@@ -489,8 +490,15 @@ impl Workbench {
                     return;
                 };
                 let mut children: Vec<Vec<Value>> = vec![Vec::new(); keys.len()];
+                let mut errors = Vec::new();
                 for group in groups {
-                    let Value::Array(mut group) = group else { continue };
+                    let Value::Array(mut group) = group else {
+                        // `convertTransferChildren`: an ITreeChildrenErrorDto leaves just this parent's slot empty.
+                        if let Some(message) = group["message"].as_str() {
+                            errors.push(message.to_owned());
+                        }
+                        continue;
+                    };
                     let Some(index) = group.first().and_then(Value::as_u64).map(|index| index as usize).filter(|index| *index < keys.len()) else { continue };
                     group.remove(0);
                     children[index] = group;
@@ -498,6 +506,9 @@ impl Workbench {
                 let mut checked = Vec::new();
                 for (key, items) in keys.iter().zip(children) {
                     checked.extend(tree.set_children(key.as_deref(), items));
+                }
+                for message in errors {
+                    workbench.notify_error(message);
                 }
                 if !checked.is_empty() {
                     workbench.send_checkbox_states(&id, &checked);
@@ -601,8 +612,6 @@ impl Workbench {
         let collapse_all = tree.show_collapse_all.then(|| self.action_bar_item(id, "collapse-all", self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx), cx));
         // paneCompositePart.css: 4px after each title action.
         let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
-        // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
-        let no_provider = (!tree.has_provider).then(|| json!("There is no data provider registered that can provide view data."));
         let set_message = tree.message.as_ref().filter(|message| *message != "");
         // treeView.ts `TreeViewPane.shouldShowWelcome`: no provider or an empty tree, and no message set; viewPane.ts
         // `ViewWelcomeController.render` keeps the tree when no content's `when` holds.
@@ -612,6 +621,8 @@ impl Workbench {
             let body = self.scrollable(id, None, body, cx).size_full().into_any_element();
             return super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focus.is_focused(window), body };
         }
+        // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
+        let no_provider = (set_message.is_none() && !tree.has_provider).then(|| Value::String(crate::nls::localize_key(Some("vs/workbench/browser/parts/views/treeView#no-dataprovider"), "There is no data provider registered that can provide view data.").into_owned()));
         let message = set_message.or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let controller = tree.drag_and_drop.clone();
@@ -641,7 +652,7 @@ impl Workbench {
     }
 
     /// treeView.ts `showMessage` in views.css `.message`: a string as text, a markdown string by `processMessage`.
-    fn tree_view_message(&self, id: &str, message: &Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+    fn tree_view_message(&self, id: &str, message: &Value, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let selector = format!("tree-message-{id}");
         let container = div().debug_selector(move || selector).flex().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2));
         if let Some(text) = message.as_str() {
@@ -818,14 +829,15 @@ impl Workbench {
         let resource = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().map(|(_, path)| path);
         match item.theme_icon() {
             Some("file" | "folder") | None if item.dto["icon"].is_null() => {
-                let path = resource?;
+                // a `folder` or `file` theme icon without a resource (a group of servers) is the codicon.
+                let Some(path) = resource else { return item.theme_icon().map(|icon| self.icon(icon, 16., 16., foreground)) };
                 let language = self.languages.language_of(&path, "").to_string();
                 self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., 22., foreground))
             }
             Some(icon) => Some(self.icon(icon, 16., 16., foreground)),
             None => {
                 let key = if self.theme.kind == crate::theme::ThemeKind::Light || item.dto["iconDark"].is_null() { "icon" } else { "iconDark" };
-                let path = item.dto[key]["path"].as_str()?.to_owned();
+                let path = icon_file_path(&item.dto[key])?;
                 Some(div().size(px(16.)).flex().items_center().justify_center().child(img(std::path::PathBuf::from(path)).size(px(16.))))
             }
         }
@@ -1054,4 +1066,11 @@ impl Workbench {
         self.fetch_missing_children(cx);
         cx.notify();
     }
+}
+
+/// The file an icon URI (`UriComponents`) names: a file URI's `path` is `/c:/dir/icon.svg` on Windows, not a path the
+/// file system opens, so it goes through `fsPath`, as `URI.revive(icon)` does in treeView.ts.
+fn icon_file_path(uri: &serde_json::Value) -> Option<String> {
+    let path = uri["path"].as_str()?;
+    Some(if uri["scheme"] == "file" { crate::uri::json_fs_path(uri) } else { path.to_owned() })
 }

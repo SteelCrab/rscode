@@ -2,6 +2,8 @@
 //! Indexes count chars (Unicode scalar values) of the value, where upstream counts UTF-16 code units.
 #![allow(dead_code, reason = "nothing calls the model yet; the terminal instance and terminal-suggest will")]
 
+use std::cell::OnceCell;
+
 use ghostty_vt::{Cell, Color, Column, Flags, Line, Row, Term};
 
 use super::shell_integration::BufferPoint;
@@ -204,7 +206,7 @@ impl PromptInputModel {
             command_line = buffer.text(start_y, true, 0, None);
             cursor_index = Some(if buffer.cursor_y == start_y { buffer.cursor_x as i64 } else { length(command_line.trim_end()) });
         }
-        if buffer.row(start_y).is_none() {
+        if buffer.line(start_y).is_none() {
             return false;
         }
 
@@ -477,6 +479,9 @@ impl PromptInputModel {
 /// The xterm.js `IBuffer` reads the model makes, over absolute lines (scrollback line 0 is 0, as `BufferPoint`).
 struct Buffer<'a> {
     term: &'a Term,
+    /// The command row is read repeatedly for text, cursor and ghost styles. Keep only the first
+    /// row for this immutable borrow of the terminal, never across writes or a whole scrollback.
+    first_row: OnceCell<(i64, Row)>,
     history: i64,
     rows: i64,
     cursor_y: i64,
@@ -490,6 +495,7 @@ impl<'a> Buffer<'a> {
         let cursor = term.cursor();
         Buffer {
             term,
+            first_row: OnceCell::new(),
             history,
             rows: term.screen_lines() as i64,
             cursor_y: history + cursor.point.line.0 as i64,
@@ -498,8 +504,10 @@ impl<'a> Buffer<'a> {
     }
 
     /// `buffer.getLine`.
-    fn row(&self, y: i64) -> Option<Row> {
-        self.line(y).map(|line| self.term.row(line))
+    fn with_row<T>(&self, y: i64, read: impl FnOnce(&Row) -> T) -> Option<T> {
+        let line = self.line(y)?;
+        let (first_y, row) = self.first_row.get_or_init(|| (y, self.term.row(line)));
+        Some(if *first_y == y { read(row) } else { read(&self.term.row(line)) })
     }
 
     fn line(&self, y: i64) -> Option<Line> {
@@ -509,6 +517,11 @@ impl<'a> Buffer<'a> {
 
     /// `getLine(y).getCell(x)`.
     fn cell(&self, y: i64, x: usize) -> Option<Cell> {
+        if let Some((first_y, row)) = self.first_row.get()
+            && *first_y == y
+        {
+            return (x < row.len()).then(|| row[Column(x)].clone());
+        }
         self.line(y).filter(|_| x < self.term.columns()).map(|line| self.term.cell(ghostty_vt::Point::new(line, Column(x))))
     }
 
@@ -520,9 +533,10 @@ impl<'a> Buffer<'a> {
     /// The cell after the last one holding a character. xterm.js tells an erased cell from a typed space, Ghostty
     /// does not, so on the cursor's line the cells before the cursor count as typed: `ls |` keeps its space.
     fn content_end(&self, y: i64) -> usize {
-        let Some(row) = self.row(y) else {
-            return 0;
-        };
+        self.with_row(y, |row| self.row_content_end(y, row)).unwrap_or_default()
+    }
+
+    fn row_content_end(&self, y: i64, row: &Row) -> usize {
         let last = (0..row.len()).rev().find(|&x| row[Column(x)].c != ' ' || row[Column(x)].zerowidth().is_some());
         let end = last.map_or(0, |x| x + if row[Column(x)].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
         if y == self.cursor_y { end.max(self.cursor_x) } else { end }
@@ -530,12 +544,13 @@ impl<'a> Buffer<'a> {
 
     /// `IBufferLine.translateToString(trimRight, startColumn, endColumn)`: a wide char covers two cells.
     fn text(&self, y: i64, trim_right: bool, start: usize, end: Option<usize>) -> String {
-        let Some(row) = self.row(y) else {
-            return String::new();
-        };
+        self.with_row(y, |row| self.row_text(y, row, trim_right, start, end)).unwrap_or_default()
+    }
+
+    fn row_text(&self, y: i64, row: &Row, trim_right: bool, start: usize, end: Option<usize>) -> String {
         let mut end = end.unwrap_or(usize::MAX).min(row.len());
         if trim_right {
-            end = end.min(self.content_end(y));
+            end = end.min(self.row_content_end(y, row));
         }
         let mut text = String::new();
         let mut x = start;
@@ -652,6 +667,30 @@ mod tests {
                 assert!(cursor <= ghost, "cursorIndex ({cursor}) must be before ghostTextIndex ({ghost})");
             }
         }
+    }
+
+    #[test]
+    fn prompt_row_reuse_preserves_scroll_history_styles_and_wraps() {
+        let mut session = Session::with_size(8, 2);
+        session.write("$ \x1b[2me\u{301}日abc\x1b[0mZ\r\nlast");
+        let buffer = Buffer::new(&session.term);
+        assert_eq!(buffer.history, 1);
+        assert_eq!(buffer.text(-1, true, 0, None), "");
+        assert_eq!(buffer.text(0, true, 0, None), "$ e\u{301}日abc");
+        assert_eq!(buffer.text(1, true, 0, None), "Z");
+        assert_eq!(buffer.text(2, true, 0, None), "last");
+        assert_eq!(buffer.text(3, true, 0, None), "");
+        assert_eq!(buffer.text(0, false, 2, Some(5)), "e\u{301}日");
+        for y in 0..3 {
+            let line = buffer.line(y).unwrap();
+            for x in 0..8 {
+                assert_eq!(buffer.cell(y, x), Some(session.term.cell(ghostty_vt::Point::new(line, Column(x)))));
+            }
+            assert!(buffer.cell(y, 8).is_none());
+        }
+        assert!(buffer.cell(0, 7).unwrap().flags.contains(Flags::WRAPLINE));
+        assert!(buffer.cell(0, 2).unwrap().flags.contains(Flags::DIM));
+        assert!(buffer.cell(3, 0).is_none());
     }
 
     #[test]

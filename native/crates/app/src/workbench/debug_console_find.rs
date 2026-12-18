@@ -174,7 +174,7 @@ impl Workbench {
     pub(super) fn repl_find_message(&self, elements: &[&ReplElement]) -> Option<String> {
         let query = self.repl_find_query()?;
         let found = elements.iter().any(|element| repl_element_labels(element).iter().any(|label| label_matches(&query.pattern, label, query.fuzzy).is_some()));
-        (!found && !elements.is_empty()).then(|| "No results found.".to_owned())
+        (!found && !elements.is_empty()).then(|| crate::nls::localize_key(Some("vs/base/browser/ui/tree/abstractTree#not found"), "No results found.").into_owned())
     }
 
     pub(super) fn repl_find_widget(&self, elements: &[&ReplElement], window: &Window, cx: &mut Context<Self>) -> Option<Div> {

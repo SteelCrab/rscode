@@ -13,7 +13,9 @@ const LOG_BYTES: u64 = 30 * 1024 * 1024;
 const ROTATING_FILES: u64 = 6;
 
 /// errorMessage.ts `error.defaultMessage`.
-const DEFAULT_ERROR_MESSAGE: &str = "An unknown error occurred. Please consult the log for more details.";
+fn default_error_message() -> String {
+    crate::nls::localize_key(Some("vs/base/common/errorMessage#error.defaultMessage"), "An unknown error occurred. Please consult the log for more details.").into_owned()
+}
 
 /// spdlog's `%l` for log.ts `LogLevel` 1 (trace) to 5 (error).
 fn level_name(level: u8) -> &'static str {
@@ -94,14 +96,14 @@ pub fn format(args: &[Value], verbose: bool) -> String {
 /// errorMessage.ts `toErrorMessage`.
 pub fn to_error_message(error: &Value, verbose: bool) -> String {
     match error {
-        Value::Null | Value::Bool(false) => DEFAULT_ERROR_MESSAGE.into(),
-        Value::String(text) if text.is_empty() => DEFAULT_ERROR_MESSAGE.into(),
+        Value::Null | Value::Bool(false) => default_error_message(),
+        Value::String(text) if text.is_empty() => default_error_message(),
         Value::String(text) => text.clone(),
         Value::Array(errors) => {
             let errors: Vec<&Value> = errors.iter().filter(|error| is_truthy(error)).collect();
             let message = to_error_message(errors.first().copied().unwrap_or(&Value::Null), verbose);
             match errors.len() > 1 {
-                true => format!("{message} ({} errors in total)", errors.len()),
+                true => crate::nls::localize_args("vs/base/common/errorMessage#error.moreErrors", "{0} ({1} errors in total)", &[&message, &errors.len().to_string()]),
                 false => message,
             }
         }
@@ -120,7 +122,7 @@ pub fn to_error_message(error: &Value, verbose: bool) -> String {
             }
             match &error["message"] {
                 message if is_truthy(message) => text_of(message),
-                _ => DEFAULT_ERROR_MESSAGE.into(),
+                _ => default_error_message(),
             }
         }
     }
@@ -134,7 +136,7 @@ fn exception_message(exception: &Value, verbose: bool) -> String {
         _ => String::new(),
     };
     match verbose && !stack.is_empty() {
-        true => format!("{}: {stack}", system_error_message(exception)),
+        true => crate::nls::localize_args("vs/base/common/errorMessage#stackTrace.format", "{0}: {1}", &[&system_error_message(exception), &stack]),
         false => system_error_message(exception),
     }
 }
@@ -146,11 +148,11 @@ fn system_error_message(exception: &Value) -> String {
         return format!("{message}. Please update the 'security.allowedUNCHosts' setting if you want to allow this host.");
     }
     if exception["code"].is_string() && exception["errno"].is_number() && exception["syscall"].is_string() {
-        return format!("A system error occurred ({message})");
+        return crate::nls::localize_args("vs/base/common/errorMessage#nodeExceptionMessage", "A system error occurred ({0})", &[&message]);
     }
     match is_truthy(&exception["message"]) {
         true => message,
-        false => DEFAULT_ERROR_MESSAGE.into(),
+        false => default_error_message(),
     }
 }
 

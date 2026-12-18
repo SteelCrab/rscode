@@ -41,7 +41,7 @@ pub struct KeybindingMark {
 /// message; `None` unmarked. A layout without a key map dispatches on key codes, where every key resolves.
 pub fn key_mark(key: &str, raw_mapping: &Value) -> Option<(bool, String)> {
     let chords = keybindings::parse_keybinding(key);
-    let unproducible = Some((true, "You won't be able to produce this key combination under your current keyboard layout.".into()));
+    let unproducible = Some((true, crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditorContribution#defineKeybinding.kbLayoutErrorMessage"), "You won't be able to produce this key combination under your current keyboard layout.").into_owned()));
     if chords.is_empty() {
         return unproducible;
     }
@@ -59,7 +59,7 @@ pub fn key_mark(key: &str, raw_mapping: &Value) -> Option<(bool, String)> {
             None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
         }
     };
-    let info = Some((false, format!("**{}** for your current keyboard layout.", label.clone().unwrap_or_default())));
+    let info = Some((false, crate::nls::localize_args("vs/workbench/contrib/preferences/browser/keybindingsEditorContribution#defineKeybinding.kbLayoutLocalMessage", "**{0}** for your current keyboard layout.", &[label.as_deref().unwrap_or_default()])));
     if !wysiwyg {
         // Coincidentally WYSIWYG: the key string is the label.
         if label.is_some_and(|label| label.to_lowercase() == key.to_lowercase()) {

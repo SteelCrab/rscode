@@ -8,8 +8,9 @@
 	"linuxIconName": "rscode",
 	"urlProtocol": "rscode",
 	"updateUrl": "https://github.com/rokartur/rscode/releases",
+	"downloadUrl": "https://github.com/rokartur/rscode/releases/latest",
 	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
-	"release": 1,
+	"release": 3,
 	"serverApplicationName": "rscode-server",
 	"serverDataFolderName": ".rscode-server",
 	"serverDownloadUrlTemplate": "https://github.com/rokartur/rscode/releases/download/v${version}.${release}/rscode-reh-${os}-${arch}-${version}.${release}.tar.gz",
@@ -125,8 +126,7 @@
 			"scmActionButton",
 			"scmSelectedProvider",
 			"scmValidation",
-			"textSearchProvider",
-			"timeline"
+			"textSearchProvider"
 		],
 		"ms-vscode-remote.remote-wsl": [
 			"resolvers",
@@ -182,8 +182,6 @@
 		],
 		"GitHub.vscode-pull-request-github": [
 			"activeComment",
-			"agentSessionsWorkspace",
-			"agentsWindowActivation",
 			"authIssuers",
 			"chatContextProvider",
 			"chatParticipantAdditions",
@@ -226,7 +224,6 @@
 			"devDeviceId"
 		],
 		"GitHub.copilot-chat": [
-			"agentSessionsWorkspace",
 			"agentsWindowConfiguration",
 			"interactive",
 			"terminalDataWriteEvent",
@@ -310,8 +307,7 @@
 			"workspaceTrust",
 			"scmSelectedProvider",
 			"scmValidation",
-			"textSearchProvider",
-			"timeline"
+			"textSearchProvider"
 		],
 		"ms-python.vscode-pylance": [
 			"terminalShellEnv",

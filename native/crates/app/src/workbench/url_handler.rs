@@ -1,6 +1,7 @@
 //! Protocol urls (`code-oss://`): app.ts `handleProtocolUrl` for the urls that open a file or folder, then the
 //! window's url handlers: extensionUrlHandler.ts `ExtensionUrlHandler` and the handlers of mainThreadUrls.ts.
 
+use crate::nls::localize_key;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -143,16 +144,15 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
     let path = PathBuf::from(Uri::file(&path).fs_path());
     let openable = Openable::of(path.clone());
     // A protocol url opens a workspace file, or a file or folder (`fileUri`).
-    let what = match path.extension().is_some_and(|extension| extension == "code-workspace") {
-        true => "this workspace file",
-        false => "this file or folder",
-    };
-    let label = path_label(&path, None);
     let ask = workbench.update(cx, |workbench, _| workbench.setting("security.promptForLocalFileProtocolHandling") != json!(false)).unwrap_or(true);
     if ask {
-        let message = format!("An external application wants to open '{label}' in {}. Do you want to open {what}?", crate::product::name_long());
-        let detail = "If you did not initiate this request, it may represent an attempted attack on your system. Unless you took an explicit action to initiate this request, you should press 'No'";
-        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(detail), &["Yes", "No"], Some("Allow opening local paths without asking"), cx)) else {
+        let label = path_label(&path, None);
+        let message = file_open_message(path.extension().is_some_and(|extension| extension == "code-workspace"), &label);
+        let detail = crate::nls::localize_key(Some("vs/code/electron-main/app#confirmOpenDetail"), "If you did not initiate this request, it may represent an attempted attack on your system. Unless you took an explicit action to initiate this request, you should press 'No'");
+        let yes = crate::nls::localize_key(Some("vs/code/electron-main/app#open"), "&&Yes");
+        let no = crate::nls::localize_key(Some("vs/code/electron-main/app#cancel"), "&&No");
+        let checkbox = crate::nls::localize_key(Some("vs/code/electron-main/app#doNotAskAgainLocal"), "Allow opening local paths without asking");
+        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &[&yes, &no], Some(&checkbox), cx)) else {
             return true;
         };
         let Ok((0, checked)) = answer.await else { return true };
@@ -168,6 +168,15 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
         workbench.open_window(vec![openable], at, new_window, window, cx);
     });
     true
+}
+
+fn file_open_message(workspace: bool, label: &str) -> String {
+    let product = crate::product::name_short();
+    if workspace {
+        crate::nls::localize_args("vs/code/electron-main/app#confirmOpenMessageWorkspace", "An external application wants to open '{0}' in {1}. Do you want to open this workspace file?", &[label, product])
+    } else {
+        crate::nls::localize_args("vs/code/electron-main/app#confirmOpenMessageFileOrFolder", "An external application wants to open '{0}' in {1}. Do you want to open this file or folder?", &[label, product])
+    }
 }
 
 /// extpath.ts `parseLineAndColumnAware`: the column defaults to 1 when there is a line.
@@ -218,8 +227,8 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
             true => format!("{}...{}", chars[..30].iter().collect::<String>(), chars[chars.len() - 5..].iter().collect::<String>()),
             false => text,
         };
-        let message = format!("Allow '{display_name}' extension to open this URI?");
-        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&label), &["Open", "Cancel"], Some("Do not ask me again for this extension"), cx)) else {
+        let message = crate::nls::localize_args("vs/workbench/services/extensions/browser/extensionUrlHandler#confirmUrl", "Allow '{0}' extension to open this URI?", &[&display_name]);
+        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&label), &[&localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#open"), "&&Open"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#rememberConfirmUrl"), "Do not ask me again for this extension")), cx)) else {
             return true;
         };
         let Ok((0, checked)) = answer.await else { return true };
@@ -241,7 +250,7 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
 /// `handleUnhandledURL` up to the install: true once the extension runs, so the URI is handled again as trusted.
 /// A cancelled install prompt ends here; a failed one shows its error.
 async fn install(workbench: &WeakEntity<Workbench>, uri: &Uri, cx: &mut AsyncWindowContext) -> bool {
-    let justification = json!({ "reason": format!("This extension wants to open a URI:\n{}", uri.to_string(false)), "action": "Open URI" });
+    let justification = json!({ "reason": format!("{}\n{}", localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#installDetail"), "This extension wants to open a URI:"), uri.to_string(false)), "action": localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#openUri"), "Open URI") });
     let args = vec![json!(uri.authority), json!({ "justification": justification, "enable": true, "installPreReleaseVersion": !crate::product::is_stable() })];
     let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.extensions.installExtension", args, window, cx)) else {
         return false;
@@ -282,6 +291,16 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_open_prompt_preserves_the_path_and_openable_kind() {
+        let _pack = crate::nls::test_pack::set(json!({ "vs/code/electron-main/app": {
+            "confirmOpenMessageWorkspace": "{1} — obszar {0}",
+            "confirmOpenMessageFileOrFolder": "Plik lub folder {0}",
+        }}));
+        assert_eq!(file_open_message(true, "a{1}"), format!("{} — obszar a{{1}}", crate::product::name_short()));
+        assert_eq!(file_open_message(false, "b{0}"), "Plik lub folder b{0}");
+    }
 
     fn url_path(path: &std::path::Path) -> String {
         Uri::file(&path.to_string_lossy()).path

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs a command (bash -c) in the Linux build container, at the Studio mirror root this script lives in.
-# Called by port/tools/linux-build; on the Studio itself: port/tools/linux/run 'cd native && cargo gc check -p app'.
+# Called by port/tools/build/linux-build; on the Studio itself: port/tools/linux/run 'cd native && cargo gc check -p app'.
 # The image is built from Dockerfile beside this script and tagged by its hash; older tags are deleted.
 # Cargo's home (registry, git checkouts) and the Linux target dir are docker volumes, so the mirror's native/target is never touched.
 set -euo pipefail

@@ -11,12 +11,12 @@ use super::input_box_view::{InputId, InputLook};
 use super::output_view::bounds_tracker;
 use crate::theme::ThemeKind;
 
-pub(super) struct ViewFilter {
+pub(super) struct ViewFilter<'a> {
     /// The view container, whose part and size place the filter.
     pub container: &'static str,
     pub input: InputId,
     pub focused: bool,
-    pub placeholder: &'static str,
+    pub placeholder: &'a str,
     /// `checkMoreFilters`: a filter of the menu is not at its default.
     pub more_filters_checked: bool,
     /// `updateBadge`.
@@ -30,7 +30,7 @@ impl Workbench {
     /// In the title (`view_filter_in_header`): 200px, while focused up to 400px of the room the tabs leave, 10px right
     /// margin. At the top of the view: the view's width less 20px margins each side (`.pane-body .viewpane-filter-container`).
     /// The badge hides in a view below 400px (`.small`), and in a panel title shows while the box is focused.
-    pub(super) fn view_filter_box(&self, filter: ViewFilter, cx: &mut Context<Self>) -> Div {
+    pub(super) fn view_filter_box(&self, filter: ViewFilter<'_>, cx: &mut Context<Self>) -> Div {
         let header = self.view_filter_in_header(filter.container);
         let height = if self.theme.kind == ThemeKind::Light { 25. } else { 24. };
         let border = if filter.focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };

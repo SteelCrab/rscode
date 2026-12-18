@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { validTranslation } from '../../tools/translation/readme-translation.ts';
 
 const manifest = JSON.parse(readFileSync(join(import.meta.dir, 'package.json'), 'utf8'));
 const localization = manifest.contributes.localizations[0];
@@ -17,7 +18,7 @@ test('the manifest contributes the vscode translations of vi', () => {
 });
 
 test('every translation is text with at most one mnemonic', () => {
-	const broken = translations.filter(({ text }) => typeof text !== 'string' || text.trim() !== text || text === '' || text.split('&&').length > 2);
+	const broken = translations.filter(({ id, text }) => !validTranslation(id, text));
 	expect(broken).toEqual([]);
 });
 

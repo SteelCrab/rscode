@@ -110,6 +110,7 @@ impl Workbench {
             watch_errors: self.watch_errors.clone(),
             remote_authority: self.remote.authority.clone(),
             remote_slot: self.remote.fs_slot.clone(),
+            file_changes: self.file_changes.clone(),
         };
         let window_closed = Arc::new(AtomicBool::new(false));
         let (session_ended, ended) = oneshot::channel::<()>();
@@ -153,6 +154,8 @@ impl Workbench {
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
                         workbench.resolve_remote_authority(window, cx);
+                        // Restored webviews whose extension is unavailable fail on the next render (webview_panels.rs).
+                        cx.notify();
                     });
                     if start == 1 {
                         perf::mark("code/didLoadExtensions");
@@ -189,9 +192,11 @@ struct WindowState {
     remote_authority: Option<String>,
     /// The remote window's `vscode-remote` file system, filled once the connection is up.
     remote_slot: exthost::main_thread_files::RemoteSlot,
+    /// fileService.ts `onDidFilesChange`: the workspace watcher's changes, which the session forwards to the host.
+    file_changes: files::watcher::FileChanges,
 }
 
-/// The extension host bundle: in the app files of RSCode.app, else port/tools/build-exthost's output in the checkout.
+/// The extension host bundle: in the app files of RSCode.app, else port/tools/build/build-exthost's output in the checkout.
 fn exthost_entry(app_root: &Path) -> PathBuf {
     let bundled = app_root.join("out-exthost/bootstrap-exthost.js");
     if bundled.is_file() {
@@ -211,7 +216,7 @@ fn run_extension_host(
     status: &UnboundedSender<String>,
     window_closed: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, remote_authority, remote_slot } = window_state;
+    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, remote_authority, remote_slot, file_changes } = window_state;
     let remote_launch = match &launch.process {
         HostProcess::Remote(remote) => Some(remote.clone()),
         _ => None,
@@ -275,10 +280,9 @@ fn run_extension_host(
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid()));
     let mut session = Session::new(host);
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
-    let watched = workspace_watches(&folders, &settings.lock().unwrap());
     // The workspace's remote folders are watched once, by the workbench, which sends their changes to the host
     // (remote.rs `watch_remote_folders`), as the renderer's file service does for it.
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, Vec::new()));
+    session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, Vec::new()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);

@@ -10,6 +10,7 @@ use config::json::{NodeType, ParseOptions, Segment, parse_tree};
 use config::json_edit::{FormattingOptions, set_property};
 use config::model::is_override_key;
 use config::service::Target;
+use config::service::layout::LAYOUT_SETTINGS_SCHEME;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -69,6 +70,10 @@ impl Workbench {
     }
 }
 
+/// Internal routing for preferencesService.ts openLayoutSettings, including
+/// the original layout resource on a configurationEditing.ts error action.
+pub(super) const OPEN_LAYOUT_SETTINGS: &str = "_workbench.action.openLayoutSettings";
+
 /// `sanitizeOpenSettingsArgs`: the query, the setting to reveal (`revealSetting.key`, `.edit`) and `openToSide`.
 #[derive(Default)]
 struct OpenSettingsOptions {
@@ -91,6 +96,32 @@ impl OpenSettingsOptions {
 
 impl Workbench {
     pub(super) fn register_preferences_commands(&mut self) {
+        self.commands.register(OPEN_LAYOUT_SETTINGS, |workbench, args, window, cx| {
+            let id = args.first().and_then(|options| options["layoutId"].as_str()).map(str::to_owned)
+                .or_else(|| workbench.settings.lock().unwrap().layout_settings().map(|layout| layout.id.clone()));
+            let Some(id) = id else {
+                workbench.notify(Notification::new(
+                    Severity::Info,
+                    crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#switchToNamedLayoutFirst"), "Switch to a named layout first to change layout settings.").into_owned(),
+                ));
+                return Outcome::done();
+            };
+            let path = PathBuf::from(config::service::layout::layout_settings_path(&id));
+            let options = OpenSettingsOptions::sanitize(&args);
+            if workbench.uses_modal_group() {
+                workbench.enter_modal_group(window, cx);
+            } else if options.open_to_side {
+                workbench.activate_column(&json!(super::webview_panels::SIDE_GROUP), Some((LAYOUT_SETTINGS_SCHEME, &path)));
+            }
+            let uri = crate::editor::uri_value(LAYOUT_SETTINGS_SCHEME, &path);
+            if let Err(error) = workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx) {
+                return Outcome::error(error["message"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/layoutSettingsFileSystemProvider#layoutSettingsNotFound"), "The layout does not exist.").into_owned()));
+            }
+            if let Some((key, edit)) = options.reveal_setting {
+                workbench.reveal_setting(&key, edit, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("workbench.action.openSettingsJson", |workbench, args, window, cx| workbench.open_settings_json(Target::UserLocal, None, OpenSettingsOptions::sanitize(&args), window, cx));
         // `openApplicationSettings`: the default profile's settings.json, the user settings in the default profile.
         self.commands.register("workbench.action.openApplicationSettingsJson", |workbench, args, window, cx| {
@@ -98,7 +129,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.openWorkspaceSettingsFile", |workbench, args, window, cx| {
             if workbench.settings.lock().unwrap().workspace.is_none() {
-                workbench.notify(Notification::new(Severity::Info, "Open a folder or workspace first to create workspace or folder settings."));
+                workbench.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#openFolderFirst"), "Open a folder or workspace first to create workspace or folder settings.").into_owned()));
                 return Outcome::done();
             }
             workbench.open_settings_json(Target::Workspace, None, OpenSettingsOptions::sanitize(&args), window, cx)
@@ -222,6 +253,25 @@ impl Workbench {
         lines.push(String::new());
         lines.push(format!("// Here are other available commands: \n// - {}", unbound.join("\n// - ")));
         lines.join("\n")
+    }
+
+    /// layoutSettingsFileSystemProvider.ts readFile. The URI remains stable
+    /// across a layout switch, and JSONC keeps comments on subsequent edits.
+    pub(super) fn layout_settings_document(&mut self, path: &Path) -> Result<crate::editor::TextDocument, String> {
+        let text = self.read_layout_text(path)?;
+        let settings = self.settings.lock().unwrap();
+        Ok(crate::editor::TextDocument::from_text(LAYOUT_SETTINGS_SCHEME, path, &text, "utf8".into(), Some("jsonc"), &self.languages, &settings))
+    }
+
+    pub(super) fn layout_write_error(&mut self, layout_id: &str, error: String) {
+        use crate::notifications::{Action, Run};
+        let mut notification = Notification::new(Severity::Error, error);
+        notification.primary.push(Action {
+            id: OPEN_LAYOUT_SETTINGS.into(),
+            label: "Open Settings".into(),
+            run: Run::Command(OPEN_LAYOUT_SETTINGS.into(), vec![json!({ "layoutId": layout_id })]),
+        });
+        self.notify(notification);
     }
 
     /// `open` with `jsonEditor: true`, then `openSettingsJson`: a query naming a setting reveals it.
@@ -353,7 +403,7 @@ impl Workbench {
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(options["placeHolder"].as_str().unwrap_or("Select workspace folder").to_string());
+        input.placeholder = Some(options["placeHolder"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#workspaceFolderPickerPlaceholder"), "Select workspace folder").into_owned()));
         input.match_on_description = options["matchOnDescription"].as_bool().unwrap_or(true);
         input.match_on_detail = options["matchOnDetail"].as_bool().unwrap_or(false);
         input.ignore_focus_out = options["ignoreFocusOut"].as_bool().unwrap_or(false);
@@ -364,7 +414,7 @@ impl Workbench {
 
 /// The label `openDefaultKeybindingsFile` opens its resource with.
 pub(super) fn editor_label(document: &TextDocument) -> Option<String> {
-    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| "Default Keybindings".to_string())
+    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#defaultKeybindings"), "Default Keybindings").into_owned())
 }
 
 /// `KeybindingIO.writeKeybindingItem` of a default keybinding; an item without a keybinding writes nothing.

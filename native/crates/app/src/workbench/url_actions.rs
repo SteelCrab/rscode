@@ -57,7 +57,7 @@ impl Workbench {
     fn open_url_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let last = self.workspace_storage.lock().unwrap().get(OPEN_URL_STORAGE_KEY).unwrap_or_default().to_owned();
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.prompt = Some("URL to open".into());
+        input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/url.contribution#urlToOpen"), "URL to open").into_owned());
         input.set_value(last);
         let answer = self.ask_input(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -174,6 +174,26 @@ mod tests {
     fn the_caret_goes_after_the_bracket_of_an_empty_list() {
         let content = compute_trusted_domain_content(&[], None);
         assert_eq!(first_entry_offset(&content), Some(content.find('[').unwrap() + 1));
+    }
+
+    /// url.contribution.ts `urlToOpen`: the input's prompt follows the pack.
+    #[gpui::test]
+    fn the_url_prompt_follows_the_display_language_pack(cx: &mut gpui::TestAppContext) {
+        use crate::main_thread_quick_open::Owner;
+        use std::path::Path;
+
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/url/browser/url.contribution": { "urlToOpen": "Zu öffnende URL" },
+        }));
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.action.url.openUrl", Vec::new(), window, cx));
+            let id = workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Input { .. })).expect("the URL input");
+            assert_eq!(workbench.quick_inputs.get(id).unwrap().prompt.as_deref(), Some("Zu öffnende URL"));
+        });
     }
 
     #[test]

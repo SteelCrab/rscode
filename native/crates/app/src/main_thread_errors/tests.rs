@@ -140,6 +140,20 @@ fn missing_dependencies_offer_reload_enable_or_install(cx: &mut TestAppContext) 
             vec![("Install and Reload".into(), Run::Command("_mainThreadExtensionService.installAndReload".into(), vec![json!("pub.other")]))]
         )
     );
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/mainThreadExtensionService": {
+            "uninstalledDep": "Od {2} potrzeba {1}, aby uruchomić {0}.",
+            "install missing dep": "Zainstaluj i załaduj ponownie"
+        }
+    }));
+    workbench.update(cx, |workbench, _| workbench.notify_missing_dependency("My {1}", "pub.other", Some(&found)));
+    assert_eq!(
+        actions(&workbench, cx),
+        (
+            "Od Pub potrzeba Other, aby uruchomić My {1}.".into(),
+            vec![("Zainstaluj i załaduj ponownie".into(), Run::Command("_mainThreadExtensionService.installAndReload".into(), vec![json!("pub.other")]))]
+        )
+    );
     workbench.update(cx, |workbench, _| workbench.notify_missing_dependency("My Ext", "pub.unknown", None));
     assert_eq!(actions(&workbench, cx), ("Cannot activate the 'My Ext' extension because it depends on an unknown 'pub.unknown' extension.".into(), vec![]));
 }

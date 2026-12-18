@@ -216,6 +216,14 @@ fn a_dirty_document_backs_up_and_opens_from_its_backup(cx: &mut TestAppContext) 
     answer(create, json!({ "editable": true }), cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().any(|editor| editor.is_dirty())));
 
+    // A provider can reopen the document from backup but fail to restore its view.
+    {
+        let _pack = crate::nls::test_pack::set(json!({ "vs/workbench/api/browser/mainThreadWebviews": { "errorMessage": "Nie udało się wczytać {0}." } }));
+        next(&receiver, "$resolveCustomEditor").reply.unwrap().send(Err(json!({ "message": "failed" }))).unwrap();
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.iter().any(|panel| panel.html.contains("<body>Nie udało się wczytać test.edit.</body>"))));
+    }
+
     // Reverting the restored document drops its backup.
     workbench.update_in(cx, |workbench, _, cx| {
         let index = workbench.editors.editors.iter().position(|editor| editor.is_dirty()).unwrap();
@@ -618,7 +626,7 @@ fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_l
     let handle = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].handle.clone());
     let posted = workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_request("$postMessage", &[json!(handle), json!("{}")], window, cx));
     assert!(matches!(posted, Outcome::Ready(Ok(Value::Bool(true)))));
-    let _ = std::fs::remove_dir_all(dir);
+    crate::workbench::text_files::tests::remove_workspace_from_disk(&workbench, &dir, cx);
 }
 
 /// apiCommands.ts `vscode.openWith` passes its view column to `_workbench.openWith`, and editorResolverService.ts
@@ -667,4 +675,73 @@ fn open_beside_with_preserve_focus_leaves_the_source_group_active(cx: &mut TestA
         assert_eq!(workbench.editors.id, source, "preserveFocus beside leaves the source's group active");
     });
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn contribute_bin_editor(workbench: &mut Workbench, view_type: &str) {
+    let editors = json!({ "contributes": { "customEditors": [
+        { "viewType": view_type, "displayName": "Test Edit", "selector": [{ "filenamePattern": "*.bin" }] }
+    ] } });
+    workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: editors.into() });
+}
+
+/// openDocumentLink.ts sends MODAL_GROUP with no options for a file link without a selection.
+/// editorResolverService.ts moves a singleton custom document to the requested group.
+#[gpui::test]
+fn workbench_open_moves_a_custom_document_to_the_modal_group_unless_disabled(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    workbench.update(cx, |workbench, _| contribute_bin_editor(workbench, VIEW_TYPE));
+    let open_link = |mode: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_user_setting("workbench.editor.useModal", json!(mode));
+            drop(workbench.execute_command("_workbench.open", vec![resource(&dir), json!([-4, null])], window, cx));
+        });
+        cx.run_until_parked();
+    };
+    open_link("off", cx);
+    answer(next(&receiver, "$createCustomDocument"), json!({ "editable": true }), cx);
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let handle = workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.modal_group_open());
+        workbench.webview_panels.panels[0].handle.clone()
+    });
+    open_link("some", cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.webview_editor_group(&handle), Some((crate::editor::MODAL_GROUP, 0)));
+        assert_eq!(workbench.webview_panels.panels.len(), 1);
+        assert!(workbench.modal_group_open());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadWindow.ts and externalUriOpenerService.ts forward openInModal to a contributed opener's targetUri.
+/// A text-backed custom editor resolves in the modal column before the open completes.
+#[gpui::test]
+fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({ "supportsMove": false }), json!(false)];
+    let uri = Uri::parse("https://example.com/").unwrap();
+    let outcome = workbench.update_in(cx, |workbench, window, cx| {
+        contribute_bin_editor(workbench, "test.text");
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.register_uri_opener(&[json!("test.opener"), json!(["https"]), json!({}), json!("Test")]));
+        workbench.api_open_uri(&[uri.to_json(), json!("https://example.com/"), json!({ "allowContributedOpeners": "test.opener", "openInModal": true })], window, cx)
+    });
+    let crate::commands::Outcome::Pending(mut opened) = outcome else { panic!("$openUri waits for the opener") };
+    cx.run_until_parked();
+    answer(next(&receiver, "$activateByEvent"), Value::Null, cx);
+    answer(next(&receiver, "$canOpenUri"), json!({ "priority": 2, "targetUri": resource(&dir) }), cx);
+    let resolve = next(&receiver, "$resolveCustomEditor");
+    assert_eq!(resolve.args[4], 1, "the modal follows the main group");
+    assert_eq!(opened.try_recv(), Ok(None));
+    answer(resolve, Value::Null, cx);
+    assert_eq!(opened.try_recv(), Ok(Some(Ok(json!(true)))));
+    workbench.read_with(cx, |workbench, _| {
+        let tab = workbench.modal_active_editor().unwrap();
+        assert_eq!(workbench.custom_editor_over(tab).unwrap().view_type, "test.text");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

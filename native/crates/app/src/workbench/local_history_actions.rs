@@ -113,7 +113,11 @@ impl Workbench {
         let enabled = self.setting("workbench.localHistory.enabled") == json!(true);
         if enabled && !registered {
             self.register_exclude_source_command(LOCAL_HISTORY_SOURCE);
-            self.timeline.model.register(TimelineProvider { id: LOCAL_HISTORY_SOURCE.into(), label: "Local History".into(), schemes: vec!["*".into()] });
+            self.timeline.model.register(TimelineProvider {
+                id: LOCAL_HISTORY_SOURCE.into(),
+                label: crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryTimeline#localHistory"), "Local History").into_owned(),
+                schemes: vec!["*".into()],
+            });
         } else if !enabled && registered && !self.timeline.model.unregister(LOCAL_HISTORY_SOURCE) {
             self.commands.unregister(&format!("timeline.toggleExcludeSource:{LOCAL_HISTORY_SOURCE}"));
         }
@@ -145,13 +149,13 @@ impl Workbench {
         json!({
             "handle": entry.id,
             "label": label,
-            "tooltip": { "value": format!("$(history) {}\n\n{label}{description}", local_history::date_label(entry.timestamp)), "supportThemeIcons": true },
+            "tooltip": { "value": format!("$(history) {}\n\n{label}{description}", local_history::format_date(entry.timestamp)), "supportThemeIcons": true },
             "source": LOCAL_HISTORY_SOURCE,
             "timestamp": entry.timestamp,
             "themeIcon": { "id": "circle-outline" },
             "contextValue": "localHistory:item",
             "resourceUri": self.local_history_entry_uri(file, entry),
-            "command": { "id": "_workbench.diff", "title": "Compare with File", "arguments": self.diff_with_file_arguments(file, entry, Value::Null) },
+            "command": { "id": "_workbench.diff", "title": crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.compareWithFile"), "Compare with File"), "arguments": self.diff_with_file_arguments(file, entry, Value::Null) },
         })
     }
 
@@ -190,7 +194,11 @@ impl Workbench {
     /// `toDiffEditorArguments(entry, resource)`.
     fn diff_with_file_arguments(&self, file: &Resource, entry: &HistoryEntry, options: Value) -> Vec<Value> {
         let name = file.1.file_name().unwrap_or_default().to_string_lossy();
-        let label = format!("{name} ({} \u{2022} {}) \u{2194} {name}", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
+        let label = crate::nls::localize_args(
+            "vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistoryCompareToFileEditorLabel",
+            "{0} ({1} • {2}) ↔ {3}",
+            &[&name, &local_history::source_label(entry.source.as_deref()), &local_history::date_label(entry.timestamp), &name],
+        );
         let options = if options.is_null() { Value::Null } else { json!([null, options]) };
         vec![self.local_history_entry_uri(file, entry), crate::editor::uri_value(&file.0, &file.1), json!(label), options]
     }
@@ -198,8 +206,11 @@ impl Workbench {
     /// `toDiffEditorArguments(previousEntry, entry)`.
     fn diff_entries_arguments(&self, file: &Resource, previous: &HistoryEntry, entry: &HistoryEntry) -> Vec<Value> {
         let name = file.1.file_name().unwrap_or_default().to_string_lossy();
-        let describe = |entry: &HistoryEntry| format!("{name} ({} \u{2022} {})", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
-        let label = format!("{} \u{2194} {}", describe(previous), describe(entry));
+        let label = crate::nls::localize_args(
+            "vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistoryCompareToPreviousEditorLabel",
+            "{0} ({1} • {2}) ↔ {3} ({4} • {5})",
+            &[&name, &local_history::source_label(previous.source.as_deref()), &local_history::date_label(previous.timestamp), &name, &local_history::source_label(entry.source.as_deref()), &local_history::date_label(entry.timestamp)],
+        );
         vec![self.local_history_entry_uri(file, previous), self.local_history_entry_uri(file, entry), json!(label), Value::Null]
     }
 
@@ -222,15 +233,33 @@ impl Workbench {
     fn restore_local_history_entry(&mut self, item: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((file, entry, _)) = self.find_local_history_entry(item) else { return };
         let name = file.1.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let message = format!("Do you want to restore the contents of '{name}'?");
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("Restoring will discard any unsaved changes."), &["Restore", "Cancel"], None, cx);
+        let message = crate::nls::localize_args("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmRestoreMessage", "Do you want to restore the contents of '{0}'?", &[&name]);
+        let answer = dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Warning,
+            &message,
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmRestoreDetail"), "Restoring will discard any unsaved changes.")),
+            &[&crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#restoreButtonLabel"), "&&Restore"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")],
+            None,
+            cx,
+        );
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let (scheme, path) = (&file.0, &file.1);
                 let location = local_history::entries_folder(&workbench.history_home(), &uri_string(scheme, path)).join(&entry.id);
                 if let Err(error) = std::fs::copy(&location, path) {
-                    drop(dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &format!("Unable to restore '{name}'."), Some(&error.to_string()), &["OK"], None, cx));
+                    drop(dialog::show_message_box(
+                        window,
+                        crate::dialog::InTests::Refuse,
+                        PromptLevel::Critical,
+                        &crate::nls::localize_args("vs/workbench/contrib/localHistory/browser/localHistoryCommands#unableToRestore", "Unable to restore '{0}'.", &[&name]),
+                        Some(&error.to_string()),
+                        &[&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")],
+                        None,
+                        cx,
+                    ));
                     return;
                 }
                 if let Ok(bytes) = std::fs::read(path) {
@@ -266,10 +295,10 @@ impl Workbench {
     fn show_rename_local_history_entry(&mut self, item: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((file, entry, _)) = self.find_local_history_entry(item) else { return };
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.title = Some("Rename Local History Entry".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#renameLocalHistoryEntryTitle"), "Rename Local History Entry").into_owned());
         input.ignore_focus_out = true;
-        input.placeholder = Some("Enter the new name of the local history entry".into());
-        input.input_box.set_value(local_history::source_label(entry.source.as_deref()).to_string());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#renameLocalHistoryPlaceholder"), "Enter the new name of the local history entry").into_owned());
+        input.input_box.set_value(local_history::source_label(entry.source.as_deref()).into_owned());
         let id = self.quick_inputs.add(input, Owner::LocalHistoryRename(file, entry.id));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -304,10 +333,23 @@ impl Workbench {
         let entries: Vec<(Resource, HistoryEntry)> = items.iter().filter_map(|item| self.find_local_history_entry(Some(item))).map(|(file, entry, _)| (file, entry)).collect();
         let Some((first_file, first_entry)) = entries.first() else { return };
         let message = match entries.len() {
-            1 => format!("Do you want to delete the local history entry of '{}' from {}?", first_file.1.file_name().unwrap_or_default().to_string_lossy(), local_history::date_label(first_entry.timestamp)),
-            count => format!("Do you want to delete {count} local history entries?"),
+            1 => crate::nls::localize_args(
+                "vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmDeleteMessage",
+                "Do you want to delete the local history entry of '{0}' from {1}?",
+                &[&first_file.1.file_name().unwrap_or_default().to_string_lossy(), &local_history::date_label(first_entry.timestamp)],
+            ),
+            count => crate::nls::localize_args("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmDeleteMultipleMessage", "Do you want to delete {0} local history entries?", &[&count.to_string()]),
         };
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("This action is irreversible!"), &["Delete", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Warning,
+            &message,
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmDeleteDetail"), "This action is irreversible!")),
+            &[&crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#deleteButtonLabel"), "&&Delete"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")],
+            None,
+            cx,
+        );
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
@@ -349,7 +391,7 @@ impl Workbench {
             })
         });
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select the file to show local history for".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#restoreViaPicker.filePlaceholder"), "Select the file to show local history for").into_owned());
         input.match_on_label = true;
         input.match_on_description = true;
         input.set_items(items.collect());
@@ -385,7 +427,7 @@ impl Workbench {
             })
         });
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select the local history entry to open".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#restoreViaPicker.entryPlaceholder"), "Select the local history entry to open").into_owned());
         input.can_accept_in_background = true;
         input.match_on_label = true;
         input.match_on_description = true;
@@ -420,7 +462,11 @@ impl Workbench {
     fn open_local_history_entry(&mut self, file: &Resource, entry: &HistoryEntry, in_background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((_, path)) = uri_parts(&self.local_history_entry_uri(file, entry)) else { return };
         let name = file.1.file_name().unwrap_or_default().to_string_lossy();
-        let label = format!("{name} ({} \u{2022} {})", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
+        let label = crate::nls::localize_args(
+            "vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistoryEditorLabel",
+            "{0} ({1} • {2})",
+            &[&name, &local_history::source_label(entry.source.as_deref()), &local_history::date_label(entry.timestamp)],
+        );
         self.leave_locked_group(LOCAL_HISTORY_SCHEME, &path);
         match self.editors.editors.iter().position(|editor| editor.document().is(LOCAL_HISTORY_SCHEME, &path)) {
             Some(index) => self.editors.activate(index),
@@ -443,8 +489,20 @@ impl Workbench {
 
     /// `Delete All`: after the confirmation, every entry of every file.
     fn delete_all_local_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let message = "Do you want to delete all entries of all files in local history?";
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, message, Some("This action is irreversible!"), &["Delete All", "Cancel"], None, cx);
+        let message = crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmDeleteAllMessage"), "Do you want to delete all entries of all files in local history?");
+        let answer = dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Warning,
+            &message,
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#confirmDeleteAllDetail"), "This action is irreversible!")),
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#deleteAllButtonLabel"), "&&Delete All"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            None,
+            cx,
+        );
         let history_home = self.history_home();
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
@@ -463,9 +521,13 @@ impl Workbench {
     fn show_create_local_history_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.editors.active().map(|editor| editor.document()).filter(|document| on_disk(&document.scheme)).map(|document| (document.scheme.clone(), document.path.clone())) else { return };
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.title = Some("Create Local History Entry".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#createLocalHistoryEntryTitle"), "Create Local History Entry").into_owned());
         input.ignore_focus_out = true;
-        input.placeholder = Some(format!("Enter the new name of the local history entry for '{}'", file.1.file_name().unwrap_or_default().to_string_lossy()));
+        input.placeholder = Some(crate::nls::localize_args(
+            "vs/workbench/contrib/localHistory/browser/localHistoryCommands#createLocalHistoryPlaceholder",
+            "Enter the new name of the local history entry for '{0}'",
+            &[&file.1.file_name().unwrap_or_default().to_string_lossy()],
+        ));
         let id = self.quick_inputs.add(input, Owner::LocalHistoryCreate(file));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);

@@ -1,9 +1,31 @@
 #!/bin/sh
-# AppRun of the AppImage (port/tools/linux/appimage fills in @@NAME@@, the executable). The image bundles no library, so
+# AppRun of the AppImage (port/tools/linux/appimage fills in @@NAME@@, the executable). Even with bundled libraries,
 # when the system lacks a required library or version, the dynamic loader can fail before any of the app's code
 # runs, with stderr invisible on a double-click (rscode#248). Wait for the app as upstream's
 # resources/linux/bin/code.sh does, and check for a loader error before showing the diagnostic dialog.
-app="${APPDIR:-$(dirname "$0")}/@@NAME@@"
+root=${APPDIR:-$(dirname "$0")}
+app="$root/@@NAME@@"
+if [ -d "$root/webkit" ]; then
+  # Mesa's software Vulkan driver can present black frames under X11 on Jammy.
+  # Let wgpu fall back to EGL when there is no GPU and no explicit driver choice.
+  # Virtual desktops can expose a display-only card without a DRM render node.
+  has_render_node() {
+    for node in /dev/dri/renderD* /dev/nvidiactl; do
+      if [ -c "$node" ]; then return 0; fi
+    done
+    return 1
+  }
+  if [ -n "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ] && ! has_render_node &&
+     [ -z "${VK_ICD_FILENAMES+x}${VK_DRIVER_FILES+x}${VK_ADD_DRIVER_FILES+x}" ]; then
+    for driver in /usr/share/vulkan/icd.d/lvp_icd*.json; do
+      if [ -f "$driver" ]; then export VK_ICD_FILENAMES=/dev/null; fi
+    done
+  fi
+  exec 9<"$root/webkit"
+  export WEBKIT_INJECTED_BUNDLE_PATH="$root/webkit/injected-bundle"
+  export GIO_EXTRA_MODULES="$root/gio${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
+  export GSETTINGS_SCHEMA_DIR="$root/schemas"
+fi
 "$app" "$@"
 code=$?
 case "$code" in

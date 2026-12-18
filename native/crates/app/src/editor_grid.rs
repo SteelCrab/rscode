@@ -237,10 +237,13 @@ impl EditorGrid {
         self.drag = Some(sash.path.clone());
     }
 
-    pub fn drag_sash(&mut self, current: f32, alt: bool) {
-        let Some(path) = self.drag.clone() else { return };
-        self.branch_mut(&path).split.drag_sash(current, alt);
+    pub fn drag_sash(&mut self, current: f32, alt: bool) -> bool {
+        let Some(path) = self.drag.clone() else { return false };
+        if !self.branch_mut(&path).split.drag_sash(current, alt) {
+            return false;
+        }
         self.relayout();
+        true
     }
 
     /// The sash being dragged and its branch's orientation.

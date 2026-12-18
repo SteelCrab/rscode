@@ -3,6 +3,7 @@
 use onig::{Regex, RegexOptions, Region, SearchOptions, Syntax};
 
 use super::Position;
+use super::folding::FoldingMarkers;
 
 /// findSectionHeaders.ts `CHUNK_SIZE` and `MAX_SECTION_LINES`: mark headers are matched over chunks of lines that
 /// overlap by the most lines a header may span.
@@ -14,7 +15,7 @@ pub const MARK_SECTION_HEADER_REGEX: &str = r"\bMARK:\s*(?<separator>\-?)\s*(?<l
 
 pub struct FindOptions<'a> {
     /// `foldingRules.markers.start` with its flags; `None` finds no region headers.
-    pub region_start: Option<&'a Regex>,
+    pub region_start: Option<&'a FoldingMarkers>,
     /// `markSectionHeaderRegex` when `showMarkSectionHeaders` is on.
     pub mark_regex: Option<&'a str>,
     pub block_comment: Option<(&'a str, &'a str)>,
@@ -42,11 +43,18 @@ pub fn find_section_headers(lines: &[String], options: &FindOptions) -> Vec<Sect
     headers
 }
 
-fn collect_region_headers(lines: &[String], start: &Regex) -> Vec<SectionHeader> {
+fn collect_region_headers(lines: &[String], markers: &FoldingMarkers) -> Vec<SectionHeader> {
+    let start = &markers.start_with_flags;
+    let mut captures = Region::new();
     let label = group_index(start, "label");
     let mut headers = Vec::new();
     for (line, content) in lines.iter().enumerate() {
-        let Some(captures) = start.captures(content) else { continue };
+        if markers.region_byte.is_some_and(|byte| !content.as_bytes().contains(&byte)) {
+            continue;
+        }
+        if start.search_with_options(content, 0, content.len(), SearchOptions::SEARCH_OPTION_NONE, Some(&mut captures)).is_none() {
+            continue;
+        }
         let whole = captures.pos(0).expect("a match has group 0");
         let (label_start, label_end) = label.and_then(|index| captures.pos(index)).unwrap_or((whole.1, content.len()));
         if label_end <= label_start {
@@ -76,12 +84,16 @@ fn collect_mark_headers(lines: &[String], pattern: &str, block_comment: Option<(
         return headers;
     }
     let (separator_group, label_group) = (group_index(&regex, "separator"), group_index(&regex, "label"));
-    let mut start_line = 0;
-    while start_line < lines.len() {
+    let mut region = Region::new();
+    for start_line in (0..lines.len()).step_by(CHUNK_SIZE - MAX_SECTION_LINES) {
         let end_line = (start_line + CHUNK_SIZE).min(lines.len());
-        let text = lines[start_line..end_line].join("\n");
+        let chunk = &lines[start_line..end_line];
+        // The default pattern requires a literal MARK: on one line, even for a multiline label.
+        if pattern == MARK_SECTION_HEADER_REGEX && !chunk.iter().any(|line| line.contains("MARK:")) {
+            continue;
+        }
+        let text = chunk.join("\n");
         let mut last_index = 0;
-        let mut region = Region::new();
         while last_index <= text.len() && regex.search_with_options(&text, last_index, text.len(), SearchOptions::SEARCH_OPTION_NONE, Some(&mut region)).is_some() {
             let (match_start, match_end) = region.pos(0).expect("a match has group 0");
             let preceding = &text[..match_start];
@@ -113,7 +125,6 @@ fn collect_mark_headers(lines: &[String], pattern: &str, block_comment: Option<(
             // An empty match would stay put; upstream rules most out with `regExpLeadsToEndlessLoop`.
             last_index = if match_end > match_start { match_end } else { match_end + text[match_end..].chars().next().map_or(1, char::len_utf8) };
         }
-        start_line += CHUNK_SIZE - MAX_SECTION_LINES;
     }
     headers
 }
@@ -234,6 +245,28 @@ mod tests {
         assert_eq!(fit_section_header("abcdefghij", 10., measure), "abcdefghij");
         assert_eq!(fit_section_header("abcdefghij", 6., measure), "ab…ij");
         assert_eq!(fit_section_header("a cdefghij", 6., measure), "a…hij");
+    }
+
+    #[test]
+    fn skipping_empty_chunks_keeps_overlaps_offsets_and_custom_markers() {
+        let mut model = vec![String::from("let x = 1;"); 301];
+        model[195] = "// MARK: First".into();
+        model[300] = "// MARK: Last".into();
+        assert_eq!(summary(&marks(&model, MARK_SECTION_HEADER_REGEX)), [("First", 196, 196), ("Last", 301, 301)]);
+        model[0] = "// TODO Setup".into();
+        assert_eq!(summary(&marks(&model, r"TODO (?<label>.*)$")), [("Setup", 1, 1)]);
+    }
+
+    #[test]
+    fn region_filter_keeps_flags_alternatives_and_unicode_indentation() {
+        let model = lines(&["plain", "\u{2003}// #REGION Title", "begin Alternate", "# region Other"]);
+        let find = |pattern| {
+            let markers = FoldingMarkers::new((pattern, "i"), ("end", "i")).unwrap();
+            collect_region_headers(&model, &markers)
+        };
+        assert_eq!(summary(&find(r"^\s*//\s*#?region\b")), [("Title", 2, 2)]);
+        assert_eq!(summary(&find(r"^\s*//\s*#?region\b|^begin")), [("Title", 2, 2), ("Alternate", 3, 3)]);
+        assert_eq!(summary(&find(r"^\s*#\s*region\b")), [("Other", 4, 4)]);
     }
 
     #[test]
@@ -377,8 +410,8 @@ mod tests {
     #[test]
     fn takes_region_section_header_labels_from_the_label_group_of_the_folding_start_marker() {
         let regions = |model: &[&str], start: &str| {
-            let regex = Regex::with_options(start, RegexOptions::REGEX_OPTION_CAPTURE_GROUP, Syntax::default()).expect("valid marker");
-            find_section_headers(&lines(model), &FindOptions { region_start: Some(&regex), mark_regex: None, block_comment: None })
+            let markers = FoldingMarkers::new((start, ""), ("end", "")).expect("valid marker");
+            find_section_headers(&lines(model), &FindOptions { region_start: Some(&markers), mark_regex: None, block_comment: None })
                 .into_iter()
                 .map(|header| (header.text, header.start.line + 1, header.start.column + 1, header.end.column + 1))
                 .collect::<Vec<_>>()

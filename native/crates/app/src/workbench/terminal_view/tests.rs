@@ -2,6 +2,54 @@ use super::super::Workbench;
 use gpui::{FontWeight, px, size};
 use std::path::Path;
 
+#[test]
+fn terminal_grid_skips_only_blanks_without_overlays_or_styling() {
+    use super::grid::skip_blank;
+    use ghostty_vt::{Cell, Color, Flags};
+
+    let blank = Cell::default();
+    assert!(skip_blank(&blank, false, false, false));
+    assert!(!skip_blank(&blank, true, false, false), "selection");
+    assert!(!skip_blank(&blank, false, true, false), "block cursor");
+    assert!(!skip_blank(&blank, false, false, true), "find match");
+    for cell in [
+        Cell { c: 'Я', ..Cell::default() },
+        Cell { zerowidth: vec!['\u{301}'], ..Cell::default() },
+        Cell { bg: Color::Indexed(4), ..Cell::default() },
+        Cell { flags: Flags::INVERSE, ..Cell::default() },
+        Cell { flags: Flags::UNDERLINE, ..Cell::default() },
+    ] {
+        assert!(!skip_blank(&cell, false, false, false));
+    }
+}
+
+#[test]
+fn terminal_grid_tracks_original_match_indices_across_wrapped_rows() {
+    use super::grid::match_at;
+    use ghostty_vt::{Column, Line, Point};
+
+    let at = |row, col| Point::new(Line(row), Column(col));
+    let matches = [
+        at(-4, 0)..=at(-4, 5),
+        at(-2, 4)..=at(-1, 1),
+        at(-1, 2)..=at(-1, 2),
+        at(-1, 5)..=at(0, 3),
+        at(0, 5)..=at(1, 0),
+    ];
+    let mut next = 0;
+    for row in -1..=0 {
+        // Skip a wide-character spacer as the painter does.
+        for column in [0, 1, 2, 4, 5, 6] {
+            let point = at(row, column);
+            let expected = matches.iter().position(|found| found.contains(&point));
+            assert_eq!(match_at(&matches, &mut next, point), expected, "{point:?}");
+        }
+    }
+    assert_eq!(match_at(&matches, &mut next, at(2, 0)), None);
+    assert_eq!(next, matches.len());
+    assert_eq!(match_at(&[], &mut 0, at(0, 0)), None);
+}
+
 /// terminalTabsList.ts: a row 4px in from the pane's edges (modernUI padding.css) with 8px padding (tabs.css), and its label
 /// one line of text, `┌ $(terminal) zsh`, so the icon follows the prefix's space.
 #[gpui::test]
@@ -115,6 +163,60 @@ fn dragging_the_single_terminal_tab_over_an_editor_group_moves_it_into_the_group
         assert!(workbench.terminal_view.group_instances().is_empty(), "the dragged terminal left the panel");
         assert_eq!(workbench.active_terminal_editor(), Some(id), "and opened in the group the drop was over");
     });
+}
+
+/// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: files dropped from the file manager focus the
+/// terminal under the pointer and type the first one's path, quoted for its shell (`sendPath(path, false)`), unexecuted.
+#[gpui::test]
+fn a_file_dropped_from_finder_types_its_quoted_path_at_the_prompt(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let (id, center) = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.group_instances()[0][0];
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        window.blur(cx);
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.run_until_parked();
+    let paths = gpui::ExternalPaths(["/tmp/a folder/it's.txt", "/tmp/second.txt"].into_iter().map(std::path::PathBuf::from).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.terminal_view.focus.is_focused(window), "the drop focuses the terminal");
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        let quoted = instance.prepare_path_for_shell("/tmp/a folder/it's.txt");
+        assert_ne!(quoted, "/tmp/a folder/it's.txt", "the shell reads the path back quoted");
+        let events = instance.recording.take().unwrap().events;
+        assert_eq!(events, vec![serde_json::json!({ "type": "sendText", "data": quoted })], "only the first path, without a carriage return");
+    });
+}
+
+/// editorDropTarget.ts: a terminal editor registers no drop target, so the group's overlay covers it and takes a file
+/// from the file manager, opening it, rather than the terminal typing its path.
+#[gpui::test]
+fn a_file_dropped_on_a_terminal_editor_opens_in_its_group(cx: &mut gpui::TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-terminal-editor-drop-{}.txt", std::process::id()));
+    std::fs::write(&file, "dropped\n").unwrap();
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let (id, center) = workbench.update_in(cx, |workbench, _, _| {
+        let id = workbench.active_terminal_editor().expect("a terminal editor");
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths: gpui::ExternalPaths([file.clone()].into_iter().collect()) });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, _| {
+        assert_eq!(workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events, Vec::<serde_json::Value>::new(), "the terminal types nothing");
+        assert_eq!(workbench.editors.active().map(|editor| editor.document().path.clone()), Some(file.clone()), "the file opens in the group");
+    });
+    std::fs::remove_file(&file).unwrap();
 }
 
 /// terminalResizeDimensionsOverlay.ts hides `cols x rows` on a 500ms timeout, not on the next frame that happens to paint.
@@ -413,4 +515,23 @@ fn a_key_without_a_key_code_types_its_character(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
     cx.run_until_parked();
     assert!(typed(cx), "aacute reached the terminal");
+}
+
+#[gpui::test]
+fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/terminal/browser/terminalActions": {
+                "workbench.action.terminal.rename.prompt": "Podaj nazwę terminala"
+            }
+        }));
+        let terminal = workbench.terminal_view.active_instance_id().unwrap();
+        let title = workbench.terminal_view.instance(terminal).unwrap().title();
+        workbench.execute_command("workbench.action.terminal.rename", Vec::new(), window, cx);
+        let id = workbench.quick_inputs.find_id(|owner| matches!(owner, super::Owner::Terminal(super::TerminalInput::Rename(_)))).unwrap();
+        let input = workbench.quick_inputs.get(id).unwrap();
+        assert_eq!(input.prompt.as_deref(), Some("Podaj nazwę terminala"));
+        assert_eq!(input.input_box.value, title);
+    });
 }

@@ -1,5 +1,5 @@
 # cargo deny --locked check advisories (docs/memory-safety.md): fails on a RustSec advisory for a crate in Cargo.lock.
-# Licenses stay with port/tools/check-licenses.
+# Licenses stay with port/tools/ci/check-licenses.
 [advisories]
 # A vulnerability or unsound advisory fails anywhere in the graph; an unmaintained one only for a crate the port names itself.
 unmaintained = "workspace"

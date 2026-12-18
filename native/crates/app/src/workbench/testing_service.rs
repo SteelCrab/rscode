@@ -81,7 +81,7 @@ fn now_millis() -> u64 {
 impl Workbench {
     /// The workbench's testingContextKeys.ts keys of testServiceImpl.ts, testProfileService.ts `refreshContextKeys`
     /// and testResultService.ts.
-    pub(super) fn testing_service_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_service_context(&self, context: &mut crate::contextkey::KeyContext) {
         let testing = &self.testing;
         let any_controller = |capability: u64| json!(testing.controllers.values().any(|controller| controller.capabilities & capability != 0));
         let mut profiles = 0;
@@ -340,7 +340,7 @@ impl Workbench {
         }
         let run = self.testing.create_result(None, request.clone());
         self.show_test_results_on_start(&run, cx);
-        let trust = match self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx) {
+        let trust = match self.request_workspace_trust(&json!({ "message": crate::nls::localize_key(Some("vs/workbench/contrib/testing/common/testServiceImpl#testTrust"), "Running tests may execute code in your workspace.").into_owned() }), window, cx) {
             Outcome::Ready(answer) => {
                 self.run_trusted_tests(&run, &request, matches!(answer, Ok(Value::Bool(true))), cx);
                 return run;
@@ -380,7 +380,7 @@ impl Workbench {
             }
             let _ = this.update(cx, |workbench, cx| {
                 if !errors.is_empty() {
-                    workbench.notify_error(format!("An error occurred attempting to run tests: {}", errors.join(" ")));
+                    workbench.notify_error(crate::nls::localize_args("vs/workbench/contrib/testing/common/testServiceImpl#testError", "An error occurred attempting to run tests: {0}", &[&errors.join(" ")]));
                 }
                 workbench.finish_test_run(&finished, cx);
                 cx.notify();

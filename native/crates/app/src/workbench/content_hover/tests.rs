@@ -82,6 +82,11 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
 
 /// A window with `a.txt` open, the workspace folder to remove and the messages to the host.
 fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    open_text(cx, name, "text\n")
+}
+
+/// `open` with `text` in the file.
+fn open_text<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -89,7 +94,7 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "text\n").unwrap();
+    std::fs::write(&file, text).unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -750,4 +755,103 @@ fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(groups(cx), 2);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts `getMarkdownLinkOpenOptions` (#352736): a middle click on a hover's file link opens it in the
+/// modal editor when `workbench.editor.openLinksInModalOnMiddleClick` is on, and in the active group when it is off.
+#[gpui::test]
+fn middle_click_on_a_markdown_file_link_opens_it_in_the_modal_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "middle-link");
+    let target = dir.join("b.txt");
+    std::fs::write(&target, "b\n").unwrap();
+    let link = config::uri::Uri::file(&target.to_string_lossy()).to_string(false);
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let hover = json!({ "contents": [{ "value": format!("[bbbbbbbbbbbbbbbbbbbbbbbb]({link})") }], "range": range });
+    let file = dir.join("a.txt");
+    let middle_click = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+        cx.run_until_parked();
+        answer_hovers(&messages, hover.clone(), cx);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+        let bounds = cx.debug_bounds("content-hover").expect("the hover draws");
+        let on_link = bounds.origin + point(gpui::px(40.), gpui::px(12.));
+        cx.simulate_mouse_down(on_link, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(on_link, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| (workbench.modal_group_open(), workbench.editors.active().unwrap().document().path.clone()))
+    };
+    assert_eq!(middle_click(cx), (false, target.clone()), "off by default: the link opens in the active group");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.openLinksInModalOnMiddleClick", json!(true)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editor.openLinksInModalOnMiddleClick")), json!(true));
+    assert_eq!(middle_click(cx), (true, target));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts getMarkdownLinkOpenOptions and codeEditorService.ts openCodeEditor: middle wins over Alt,
+/// and the editor resolver still picks the image preview.
+#[gpui::test]
+fn middle_click_on_a_markdown_image_link_opens_the_preview_in_the_modal_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "middle-image");
+    let image = dir.join("image.png");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png"), &image).unwrap();
+    let link = config::uri::Uri::file(&image.to_string_lossy()).to_string(false);
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.openLinksInModalOnMiddleClick", json!(true)));
+    show_markdown(&workbench, cx, &format!("[Open the image preview]({link})"));
+    let on_link = cx.debug_bounds("content-hover").unwrap().origin + point(gpui::px(40.), gpui::px(12.));
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_mouse_down(on_link, gpui::MouseButton::Middle, gpui::Modifiers::alt());
+    cx.simulate_mouse_up(on_link, gpui::MouseButton::Middle, gpui::Modifiers::alt());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let preview = workbench.modal_active_editor().expect("the link opens in the modal group");
+        let panel = workbench.webview_panel(&preview.document().path).expect("an image preview");
+        assert_eq!(panel.view_type, crate::workbench::media_preview::IMAGE_PREVIEW_EDITOR_ID);
+        assert_eq!(panel.title, "image.png");
+        assert_eq!(workbench.groups_in_grid_order().len(), 1);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverController.ts `_onEditorScrollChanged`: a scroll of the editor hides its hover. The scroll notifies
+/// the editor part alone; the hide runs in `Workbench::render`, which has to run for it.
+#[gpui::test]
+fn a_scroll_of_the_editor_hides_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "scroll-hides", &"text\n".repeat(500));
+    show_markdown(&workbench, cx, "docs");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.active_mut().unwrap().scroll.top = 40.;
+        workbench.editor_scrolled(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0, "the scroll notifies the editor part, not the workbench");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the scroll hides the hover");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The hover stays while something outside the editor draws: terminal output draws the panel and the Workbench
+/// around it, and the editor part, which kept its frame, still shows the hover it drew.
+#[gpui::test]
+fn terminal_output_keeps_the_editor_s_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "terminal-keeps");
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.set_part_hidden(crate::workbench::layout::Part::Panel, false, cx);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.add_terminal(launch, None, window, cx)
+    });
+    cx.run_until_parked();
+    show_markdown(&workbench, cx, "docs");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    for text in ["first\r\n", "second\r\n", "third\r\n"] {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.terminal_data(id, text.as_bytes(), window, cx));
+        cx.run_until_parked();
+    }
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the output leaves the hover");
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -281,3 +281,37 @@ fn search_suggestions_follow_the_last_word() {
     assert_eq!(search_suggestions("@lang:", &["rust", "css"], &[]), ["@lang:css ", "@lang:rust "]);
     assert_eq!(search_suggestions("@ext:a.b @ext:", &[], &["a.b", "c.d"]), ["@ext:c.d "]);
 }
+
+#[test]
+fn search_uses_translated_core_descriptions_and_keeps_extension_text_and_values() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/preferences/browser/settingsLayout": { "font": "Czcionka", "chat": "Rozmowa" },
+        "vs/workbench/contrib/terminal/common/terminalConfiguration": { "terminalTitle": "Tytuł terminala", "cwd": "bieżący katalog." },
+        "vs/editor/common/config/editorOptions": { "fontSize": "Rozmiar czcionki w pikselach.", "wordWrap.off": "Bez zawijania" },
+        "vs/editor/common/config/editorConfigurationSchema": { "editorConfigurationTitle": "Edytor tekstu", "tabSize": "Tabulator. Zobacz {0}." }
+    }));
+    let mut registry = Registry::core();
+    registry.register_configuration("sample.extension", &json!({ "contributes": { "configuration": {
+        "title": "Sample", "properties": { "sample.size": {
+            "type": "string", "default": "Czcionka", "description": "Controls the font size in pixels."
+        } }
+    } } }));
+    registry.finish();
+    let groups = registered_groups(&registry, Target::User);
+    let model = Model::new(&groups, true, str::to_owned);
+    assert_eq!(find_group(&model.root, "editor/font").unwrap().label, "Czcionka");
+    assert!(!model.root.children.iter().any(|group| group.label == "Rozmowa"));
+    assert!(groups.iter().any(|group| group.id == "editor" && group.title == "Edytor tekstu"));
+    let (matches, _) = local_search("pikselach", &model, &groups, |_| None).unwrap();
+    let font = &model.settings[matches[0].index];
+    assert_eq!(font.key, "editor.fontSize");
+    assert_eq!(font.value, registry.property(&font.key).unwrap().default);
+    let setting = |key| &model.settings[model.index_of(key).unwrap()];
+    assert_eq!(setting("editor.tabSize").description, ["Tabulator. Zobacz `#editor.detectIndentation#`."]);
+    assert_eq!(setting("editor.wordWrap").enum_descriptions.as_ref().unwrap()[0], "Bez zawijania");
+    let lines = &setting("terminal.integrated.tabs.title").description;
+    assert_eq!(lines[0], "Tytuł terminala");
+    assert_eq!(lines[1], "- `${cwd}`: bieżący katalog.");
+    assert_eq!(setting("sample.size").description, ["Controls the font size in pixels."]);
+    assert_eq!(setting("sample.size").value, "Czcionka");
+}

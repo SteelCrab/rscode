@@ -29,6 +29,8 @@ pub(super) mod cursor_blink;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
+#[cfg(test)]
+mod fit_tabs;
 pub(super) mod tab_scroll;
 pub(super) mod tab_wrap;
 pub(super) mod text_decorations;
@@ -139,7 +141,8 @@ impl Workbench {
                 None if self.playground_active() => part,
                 None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part.children(preferences),
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME) => part,
-                None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
+                // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
+                None if self.shows_webview(editor) && editor.document().open_error.is_none() => part.child(self.webview_editor_body(editor)),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
                 None if self.editors.active_multi_diff().is_some() => part,
                 None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
@@ -190,7 +193,10 @@ impl Workbench {
     fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // multieditortabscontrol.css: .editor-actions is cursor default, its action items pointer (actionbar.css).
         // Centered above the strip's bottom border, as the tabs are.
-        let actions = self.editor_title_toolbar(window, cx).map(|actions| actions.cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.)));
+        let actions = self.editor_title_toolbar(window, cx).map(|actions| actions.debug_selector(|| "editor-tab-toolbar".into()).cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.)));
+        if self.wraps_tabs() && actions.is_none() {
+            self.tab_wrap(self.editors.id).toolbar_width.set(0.);
+        }
         if let Some(wrap) = self.tab_wrap_rows() {
             return self.wrapped_tab_strip(wrap, actions, window, cx);
         }
@@ -216,7 +222,7 @@ impl Workbench {
             .map(|lower| match connected {
                 true => lower.bg(self.tab_strip_background()),
                 // tabs.css: the pills' strip is editorGroupHeader.tabsBackground over the editor's, 2px in from the start.
-                false => lower.bg(self.pill_tab_strip_background()).pl(px(2.)),
+                false => lower.bg(self.pill_tab_strip_background()).when(!self.legacy_tab_sizing(), |bar| bar.pl(px(2.))),
             })
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .children(bottom_line)
@@ -242,9 +248,12 @@ impl Workbench {
     /// editorGroupView.ts `titleHeight.offset`: the height of the title's tabs, without the breadcrumbs under them.
     fn editor_title_offset(&self, show_tabs: &str) -> f32 {
         match show_tabs {
-            "multiple" if self.two_tab_bars() && self.connected_editor_tabs() => TAB_STRIP_HEIGHT + UPPER_TAB_BAR_HEIGHT,
-            "multiple" if self.two_tab_bars() => 2. * TAB_STRIP_HEIGHT,
-            "multiple" => self.tab_wrap_rows().map_or(TAB_STRIP_HEIGHT, |(rows, _)| self.wrapped_strip_height(rows.len())),
+            "multiple" => match self.wrapped_title_height(self.editors.id) {
+                Some(height) => height,
+                None if self.two_tab_bars() && self.connected_editor_tabs() => TAB_STRIP_HEIGHT + UPPER_TAB_BAR_HEIGHT,
+                None if self.two_tab_bars() => 2. * TAB_STRIP_HEIGHT,
+                None => TAB_STRIP_HEIGHT,
+            },
             "single" => SINGLE_TAB_TITLE_HEIGHT,
             _ => 0.,
         }
@@ -347,6 +356,7 @@ impl Workbench {
         let title = div().id("single-tab-title").debug_selector(|| "single-tab-title".into()).h(px(SINGLE_TAB_TITLE_HEIGHT)).flex_none().flex().bg(self.color("editorGroupHeader.noTabsBackground"));
         let Some(index) = self.editors.active_index() else { return title };
         let tab = &self.editors.editors[index];
+        let model_id = tab.model_id;
         let foreground = match active_group {
             true => self.foreground_or("tab.activeForeground"),
             false => self.foreground_or("tab.unfocusedActiveForeground"),
@@ -386,8 +396,12 @@ impl Workbench {
                     workbench.execute_command("workbench.action.keepEditor", Vec::new(), window, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tab_context_menu(index, super::editor_menus::point_anchor(event.position), window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let Some(index) = workbench.tab_index(model_id) else { return };
+                workbench.show_tab_context_menu(index, super::editor_menus::point_anchor(event.position), window, cx);
+            }))
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
+                let Some(index) = workbench.tab_index(model_id) else { return };
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
                     drop(workbench.close_editors(vec![index], window, cx));
                 }
@@ -512,7 +526,13 @@ impl Workbench {
     /// modernUI.contribution.ts `useConnectedEditorTabs`: `workbench.experimental.modernUIEditorTabStyle` is `connected`,
     /// else the tabs are tabs.css pills.
     pub(super) fn connected_editor_tabs(&self) -> bool {
-        self.setting("workbench.experimental.modernUIEditorTabStyle") == json!("connected")
+        self.setting("workbench.experimental.modernUIEditorTabStyle") == "connected" && !self.legacy_tab_sizing()
+    }
+
+    /// multieditortabscontrol.css supplies the Legacy sizing rules. Modern tabs.css overrides
+    /// the Fit minimum and flex growth for both pills and connected tabs.
+    fn legacy_tab_sizing(&self) -> bool {
+        self.setting("workbench.experimental.modernUI") == false
     }
 
     /// multiRowEditorTabsControl.ts `two-tab-bars`: `workbench.editor.pinnedTabsOnSeparateRow` with both sticky and
@@ -643,10 +663,15 @@ impl Workbench {
         model.is_dirty() && !self.editor_is_saving(model)
     }
 
-    /// A tab sized to its label (tab.sizing fit): 8px before the label, 30.5px after it for the close action; `cut`
-    /// to a width, the label ends in an ellipsis as a sticky shrink tab's does.
-    fn tab(&self, index: usize, active: bool, row: TabRow, cut: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The tab's index when the event arrives: a tab drawn in an earlier frame may be closed or moved by then (rscode#905).
+    fn tab_index(&self, model_id: u32) -> Option<usize> {
+        self.editors.editors.iter().position(|editor| editor.model_id == model_id)
+    }
+
+    /// A Fit tab keeps its intrinsic label and action padding until it reaches its maximum width.
+    fn tab(&self, index: usize, active: bool, row: TabRow, sizing: tab_scroll::TabWidth, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.editors.editors[index];
+        let model_id = editor.model_id;
         let upper = matches!(row, TabRow::Upper { .. });
         let wrapped = matches!(row, TabRow::Upper { wrapped: true, .. } | TabRow::Main { wrapped: true, .. });
         // tabs.css: a pill's 24px content sits in the tab's transparent border-block, 4px above it, 6px in the pinned
@@ -666,8 +691,8 @@ impl Workbench {
             (None, false) => 3.5,
         };
         // Compact sticky tabs show only the icon and no actions, shrink ones cut the label.
-        let sticky_sizing = self.sticky_tab_width(index).or(cut);
-        let compact = sticky_sizing == Some(28.);
+        let sticky_sizing = self.sticky_tab_width(index);
+        let compact = matches!(sticky_sizing, Some(28. | 38.));
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
         // modernTabColorCustomizations.ts: the group's tab colors with the user's legacy `tab.*` customizations.
         let colors = self.theme.editor_tab_colors(!self.editor_groups.drawing_inactive, !pill);
@@ -716,7 +741,8 @@ impl Workbench {
                     let rest = div().min_w_0().overflow_hidden().text_ellipsis().child(rest.to_string());
                     label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().flex().child(div().flex_none().child(first.to_string())).child(rest))
                 }
-                None => label.child(self.editor_name(editor)),
+                // Clip only the painted name. Keep the editor's full name for the tab and screen reader.
+                None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(self.editor_name(editor))),
             })
             .children(self.untitled_description(editor).map(|description| {
                 // iconlabel.css `.label-description`: 0.9em at 0.7 opacity (0.95 in light themes), 0.5em after the name.
@@ -737,7 +763,7 @@ impl Workbench {
         // A sticky shrink tab's `.monaco-icon-label` holds the name, lock and badge with 5px after them and clips them, so the
         // name gives way to the badge first (the reference shows "1, U" alone in an 80px tab).
         let (label, lock, badge) = match sticky_sizing {
-            Some(_) => (div().debug_selector(move || format!("tab-label-{index}")).flex().min_w_0().overflow_hidden().when(cut.is_none(), |label| label.pr(px(5.))).child(label).children(lock).children(badge), None, None),
+            Some(_) => (div().debug_selector(move || format!("tab-label-{index}")).flex().min_w_0().overflow_hidden().pr(px(5.)).child(label).children(lock).children(badge), None, None),
             None => (label, lock, badge),
         };
         // A dirty tab shows a filled circle where the close action goes, also when inactive, and the action itself
@@ -770,7 +796,7 @@ impl Workbench {
             .child(action_icon_of(rest_icon).group_hover(action_group.clone(), |icon| icon.invisible()))
             .child(action_icon_of(action_icon).absolute().top_0().left_0().invisible().group_hover(action_group, |icon| icon.visible()))
             // The tab's ActionBar has no hover delegate, so it makes an instant one (actionbar.ts).
-            .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text("Unpin Editor".into()), super::hover::HoverOptions::managed())))
+            .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#unpinEditor"), "Unpin Editor").into_owned()), super::hover::HoverOptions::managed())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 cx.stop_propagation();
                 match sticky {
@@ -793,6 +819,8 @@ impl Workbench {
         let trailing = if pill || narrow { 28. } else { 30.5 };
         let tab = div()
             .id(("tab", index))
+            .debug_selector(move || format!("editor-tab-{index}"))
+            .when(window.is_a11y_active(), |tab| tab.role(gpui::Role::Tab).aria_label(self.editor_name(editor)).aria_selected(active))
             .relative()
             .h_full()
             .flex_none()
@@ -807,7 +835,11 @@ impl Workbench {
                 let divider = self.tab_divider().when_some(pill_top, |divider, top| divider.top(px(top + 4.)).mt_0());
                 tab.child(divider.debug_selector(move || format!("tab-divider-{index}")))
             })
-            .when_some(sticky_sizing, |tab, width| tab.w(px(width)))
+            .map(|tab| match sticky_sizing.map(tab_scroll::TabWidth::Exact).unwrap_or(sizing) {
+                tab_scroll::TabWidth::Exact(width) => tab.w(px(width)),
+                tab_scroll::TabWidth::Fit { min, max } => tab.min_w(px(min)).max_w(px(max)),
+                tab_scroll::TabWidth::Shrink => tab.max_w_full(),
+            })
             .map(|tab| match (file_icon, compact) {
                 (Some(icon), true) => tab.pl(px(5.)).child(icon.mt(px(content_top))),
                 (None, true) => tab.px(px(4.)).child(label.flex_1().justify_center()),
@@ -822,6 +854,7 @@ impl Workbench {
                 if event.is_keyboard() {
                     return workbench.focus_group(workbench.editors.id, window, cx);
                 }
+                let Some(index) = workbench.tab_index(model_id) else { return };
                 workbench.editors.activate(index);
                 if event.click_count() == 2 {
                     workbench.editors.pin(index);
@@ -830,10 +863,12 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                let Some(index) = workbench.tab_index(model_id) else { return };
                 workbench.show_tab_context_menu(index, super::editor_menus::point_anchor(event.position), window, cx);
             }))
             // multiEditorTabsControl.ts: a middle click closes the tab unless `preventPinnedEditorClose` keeps it.
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
+                let Some(index) = workbench.tab_index(model_id) else { return };
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
                     drop(workbench.close_editors(vec![index], window, cx));
                 }
@@ -856,8 +891,12 @@ impl Workbench {
                 };
                 tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group.clone(), |close| close.opacity(1.))).child(close))
             });
+        let slot = || match (sticky_sizing, sizing) {
+            (None, tab_scroll::TabWidth::Shrink) => div().h_full().flex_initial().min_w(px(80.)),
+            _ => div().h_full().flex_none(),
+        };
         if !active || pill {
-            return div().h_full().flex_none().child(tab);
+            return slot().child(tab);
         }
         // connectedEditorTabs.css: an active tab in the upper bar is not connected to the editor, only a 24px fill inset 2px.
         // multiEditorTabsControl.ts `--tab-border-bottom-color`: the theme's active border, the connected surface where it
@@ -874,7 +913,7 @@ impl Workbench {
                 .bg(editor_background)
                 .when_some(strokes.custom_active_border_top, |fill, color| fill.border_t_1().border_color(color))
                 .when_some(active_border, |fill, color| fill.child(div().absolute().bottom_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(color)));
-            return div().h_full().flex_none().relative().child(fill).child(tab);
+            return slot().relative().child(fill).child(tab);
         }
         // The fill starts in the part's top border row; its caps and shoulders are cornerRadius-medium plus the stroke.
         // connectedEditorTabs.css `--modern-ui-connected-tab-active-background`, its hover variant while hovered.
@@ -890,7 +929,7 @@ impl Workbench {
         let square_corner = first && self.compact_density();
         // connectedTabClipping.ts: a fill scrolled almost out of the bar is not drawn.
         if clip.hidden {
-            return div().h_full().flex_none().child(tab);
+            return slot().child(tab);
         }
         // A fill cut by the bar ends in a cap at the bar's edge, drawn over the label: at the start without its border
         // beside sticky tabs (`.connected-tab-left-clipped::before`), at the end 7px inside the bar before its shoulder
@@ -907,9 +946,7 @@ impl Workbench {
         // (`.tab.last-in-row + .tab.active`).
         let fill_left = if part_corner { PART_CONTENT_RADIUS } else if first && wrapped { -2. } else { clip.left };
         let rounded_left = !square_corner && !part_corner && !(first && wrapped);
-        div()
-            .h_full()
-            .flex_none()
+        slot()
             .relative()
             .when(part_corner, |tab| tab.child(div().absolute().left_0().top_0().w(content_radius).h(px(TAB_STRIP_HEIGHT)).bg(surface).rounded_tl(content_radius)))
             // connectedEditorTabs.css `.tab-connected-edge`: a 1px border on every side but the bottom.
@@ -1132,7 +1169,8 @@ impl Workbench {
             (None, Some(home)) => (path.iter().skip(home.iter().count()).collect(), Some("~".into())),
             // On Windows the walk ends at `/c:/`, an item of its own: the drive, without the root separator.
             (None, None) if cfg!(windows) => (path.components().filter(|component| !matches!(component, std::path::Component::RootDir)).collect(), None),
-            (None, None) => (path.iter().skip(1).collect(), None),
+            // commands.test.ts uses sc:a and sc:b. Only an absolute path starts with a root to skip.
+            (None, None) => (path.iter().skip(usize::from(path.has_root())).collect(), None),
         };
         let is_relative = root.is_some() || folder.is_some();
         let mut segments: Vec<String> = root.into_iter().chain(relative.iter().map(|segment| segment.to_string_lossy().into_owned())).collect();
@@ -1150,7 +1188,7 @@ impl Workbench {
         let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, line_height).unzip();
         let (scheme, path) = self.breadcrumbs_resource(editor, notebook_path.clone());
         let (segments, is_relative, has_root_folder) = self.breadcrumb_file_segments(&scheme, &path);
-        let file = segments.len() - 1;
+        let file_count = segments.len();
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
             Some(items) => items,
             None => self
@@ -1166,10 +1204,10 @@ impl Workbench {
                 })
                 .collect(),
         };
-        let last = file + symbol_items.len();
+        let item_count = file_count + symbol_items.len();
         let file_items = segments.into_iter().enumerate().map(|(index, segment)| {
             // The 16px before each item is the item's own ::before; folders have no icon in Seti, the file does.
-            let file_icon = match (index == file && !inline, &notebook_path) {
+            let file_icon = match (index + 1 == file_count && !inline, &notebook_path) {
                 (false, _) => None,
                 (true, Some(path)) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., line_height, foreground)),
                 (true, None) => self.document_icon(editor, line_height, foreground),
@@ -1241,9 +1279,9 @@ impl Workbench {
                 .when_some(icon, |item, icon| item.child(icon))
                 .child(segment)
                 .map(|item| match inline {
-                    true => item.when(root_folder, |item| item.child(div().text_size(px(13. * 0.9)).child("\u{a0}\u{2022}\u{a0}"))).when(index == last, |item| item.pr(px(4.))),
+                    true => item.when(root_folder, |item| item.child(div().text_size(px(13. * 0.9)).child("\u{a0}\u{2022}\u{a0}"))).when(index + 1 == item_count, |item| item.pr(px(4.))),
                     // editortitlecontrol.css: the last item hides its separator and ends in 8px of padding.
-                    false => item.when(index < last, |item| item.child(self.breadcrumb_separator(foreground, hoverable.then_some(focus_foreground)))).when(index == last, |item| item.pr(px(8.))),
+                    false => item.when(index + 1 < item_count, |item| item.child(self.breadcrumb_separator(foreground, hoverable.then_some(focus_foreground)))).when(index + 1 == item_count, |item| item.pr(px(8.))),
                 })
         });
         div()
@@ -1431,7 +1469,7 @@ impl Workbench {
         let minimap_width = self.minimap.info.as_ref().map_or(0., |(info, _)| info.width as f32);
         let margin_shift = self.minimap.info.as_ref().map_or(0., |(info, _)| info.margin_shift() as f32);
         let shifted = || div().absolute().top_0().bottom_0().left(px(margin_shift)).right_0();
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if self.scrollbars.in_transition(now) || self.fold_controls.in_transition(now) || self.minimap.in_transition(now) {
             window.request_animation_frame();
         }
@@ -1461,6 +1499,7 @@ impl Workbench {
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
+            .on_pinch(self.editor_pinch(model_id, cx))
             .when(!in_multi_diff, |area| {
                 area.on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| match drawn {
                     Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
@@ -1542,12 +1581,23 @@ impl Workbench {
                         let minimap_width = minimap.as_ref().map_or(0., |minimap| minimap.width as f32);
                         let viewport = Viewport { width: width - metrics.content_left() - minimap_width, height, char_width: metrics.char_width, line_height: metrics.line_height, sticky_scroll_lines, top_whitespace, stop_rendering_line_after, vertical_scrollbar_width, horizontal_scrollbar_height };
                         let minimap = minimap.map(|minimap| (minimap, pixel_ratio as f64));
-                        laid_out.update(cx, |workbench, cx| {
-                            workbench.group_laid_out(group, |workbench| match drawn {
-                                Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_laid_out(viewport, minimap, cx)),
-                                None => workbench.editor_laid_out(viewport, minimap, cx),
-                            })
+                        let changed = laid_out.update(cx, |workbench, _| {
+                            let mut changed = false;
+                            workbench.group_laid_out(group, |workbench| {
+                                changed = match drawn {
+                                    Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_laid_out(viewport, minimap)),
+                                    None => workbench.editor_laid_out(viewport, minimap),
+                                }
+                            });
+                            changed
                         });
+                        // The part view drawing the editor (or the editor window) draws it again, the other parts
+                        // keep their frame.
+                        if changed {
+                            super::part_view::redraw_after_frame(window, cx);
+                            let ping = laid_out.read(cx).root_ping.clone();
+                            cx.defer(move |cx| ping.update(cx, |_, cx| cx.notify()));
+                        }
                     },
                     move |bounds, _, window, cx| {
                         if !inactive {
@@ -1626,7 +1676,7 @@ impl Workbench {
                     .child(
                         div().id("margin").absolute().top_0().bottom_0().left_0().w(px(metrics.content_left())).on_hover(cx.listener(|workbench, hovered: &bool, _, cx| {
                             let animate = !workbench.is_motion_reduced();
-                            workbench.fold_controls.set_shown(*hovered, Instant::now(), animate);
+                            workbench.fold_controls.set_shown(*hovered, cx.background_executor().now(), animate);
                             cx.notify();
                         })),
                     )
@@ -1782,7 +1832,8 @@ impl Workbench {
 
     /// The text area got its size: the group's viewport follows it, which can clamp the scroll position and
     /// change the visible lines; the lines drawn widen the scrollable content (`ViewLines._ensureMaxLineWidth`).
-    pub(super) fn editor_laid_out(&mut self, viewport: Viewport, minimap: Option<(MinimapLayoutInfo, f64)>, cx: &mut Context<Self>) {
+    /// Returns whether the editor draws differently now, which only the view that drew it shows.
+    pub(super) fn editor_laid_out(&mut self, viewport: Viewport, minimap: Option<(MinimapLayoutInfo, f64)>) -> bool {
         let resized = self.editors.viewport != viewport;
         let font_changed = (self.editors.viewport.char_width, self.editors.viewport.line_height) != (viewport.char_width, viewport.line_height);
         let minimap_changed = self.minimap.info != minimap;
@@ -1818,9 +1869,26 @@ impl Workbench {
         if (resized || moved) && self.editors.drawn.is_none() {
             self.host.send_visible_ranges(&self.editors);
         }
-        if resized || moved || widened || minimap_changed || rewrapped {
-            cx.notify();
-        }
+        resized || moved || widened || minimap_changed || rewrapped
+    }
+
+    /// mouseHandler.ts receives a pinch as Ctrl+wheel. Read the setting for the code editor under the gesture,
+    /// even when the keyboard focus is on another group or the other side of a diff.
+    pub(super) fn editor_pinch(&self, model_id: u32, cx: &Context<Self>) -> impl Fn(&gpui::PinchEvent, &mut Window, &mut gpui::App) + 'static {
+        let group = self.editors.id;
+        cx.listener(move |workbench, event: &gpui::PinchEvent, window, cx| {
+            if event.modifiers.shift || event.modifiers.alt || matches!(event.phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                return;
+            }
+            let editor = workbench.editors.group_active(group).map(|(editor, _)| editor).filter(|editor| editor.model_id == model_id)
+                .or_else(|| workbench.editors.editor_by_id(model_id));
+            if editor.is_some_and(|editor| workbench.editor_option(editor, &MOUSE_WHEEL_ZOOM)) {
+                cx.stop_propagation();
+                if workbench.editor_zoom.pinch(event.delta, window.scale_factor()) {
+                    cx.notify();
+                }
+            }
+        })
     }
 
     /// The wheel scrolls the editor in `StandardWheelEvent` units: 40 browser pixels or one line per notch. With
@@ -1876,7 +1944,7 @@ impl Workbench {
 
     /// `_reveal`: the scrollbars fade in, and fade out 500ms later unless the pointer is over the editor.
     fn reveal_scrollbars(&mut self, cx: &mut Context<Self>) {
-        self.scrollbars.set_shown(true, Instant::now());
+        self.scrollbars.set_shown(true, cx.background_executor().now());
         self.scrollbars.hide_timer = None;
         if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
             self.scrollbars.hide_timer = Some(cx.spawn(async move |workbench, cx| {
@@ -1890,7 +1958,7 @@ impl Workbench {
     /// `_hide`: kept while the pointer is over the editor or drags a slider.
     fn hide_scrollbars(&mut self, cx: &mut Context<Self>) {
         if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
-            self.scrollbars.set_shown(false, Instant::now());
+            self.scrollbars.set_shown(false, cx.background_executor().now());
             self.notify_editor_view(cx);
         }
     }
@@ -1949,7 +2017,7 @@ impl Workbench {
         vertical.needed &= !call_stack_frame;
         horizontal.needed &= !call_stack_frame;
         let bars = [(Axis::Vertical, vertical), (Axis::Horizontal, horizontal)];
-        let opacity = self.scrollbars.opacity(Instant::now());
+        let opacity = self.scrollbars.opacity(cx.background_executor().now());
         let shown = self.scrollbars.shown;
         let drag = self.scrollbars.drag;
         let faded = |key: &str| {
@@ -1997,6 +2065,8 @@ impl Workbench {
                 }
                 let hovered_slider = move |window: &Window| sliders.iter().any(|slider| slider.contains(&window.mouse_position()));
                 let painted_hover = hovered_slider(window);
+                // The view this paints in draws the slider's hover again, not the whole window.
+                let painted_in = window.current_view();
                 let workbench_moved = workbench.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble {
@@ -2006,7 +2076,7 @@ impl Workbench {
                         let along = if drag.axis == Axis::Vertical { event.position.y } else { event.position.x };
                         workbench_moved.update(cx, |workbench, cx| workbench.drag_slider(drag, f32::from(along), cx));
                     } else if hovered_slider(window) != painted_hover {
-                        window.refresh();
+                        cx.notify(painted_in);
                     }
                 });
                 let workbench_released = workbench.clone();
@@ -2113,8 +2183,9 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
-        if !range.is_empty() {
-            editor.document().tokens.tokenize_viewport(&editor.document().lines, editor.segment(range.start).line, editor.segment(range.end - 1).line);
+        let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
+        if let Some((start, end)) = visible_model_lines {
+            editor.document().tokens.tokenize_viewport(&editor.document().lines, start, end);
         }
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
@@ -2167,7 +2238,7 @@ impl Workbench {
         // simpleEditorOptions.ts: an interactive input's is none.
         let line_highlight = editor.document().scheme != crate::output::OUTPUT_SCHEME && (!in_cell || focused) && !self.is_interactive_input(editor) && !is_comment_input(editor);
         let char_width = metrics.char_width;
-        let fold_controls = self.fold_controls.opacity(Instant::now());
+        let fold_controls = self.fold_controls.opacity(cx.background_executor().now());
         let settings_file = self.edits_settings_file(editor);
         let edit_setting_line = settings_file.then(|| self.edit_setting_line(editor)).flatten();
         let fold_control_color = self.color("editorGutter.foldingControlForeground");
@@ -2205,7 +2276,11 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        let decorations = if range.is_empty() { Vec::new() } else { Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line) };
+        let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
+        let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
+            editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
+        });
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2368,8 +2443,7 @@ impl Workbench {
                     }
                     content = content.child(highlight);
                 }
-                // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
-                for (_, columns) in editor.highlights.iter().filter(|(line, _)| *line == index && (!stacked || focused)) {
+                for (_, columns) in word_highlights.iter().copied().filter(|(line, _)| *line == index) {
                     let (start, end) = layout.range(columns.start, columns.end);
                     let (start, end) = (start * char_width, end * char_width);
                     let mut highlight = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
@@ -2443,6 +2517,8 @@ impl Workbench {
                 let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
                 let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));
                 let runs = gpui::combine_highlights(highlights, find_colors);
+                let runs = gpui::combine_highlights(runs, self.search_editor_text_styles(editor, index, tab_size));
+                let runs = gpui::combine_highlights(runs, self.code_action_text_styles(editor, index, tab_size));
                 let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
                 let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
@@ -2658,7 +2734,7 @@ impl Workbench {
                     .children(show_more)
             })
             .collect();
-        schedule_background_tokenization(&editor.model, cx);
+        schedule_background_tokenization(&editor.model, self.editors.active_tab_id(), cx);
         drawn
     }
 
@@ -2734,7 +2810,7 @@ impl Workbench {
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
         if editor.click_fold_control(line, icon, modifiers.alt, middle || modifiers.shift) {
             let moved = editor.selections != before.0;
-            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: Reveal::CenterIfOutside(Position::new(line, 0)) }, cx);
+            self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal: Reveal::CenterIfOutside(Position::new(line, 0)) }, cx);
             self.folds_changed(&before.1);
         }
     }
@@ -2959,7 +3035,7 @@ impl Workbench {
                 }
             };
             let moved = editor.selections != before;
-            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
+            self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
             return;
         }
         match click_count {
@@ -2973,7 +3049,7 @@ impl Workbench {
             _ if select && (column_selection || modifiers.alt) => {
                 let shown = editor.column_select_to_pointer(line, mouse_column(visible), true);
                 let moved = editor.selections != before;
-                self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
+                self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
                 return;
             }
             _ if select => editor.move_to_select(position),
@@ -2982,7 +3058,7 @@ impl Workbench {
         let moved = editor.selections != before;
         // `NavigationCommandRevealType.None` leaves the scroll.
         let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
-        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
+        self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
@@ -2997,7 +3073,7 @@ impl Workbench {
         let before = editor.selections.clone();
         let reveal = editor.column_select_to_pointer(line, mouse_column(visible), extend);
         let moved = editor.selections != before;
-        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
+        self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// Runs an editor command; false when its precondition does not hold.
@@ -3010,7 +3086,7 @@ impl Workbench {
             return false;
         };
         let moved = editor.selections != before;
-        self.cursor_position_changed(Cursor { moved, source, reveal }, cx);
+        self.editor_cursor_changed(Cursor { moved, source, reveal }, cx);
         self.folds_changed(&hidden_before);
         true
     }
@@ -3227,13 +3303,13 @@ impl Workbench {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
         if self.editors.active().is_some() && self.active_editor_option(&COLUMN_SELECTION) {
-            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#columnSelectionModeEnabled"), "Column Selection").into_owned(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {
-            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#tabFocusModeEnabled"), "Tab Moves Focus").into_owned(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
         }
         if self.overtype {
-            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#inputModeOvertype"), "OVR").into_owned(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
         }
         let prominent_items = items.len();
         // A webview, extension, walkthrough or multi diff editor shows no editor status entries.
@@ -3255,7 +3331,7 @@ impl Workbench {
                         items.push(notebook_indentation(indentation));
                     }
                     items.push(eol);
-                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+                    items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(index + 1).to_string(), &count.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
                 }
             }
         } else if let Some((index, count)) = notebook_cell {
@@ -3273,7 +3349,7 @@ impl Workbench {
                 items.push(notebook_indentation(indentation));
             }
             items.extend(encoding.into_iter().chain(eol).chain(language));
-            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+            items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(index + 1).to_string(), &count.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
         } else if let Some((input, notebook)) = self.editors.active().filter(|_| interactive_input).zip(self.active_notebook_editor()) {
             // An interactive window with its input focused: the input's entries (its `activeCodeEditor`), with the
             // notebook's indentation and active cell entries once it has a cell.
@@ -3287,7 +3363,7 @@ impl Workbench {
             }
             items.extend([encoding, eol, language]);
             if cells > 0 {
-                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+                items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(notebook.focus.min(cells - 1) + 1).to_string(), &cells.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
             }
         } else if let Some(editor) = self.editors.active().filter(|editor| editor.document().open_error.is_some()) {
             // editorStatus.ts `updateMetadataElement`: a binary editor's size; a placeholder has no text editor entries.
@@ -3321,7 +3397,22 @@ impl Workbench {
         let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command, id))| {
             let compact = compact_language && Some(index) == language_index;
             // The media preview's dimensions and file size entries have neither tooltip nor command.
-            let hover = (!tooltip.is_empty()).then(|| self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()));
+            let hover = (!tooltip.is_empty()).then(|| {
+                let key = match id {
+                    "status.editor.columnSelectionMode" => "vs/workbench/browser/parts/editor/editorStatus#disableColumnSelectionMode",
+                    "status.editor.tabFocusMode" => "vs/workbench/browser/parts/editor/editorStatus#disableTabMode",
+                    "status.editor.inputMode" => "vs/workbench/browser/parts/editor/editorStatus#status.editor.enableInsertMode",
+                    "status.editor.selection" => "vs/workbench/browser/parts/editor/editorStatus#gotoLine",
+                    "notebook.status.indentation" | "status.editor.indentation" => "vs/workbench/browser/parts/editor/editorStatus#selectIndentation",
+                    "status.editor.encoding" => "vs/workbench/browser/parts/editor/editorStatus#selectEncoding",
+                    "status.editor.eol" => "vs/workbench/browser/parts/editor/editorStatus#selectEOL",
+                    "status.editor.mode" => "vs/workbench/browser/parts/editor/editorStatus#selectLanguageMode",
+                    "status.imagePreview.zoom" => "vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.selectZoomLevel",
+                    _ => return self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()),
+                };
+                let title = crate::nls::localize_key(Some(key), tooltip).into_owned();
+                self.hover_target(tooltip, super::hover::HoverContent::Text(title), super::hover::HoverOptions::status_bar())
+            });
             let item = div()
                 .id(("editor-status", index))
                 .debug_selector(move || format!("editor-status-{command}"))
@@ -3359,10 +3450,10 @@ impl Workbench {
         });
         let mut items: Vec<(String, String, bool, gpui::AnyElement)> = items.collect();
         if let Some(language_index) = language_index {
-            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), false, item));
+            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/languageDetection/browser/languageDetection.contribution#langDetection.name"), "Language Detection").into_owned(), false, item));
             items.splice(language_index + 1..language_index + 1, detection.into_iter().chain(pinned));
             if let Some(combined) = combined {
-                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), false, combined));
+                items.insert(language_index, ("status.languageStatus".to_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/languageStatus/browser/languageStatus#langStatus.name"), "Editor Language Status").into_owned(), false, combined));
             }
         }
         items.into_iter().filter_map(|(id, name, background, item)| self.status_bar_entry(&id, &name, None, background, item, cx)).collect()
@@ -3393,9 +3484,9 @@ impl Workbench {
         let Indentation { tab_size, insert_spaces, .. } = document.indentation;
         let indent_size = document.indentation.indent_size();
         let indentation = match (insert_spaces, tab_size == indent_size) {
-            (true, true) => format!("Spaces: {indent_size}"),
-            (true, false) => format!("Spaces: {indent_size} (Tab Size: {tab_size})"),
-            (false, _) => format!("Tab Size: {tab_size}"),
+            (true, true) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#spacesSize", "Spaces: {0}", &[&indent_size.to_string()]),
+            (true, false) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#spacesAndTabsSize", "Spaces: {0} (Tab Size: {1})", &[&indent_size.to_string(), &tab_size.to_string()]),
+            (false, _) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#tabSize", "Tab Size: {0}", &[&tab_size.to_string()]),
         };
         let encoding = SUPPORTED_ENCODINGS.iter().find(|supported| supported.id == document.encoding).map_or(document.encoding.as_str(), |supported| supported.label_short);
         let eol = if document.eol == "\r\n" { "CRLF" } else { "LF" };
@@ -3530,13 +3621,13 @@ fn selection_label(editor: &OpenEditor) -> String {
         let Position { line, column } = selection.head;
         let visible = crate::editor::logical_visible_column(&document.lines[line], column, document.indentation.tab_size);
         return match selected {
-            0 => format!("Ln {}, Col {}", line + 1, visible + 1),
-            _ => format!("Ln {}, Col {} ({selected} selected)", line + 1, visible + 1),
+            0 => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#singleSelection", "Ln {0}, Col {1}", &[&(line + 1).to_string(), &(visible + 1).to_string()]),
+            _ => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#singleSelectionRange", "Ln {0}, Col {1} ({2} selected)", &[&(line + 1).to_string(), &(visible + 1).to_string(), &selected.to_string()]),
         };
     }
     match selected {
-        0 => format!("{} selections", editor.selections.len()),
-        _ => format!("{} selections ({selected} characters selected)", editor.selections.len()),
+        0 => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#multiSelection", "{0} selections", &[&editor.selections.len().to_string()]),
+        _ => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#multiSelectionRange", "{0} selections ({1} characters selected)", &[&editor.selections.len().to_string(), &selected.to_string()]),
     }
 }
 
@@ -3814,7 +3905,7 @@ pub(super) fn erfc(x: f32) -> f32 {
 /// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized,
 /// or with tree-sitter read again from the store, in 1 ms chunks with input and frames let in between, then the
 /// editor is drawn again; a tree-sitter step waiting starts the backend's loop.
-fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
+fn schedule_background_tokenization(model: &crate::editor::SharedModel, tab: Option<u32>, cx: &mut Context<Workbench>) {
     let (jobs, scheduled) = {
         let model = model.borrow();
         let tokens = &model.document.tokens;
@@ -3829,8 +3920,14 @@ fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut
     let model = Rc::downgrade(model);
     cx.spawn(async move |workbench, cx| {
         loop {
-            cx.background_executor().timer(Duration::from_millis(1)).await;
+            between_background_steps(cx).await;
             let Some(shared) = model.upgrade() else { return };
+            if let Some(tab) = tab
+                && !workbench.read_with(cx, |workbench, _| workbench.editors.shows_tokenizing_model(tab, &shared)).unwrap_or(false)
+            {
+                shared.borrow().document.tokens.cancel_background_tokenization();
+                return;
+            }
             let mut model = shared.borrow_mut();
             let document = &mut model.document;
             if !document.tokens.tokenize_in_background(&document.lines, Duration::from_millis(1)) {
@@ -3840,6 +3937,28 @@ fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut
         let _ = workbench.update(cx, |_, cx| cx.notify());
     })
     .detach();
+}
+
+/// What lets input and frames in between two 1 ms steps of background tokenization: a 1 ms timer, or on Windows
+/// a turn of the main thread's queue (textModelTokens.ts `setTimeout0`). A Windows timer fires on the 15.6 ms
+/// system tick, so a 1 ms timer ran a step every 16 ms there and tokenized a large file 16 times slower than its
+/// CPU allows; GPUI's Windows loop takes paint and input messages after 10 ms of queued tasks
+/// (`run_foreground_task`), so a step that queues the next stays responsive (port/notes.md, "Background
+/// tokenization on Windows").
+async fn between_background_steps(cx: &mut gpui::AsyncApp) {
+    if cfg!(windows) {
+        let mut yielded = false;
+        futures::future::poll_fn(|context| match std::mem::replace(&mut yielded, true) {
+            true => std::task::Poll::Ready(()),
+            false => {
+                context.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    } else {
+        cx.background_executor().timer(Duration::from_millis(1)).await;
+    }
 }
 
 /// The tree-sitter backend's loop: each step runs on the background executor and its result is taken on the main
@@ -3914,6 +4033,72 @@ mod tests {
         let settings = Arc::new(Mutex::new(settings));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
         (dir, workbench, cx)
+    }
+
+    /// #886: a click on the right half of the letter before a zero-width non-joiner puts the caret before the joiner, so
+    /// typed text lands there and Backspace deletes the letter, not the invisible character.
+    #[gpui::test]
+    fn a_click_before_a_zero_width_character_edits_before_it(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("zero-width-click", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "می\u{200C}روم\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (model_id, offset) = workbench.update_in(cx, |workbench, window, _| {
+            let editor = workbench.editors.active().expect("the file is open");
+            let metrics = workbench.editor_metrics(editor, window);
+            // The second letter spans columns 1 to 2.
+            (editor.model_id, gpui::point(gpui::px(metrics.content_left() + 1.6 * metrics.char_width), gpui::px(metrics.line_height / 2.)))
+        });
+        let area = cx.debug_bounds(format!("text-area-{model_id}").leak()).expect("the text area is drawn");
+        cx.simulate_click(area.origin + offset, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let line = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert_eq!(line(cx), "میx\u{200C}روم", "typed text lands before the character");
+        for expected in ["می\u{200C}روم", "م\u{200C}روم"] {
+            workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("deleteLeft", Vec::new(), window, cx));
+            cx.run_until_parked();
+            assert_eq!(line(cx), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// mouseHandler.ts: a trackpad pinch supplies Ctrl itself, but still honors mouseWheelZoom, Shift and Alt.
+    #[gpui::test]
+    fn pinch_zooms_editor_text_only_with_mouse_wheel_zoom(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("pinch", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "pinch here").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+        cx.run_until_parked();
+        let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let position = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap().center();
+        let pinch = gpui::PinchEvent { position, delta: 0.1, ..Default::default() };
+        let level = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editor_zoom.level());
+        cx.simulate_event(pinch.clone());
+        assert_eq!(level(cx), 0.);
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("editor.mouseWheelZoom", json!(true));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_event(pinch.clone());
+        let zoomed = level(cx);
+        assert!(zoomed > 0., "spreading two fingers zooms in without a modifier");
+        cx.simulate_event(gpui::PinchEvent { modifiers: gpui::Modifiers { shift: true, ..Default::default() }, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { modifiers: gpui::Modifiers { alt: true, ..Default::default() }, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { phase: gpui::TouchPhase::Ended, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { phase: gpui::TouchPhase::Cancelled, ..pinch.clone() });
+        assert_eq!(level(cx), zoomed);
+        cx.simulate_event(gpui::PinchEvent { delta: -0.1, ..pinch });
+        assert!(level(cx) < zoomed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// #482: a row carries the model line of the frame it was drawn in, so once an edit leaves the model with fewer

@@ -39,8 +39,8 @@ impl Launch {
     fn name(&self) -> String {
         match self {
             Launch::Folder(folder) => folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            Launch::Workspace(_) => "workspace".into(),
-            Launch::User => "user settings".into(),
+            Launch::Workspace(_) => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#workspace"), "workspace").into_owned(),
+            Launch::User => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#user settings"), "user settings").into_owned(),
         }
     }
 }
@@ -170,11 +170,11 @@ pub(super) async fn pick_dynamic_configuration(this: &WeakEntity<Workbench>, cx:
     let configurations = dynamic_configurations(this, cx, &debug_type).await?;
     let mut entries = Vec::new();
     for (handle, (launch, config)) in configurations.iter().enumerate() {
-        let button = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Edit Debug Configuration in launch.json".into()), ..Button::default() };
+        let button = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#editLaunchConfig"), "Edit Debug Configuration in launch.json").into_owned()), ..Button::default() };
         let label = config["name"].as_str().unwrap_or_default().to_owned();
         entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some(launch.name()), buttons: vec![button], ..Item::default() }));
     }
-    let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select Launch Configuration", entries, window, cx))?;
+    let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#selectConfiguration"), "Select Launch Configuration"), entries, window, cx))?;
     let Some(picked) = picked.await.ok().flatten() else { return Ok(None) };
     if let Some(button) = picked.strip_prefix(BUTTON_ANSWER) {
         let (launch, config) = configurations[button.parse::<usize>().expect("an item handle")].clone();
@@ -228,7 +228,7 @@ impl Workbench {
             }
             Launch::User => self.execute_command("workbench.action.openSettingsJson", vec![json!({ "revealSetting": { "key": "launch" } })], window, cx),
         };
-        super::quick_access::show_failure("Edit Debug Configuration in launch.json".into(), outcome, window, cx);
+        super::quick_access::show_failure(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugConfigurationManager#editLaunchConfig"), "Edit Debug Configuration in launch.json").into_owned(), outcome, window, cx);
         let name = config["name"].as_str().unwrap_or_default().to_owned();
         let folder = launch.folder();
         let overrides = config::configuration::Overrides { resource: folder.as_deref(), override_identifier: None };

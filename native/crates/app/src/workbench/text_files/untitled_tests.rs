@@ -137,6 +137,23 @@ impl Drop for Untitled<'_> {
 }
 
 #[gpui::test]
+fn revert_and_close_discards_only_the_active_editor_without_a_prompt(cx: &mut TestAppContext) {
+    let mut untitled = untitled("revert-and-close", "{}", cx);
+    untitled.workbench.update(untitled.cx, |workbench, _| workbench.skip_dialogs = false);
+    untitled.new_untitled_file(None);
+    untitled.set_value("Untitled-1", "keep");
+    untitled.new_untitled_file(None);
+    untitled.set_value("Untitled-2", "discard");
+    untitled.run("workbench.action.revertAndCloseActiveEditor", Vec::new());
+    assert!(!untitled.exists("Untitled-2"));
+    assert!(untitled.is_dirty("Untitled-1"));
+    untitled.run("workbench.action.revertAndCloseActiveEditor", Vec::new());
+    assert_eq!(untitled.dirty_count(), 0);
+    untitled.run("workbench.action.revertAndCloseActiveEditor", Vec::new());
+    assert!(untitled.read(|workbench| workbench.editors.active_index().is_none()));
+}
+
+#[gpui::test]
 fn new_untitled_models_are_clean_until_edited_and_a_revert_disposes_them(cx: &mut TestAppContext) {
     let mut untitled = untitled("basics", "{}", cx);
     untitled.new_untitled_file(None);

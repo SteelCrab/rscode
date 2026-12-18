@@ -52,6 +52,28 @@ fn tab_stops_count_the_injected_chars() {
     assert_eq!(LineLayout::new("a\tb", 4, [(1, 0.5, "")]).char_x(2), 4.5);
 }
 
+/// #886: the caret, a selection's edges and a click follow the drawn text past a zero-width character, while a tab stop
+/// still counts it (viewLineRenderer.ts `_renderLine`).
+#[test]
+fn a_zero_width_character_takes_no_room() {
+    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}'] {
+        // Persian "mi" + ZWNJ + "ravam", the case of the issue.
+        let text = format!("می{c}روم");
+        let layout = LineLayout::new(&text, 4, []);
+        assert_eq!((layout.x(2), layout.x(3), layout.x(4), layout.width()), (2., 2., 3., 5.), "{c:?}");
+        assert_eq!(layout.range(1, 4), (1., 3.), "{c:?}");
+        assert_eq!(layout.column_at(2.8), 4, "{c:?}");
+        assert_eq!(crate::editor::column_x(&text, 4, 4), 3., "{c:?}");
+        assert_eq!(crate::editor::column_at_visible(&text, 2.8, 4), 4, "{c:?}");
+        // A click on the right half of the char before it, through the layout as `text_position` does.
+        assert_eq!(crate::editor::column_at_visible(&text, layout.model_visible(1.6), 4), 2, "{c:?}");
+        assert_eq!(crate::editor::column_at_visible(&format!("{c}a"), 0., 4), 0, "{c:?}");
+
+        let tab = format!("a{c}\tb");
+        assert_eq!((crate::editor::visible_column(&tab, 3, 4), crate::editor::column_x(&tab, 3, 4)), (4, 3.), "{c:?}");
+    }
+}
+
 /// #482: a line past the model's end (a caller holding another, longer model's line) lays out as an empty line
 /// instead of panicking inside the window procedure.
 #[test]

@@ -45,22 +45,22 @@ impl Workbench {
     fn test_context_menu_actions(&mut self, id: &str, window: &Window) -> Vec<MenuAction> {
         let capabilities = self.test_capabilities(id);
         let mut actions = Vec::new();
-        for (group, title) in [(GROUP_RUN, "Run Test"), (GROUP_DEBUG, "Debug Test"), (GROUP_COVERAGE, "Run with Coverage")] {
+        for (group, title) in [(GROUP_RUN, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#run test"), "Run Test")), (GROUP_DEBUG, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#debug test"), "Debug Test")), (GROUP_COVERAGE, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#coverage test"), "Run with Coverage"))] {
             if capabilities & group != 0 {
-                actions.push(self.bound_action(title, "vscode.runTestsById", vec![json!(group), json!(id)]));
+                actions.push(self.bound_action(&title, "vscode.runTestsById", vec![json!(group), json!(id)]));
             }
         }
         if capabilities & HAS_NON_DEFAULT_PROFILE != 0 {
-            actions.push(self.bound_action("Execute Using Profile...", "testing.runUsing", vec![json!(id)]));
+            actions.push(self.bound_action(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#testing.runUsing"), "Execute Using Profile..."), "testing.runUsing", vec![json!(id)]));
         }
         let state = self.testing.state_of(id);
         if matches!(state, Some(ResultState::Failed | ResultState::Errored)) {
-            actions.push(self.bound_action("Peek Error", "vscode.peekTestError", vec![json!(id)]));
+            actions.push(self.bound_action(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#peek failure"), "Peek Error"), "vscode.peekTestError", vec![json!(id)]));
         }
         if state == Some(ResultState::Running) {
-            actions.push(self.bound_action("Cancel Test Run", "testing.cancelRun", Vec::new()));
+            actions.push(self.bound_action(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#testing.cancelRun"), "Cancel Test Run"), "testing.cancelRun", Vec::new()));
         }
-        actions.push(self.bound_action("Reveal in Test Explorer", "_revealTestInExplorer", vec![json!(id)]));
+        actions.push(self.bound_action(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#reveal test"), "Reveal in Test Explorer"), "_revealTestInExplorer", vec![json!(id)]));
         // `getContributedTestActions`: `MenuId.TestItemGutter` with the test as its argument.
         let context = self.test_item_context(id, window);
         let contributed = menu_actions(&self.menus, MenuId::TestItemGutter, &context);
@@ -79,11 +79,11 @@ impl Workbench {
     /// labeled by its parents until the labels differ, sorted by sortText or label.
     fn multi_test_context_menu_actions(&mut self, tests: &[String], window: &Window) -> Vec<MenuAction> {
         let mut actions = Vec::new();
-        for (group, title) in [(GROUP_RUN, "Run All Tests"), (GROUP_COVERAGE, "Run All Tests with Coverage"), (GROUP_DEBUG, "Debug All Tests")] {
+        for (group, title) in [(GROUP_RUN, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#run all test"), "Run All Tests")), (GROUP_COVERAGE, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#run all test with coverage"), "Run All Tests with Coverage")), (GROUP_DEBUG, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#debug all test"), "Debug All Tests"))] {
             if tests.iter().any(|id| self.test_capabilities(id) & group != 0) {
                 let mut args = vec![json!(group)];
                 args.extend(tests.iter().map(|id| json!(id)));
-                actions.push(self.bound_action(title, "vscode.runTestsById", args));
+                actions.push(self.bound_action(&title, "vscode.runTestsById", args));
             }
         }
         let labeled = self.multi_test_labels(tests);
@@ -98,7 +98,7 @@ impl Workbench {
         }
         let overflow = labeled.len().saturating_sub(MAX_TESTS_IN_SUBMENU);
         if overflow > 0 {
-            actions.push(self.bound_action(&format!("{overflow} more tests..."), "_testing.gutterPickAndRun", tests.iter().map(|id| json!(id)).collect()));
+            actions.push(self.bound_action(&crate::nls::localize_args("vs/workbench/contrib/testing/browser/testingDecorations#testOverflowItems", "{0} more tests...", &[&overflow.to_string()]), "_testing.gutterPickAndRun", tests.iter().map(|id| json!(id)).collect()));
         }
         actions
     }
@@ -134,7 +134,7 @@ impl Workbench {
     fn pick_and_run_test(&mut self, tests: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let labeled = self.multi_test_labels(tests);
         let entries = labeled.iter().enumerate().map(|(index, (label, _))| PickEntry::Item(Item { handle: index as i64, label: label.clone(), ..Item::default() })).collect();
-        let picked_test = self.debug_pick("Select a test to run", entries, window, cx);
+        let picked_test = self.debug_pick(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#selectTestToRun"), "Select a test to run"), entries, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(index) = picked_test.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return };
             let (label, id) = &labeled[index];

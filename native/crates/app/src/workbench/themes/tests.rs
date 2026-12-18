@@ -109,8 +109,17 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     let methods: Vec<&str> = sent().into_iter().map(|(method, _)| method).collect();
     assert_eq!(methods, ["$onColorThemeChange", "$acceptSyntaxHighlightingThemeChanged", "$acceptConfigurationChanged"]);
 
-    // Picking the default again removes the user value (`updateValue` without a target).
+    // A translated description must still select the same settings id and remove the user value.
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/themes/browser/themes.contribution": {
+            "themes.category.dark": "mørke temaer",
+            "defaultDark": "Standard mørkt",
+            "themes.selectTheme.default": "Velg fargetema"
+        }
+    }));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
+    assert!(workbench.read_with(cx, rows).iter().any(|row| row == "--mørke temaer--Dark 2026 (Standard mørkt)"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.quick_inputs.current().unwrap().placeholder.as_deref(), Some("Velg fargetema")));
     cx.simulate_input("dark 2026");
     cx.simulate_keystrokes("enter");
     assert_eq!(theme_id(cx), "Dark 2026");
@@ -398,4 +407,32 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
     assert!(moves.is_empty(), "{}", moves.join("\n"));
     // Windows cannot remove a folder while the live workbench holds a file in it.
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn localized_icon_theme_entries_keep_contributed_labels_and_settings_ids() {
+    use crate::quick_input::Entry;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/themes/browser/themes.contribution": {
+            "fileIconThemeCategory": "filikoner",
+            "noIconThemeLabel": "Ingen",
+            "noIconThemeDesc": "Deaktiver filikoner",
+            "manage extension": "Administrer utvidelse",
+            "defaultProductIconThemeLabel": "Standard"
+        }
+    }));
+    let (entries, picks) = super::file_icon_theme_entries(&[crate::file_icons::FileIconThemeEntry { id: "Default".into(), label: "None".into(), description: None }]);
+    assert_eq!(picks, ["", "Default"]);
+    assert!(matches!(&entries[0], Entry::Separator(Some(label)) if label == "filikoner"));
+    assert!(matches!(&entries[1], Entry::Item(item) if item.label == "Ingen" && item.description.as_deref() == Some("Deaktiver filikoner")));
+    let Entry::Item(theme) = &entries[2] else { panic!("expected contributed theme") };
+    assert_eq!(theme.label, "None");
+    assert_eq!(theme.description.as_deref(), Some("Default"));
+    assert_eq!(theme.buttons[0].tooltip.as_deref(), Some("Administrer utvidelse"));
+    assert_eq!(theme.buttons[0].codicon.as_deref(), Some("gear"));
+
+    let (entries, picks) = super::product_icon_theme_entries(&[]);
+    assert_eq!(picks, [crate::product_icons::DEFAULT_PRODUCT_ICON_THEME]);
+    assert!(matches!(&entries[1], Entry::Item(item) if item.label == "Standard"));
 }

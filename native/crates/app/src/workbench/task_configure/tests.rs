@@ -34,6 +34,20 @@ fn a_customized_task_is_found_in_tasks_json_by_its_identifier() {
 }
 
 #[test]
+fn localized_tasks_json_comment_precedes_indentation_and_preserves_task_content() {
+    let task = json!({ "label": "Build", "command": "echo {0}" });
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/tasks/browser/abstractTaskService": { "tasksJsonComment": "\t// Zobacz dokumentację\n\t// formatu tasks.json" }
+    }));
+    let tabs = new_tasks_json(&task, false, 2);
+    assert!(tabs.starts_with("{\n\t// Zobacz dokumentację\n\t// formatu tasks.json\n\t\"version\""));
+    let spaces = new_tasks_json(&task, true, 2);
+    assert!(spaces.starts_with("{\n  // Zobacz dokumentację\n  // formatu tasks.json\n  \"version\""));
+    let json = spaces.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), json!({ "version": "2.0.0", "tasks": [task] }));
+}
+
+#[test]
 fn a_new_tasks_json_starts_with_the_comment_and_follows_insert_spaces() {
     let task = json!({ "type": "npm", "script": "build", "label": "npm: build" });
     let tabs = new_tasks_json(&task, false, 4);

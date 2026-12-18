@@ -1,108 +1,155 @@
-//! workbench/browser/appearanceCustomization (1.150.0, #351947), the terminal part: with
-//! `workbench.appearanceCustomization.enabled`, the terminal tab menus show one Appearance item in place of Change
-//! Color... and Change Icon... (terminalContextMenu.ts `withTerminalAppearanceActions`), and the Change Color and Change
-//! Icon commands open the same panel on its own. The panel (appearanceCustomizationWidget.ts `AppearanceCombinedPanel`)
-//! has a Color row and an Icon row whose choices apply at once and keep the menu open; More Icons expands the icon
-//! search below them.
+//! workbench/browser/appearanceCustomization (1.151.0, #352304), the terminal part: with
+//! `workbench.appearanceCustomization.enabled`, the terminal tab and terminal editor tab context menus replace
+//! Change Color..., Change Icon... and Rename... with one Edit Tab... command (`withTerminalAppearanceActions`),
+//! and the Change Color and Change Icon commands open the same shared Appearance editor (`AppearanceEditorInput`,
+//! a compact-header fit-to-content modal editor titled "Edit Terminal Tab" with Name, Color, Icon / More Icons,
+//! Reset to Default, Cancel and Save). Changes stage in the draft (selection follows focus in the embedded rows
+//! and icon grid) and apply only on Save; Cancel or Escape discards the draft.
 
-use gpui::{AnyElement, BoxShadow, Context, Keystroke, Rgba, Window, div, point, prelude::*, px, rgba};
+use gpui::{AnyElement, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, Rgba, ScrollHandle, Stateful, Window, div, prelude::*, px};
 
 use super::Workbench;
-use super::context_menu::ContextMenu;
 use super::icon_select_box::{Grid, IconSelectBox, IconTarget, grid};
+use super::hover::{HoverContent, HoverOptions};
+use super::input_box_view::{InputId, InputLook, InputView};
+use super::keybindings_editor_view::ModalHeader;
+use super::modal_editor_group::APPEARANCE_EDITOR_PATH;
+use crate::commands::Outcome;
+use crate::input_box::InputBox;
 use crate::menus::MenuAction;
+use crate::nls::localize_key;
+use crate::theme::{contrast_ratio, make_opaque};
 
 #[cfg(test)]
 mod tests;
 
-/// appearanceCustomization.ts `appearanceActionId`: the Appearance item, a `MenuContentAction` that the context menu
-/// shows as a submenu item whose flyout is the panel.
-const ITEM_ID: &str = "appearanceCustomization.appearance";
+/// appearanceCustomization.ts `appearanceActionId` / terminalActions.ts `TerminalAppearanceCustomization.createMenuActions`.
+pub(super) const ITEM_ID: &str = "appearanceCustomization.appearance";
 
 pub(super) fn item() -> MenuAction {
-    MenuAction::Command { id: ITEM_ID.into(), title: "Appearance".into(), enabled: true, checked: false, alt: None }
+    MenuAction::Command { id: ITEM_ID.into(), title: localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#editTerminalTab"), "Edit Tab...").into_owned(), enabled: true, checked: false, alt: None }
 }
 
-pub(super) fn is_item(action: &MenuAction) -> bool {
-    matches!(action, MenuAction::Command { id, .. } if id == ITEM_ID)
+fn preset_color_label(index: usize) -> String {
+    let (_, key, label) = PRESET_COLORS[index];
+    localize_key(Some(key), label).into_owned()
 }
 
 /// appearanceValue.ts `APPEARANCE_PRESET_COLORS`: the bright ANSI colors, by theme color id and name.
-pub const PRESET_COLORS: [(&str, &str); 8] = [
-    ("terminal.ansiBrightRed", "Red"),
-    ("terminal.ansiBrightYellow", "Yellow"),
-    ("terminal.ansiBrightGreen", "Green"),
-    ("terminal.ansiBrightCyan", "Cyan"),
-    ("terminal.ansiBrightBlue", "Blue"),
-    ("terminal.ansiBrightMagenta", "Magenta"),
-    ("terminal.ansiBrightBlack", "Gray"),
-    ("terminal.ansiBrightWhite", "White"),
+const PRESET_COLORS: [(&str, &str, &str); 8] = [
+    ("terminal.ansiBrightRed", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.red", "Red"),
+    ("terminal.ansiBrightYellow", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.yellow", "Yellow"),
+    ("terminal.ansiBrightGreen", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.green", "Green"),
+    ("terminal.ansiBrightCyan", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.cyan", "Cyan"),
+    ("terminal.ansiBrightBlue", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.blue", "Blue"),
+    ("terminal.ansiBrightMagenta", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.magenta", "Magenta"),
+    ("terminal.ansiBrightBlack", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.gray", "Gray"),
+    ("terminal.ansiBrightWhite", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.white", "White"),
 ];
 
 /// appearanceCustomizationWidget.ts `presetIcons`.
 pub const PRESET_ICONS: [&str; 8] = ["github-alt", "lightbulb", "bell", "beaker", "book", "symbol-method", "heart", "globe"];
 
-/// terminalContextMenu.ts `appearanceCommandIds`.
-const APPEARANCE_COMMANDS: [&str; 4] = [
+/// terminalContextMenu.ts `appearanceCommandIds`: Change Color..., Change Icon... and Rename... (both tab and editor).
+const APPEARANCE_COMMANDS: [&str; 6] = [
     "workbench.action.terminal.changeColorActiveTab",
     "workbench.action.terminal.changeColor",
     "workbench.action.terminal.changeIconActiveTab",
     "workbench.action.terminal.changeIcon",
+    "workbench.action.terminal.renameActiveTab",
+    "workbench.action.terminal.rename",
 ];
 
 /// `iconSize` and `iconGap`: a choice's square target and the space between choices.
 const CHOICE: f32 = 32.;
 const GAP: f32 = 2.;
-/// `--vscode-spacing-size40`: the panel's padding around its rows.
-const PADDING: f32 = 4.;
-/// `.appearance-combined-panel`: ten choices wide, the presets, Reset to Default and More of each row, with the gaps,
-/// the padding and the 1px border.
-pub(super) const PANEL_WIDTH: f32 = 348.;
-/// The border, the padding, the two rows and the 2px under the Color row.
-pub(super) const COLLAPSED_HEIGHT: f32 = 2. + 2. * PADDING + 2. * CHOICE + GAP;
-/// The expanded section's divider: 2px above and below a 1px line.
-const DIVIDER_HEIGHT: f32 = 2. * GAP + 1.;
-/// `iconGridHeight`: six rows of the icon grid.
+/// `iconGridHeight`: six rows of the icon grid (`(32 + 2) * 6`).
 const ICON_GRID_HEIGHT: f32 = (CHOICE + GAP) * 6.;
-/// The icon section without its grid: IconSelectBox's 10px margins, moved up 6px (`margin-top:
-/// calc(var(--vscode-spacing-size40) - 10px)`), and its search with the 10px under it.
-const ICON_SECTION_CHROME: f32 = PADDING + 35. + 10.;
-/// cornerRadius.medium and cornerRadius.small under Modern UI.
-const RADIUS: f32 = 6.;
+/// `.appearance-editor-fields` horizontal padding (`--vscode-spacing-size160`).
+const FORM_PADDING: f32 = 16.;
+/// `MODAL_MIN_WIDTH` in modalEditorPart.ts (400px); the form's preferred width (8*32 + 7*2 + 32 = 302) clamps up to it.
+pub(super) const MODAL_WIDTH: f32 = 400.;
+/// `.appearance-choice` corner radius (`--vscode-cornerRadius-small`).
 const CHOICE_RADIUS: f32 = 4.;
 const SWATCH: f32 = 14.;
+/// Collapsed and expanded preferred content heights of `AppearanceEditor` (body + footer, without the 40px header).
+const COLLAPSED_CONTENT_HEIGHT: f32 = 249.;
+const EXPANDED_CONTENT_HEIGHT: f32 = 457.;
 
-/// A row of the panel: Color has the eight swatches and Reset Color to Default; Icon the eight preset icons, Reset Icon
-/// to Default and More Icons.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Which preset row an entry point (`Change Color...` / `Change Icon...`) targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Color,
     Icon,
 }
 
-impl Row {
-    fn len(self) -> usize {
+/// `AppearanceCustomizationValue`: default (`None`), a specific id, or mixed across selected terminals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AppearanceValue {
+    #[default]
+    Default,
+    Value(String),
+    Mixed,
+}
+
+impl AppearanceValue {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
-            Row::Color => PRESET_COLORS.len() + 1,
-            Row::Icon => PRESET_ICONS.len() + 2,
+            AppearanceValue::Value(value) => Some(value.as_str()),
+            _ => None,
         }
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, AppearanceValue::Default)
     }
 }
 
-const RESET: usize = 8;
-const MORE: usize = 9;
-
-/// The open Appearance item or panel: the terminal it changes, the choice with the keyboard focus, and whether More
-/// Icons shows the icon search.
-#[derive(Debug, PartialEq)]
-pub struct Appearance {
-    pub terminal: u32,
-    pub focused: Option<(Row, usize)>,
-    pub expanded: bool,
+/// Which control inside the Appearance editor holds keyboard focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FocusTarget {
+    #[default]
+    Name,
+    Color(usize),
+    Icon(usize),
+    MoreIcons,
+    IconSearch,
+    IconGrid,
+    Reset,
+    Cancel,
+    Save,
 }
 
-/// terminalContextMenu.ts `withTerminalAppearanceActions`: the Appearance item in place of the first Change Color... or
-/// Change Icon... item, the others dropped.
+/// Staged state of `AppearanceEditor` (`appearanceEditor.ts` + `appearanceEditorWidget.ts`).
+#[derive(Default)]
+pub struct AppearanceEditor {
+    pub open: bool,
+    /// The terminal a right-clicked tab menu targeted before `Edit Tab...` runs.
+    pub menu_terminal: Option<u32>,
+    pub terminals: Vec<u32>,
+    initial_name: String,
+    same_name: bool,
+    name_changed: bool,
+    pub name: InputBox,
+    pub name_view: InputView,
+    pub name_focus: Option<FocusHandle>,
+    initial_color: AppearanceValue,
+    initial_icon: AppearanceValue,
+    pub draft_color: AppearanceValue,
+    pub draft_icon: AppearanceValue,
+    pub expanded_icons: bool,
+    pub focused: FocusTarget,
+    /// Whether the last focus movement came from the keyboard (controls focus ring visibility).
+    keyboard_focus: bool,
+    color_tab_stop: usize,
+    icon_tab_stop: usize,
+    pub focus: Option<FocusHandle>,
+    pub part_focus: Option<FocusHandle>,
+    scroll: ScrollHandle,
+}
+
+/// terminalContextMenu.ts `withTerminalAppearanceActions`: one Edit Tab... item in place of the first Change Color...,
+/// Change Icon... or Rename... item, the others dropped.
 pub fn with_terminal_appearance_actions(actions: Vec<MenuAction>) -> Vec<MenuAction> {
     let mut replaced = false;
     let mut result = Vec::with_capacity(actions.len());
@@ -118,32 +165,45 @@ pub fn with_terminal_appearance_actions(actions: Vec<MenuAction>) -> Vec<MenuAct
     result
 }
 
-/// The icon search's grid: `layoutIconSearch` lays the select box out as wide as the panel plus its 15px insets less
-/// the 4px padding on each side, with 32px icons 2px apart.
+/// The embedded icon search's grid: inside the 400px modal (`-2` border, `-32` form padding, `+30` negative margins of
+/// `.appearance-panel.embedded .appearance-icons`), with 32px icons 2px apart.
 pub(super) fn icon_grid() -> Grid {
-    grid(PANEL_WIDTH - 2. + 2. * (15. - PADDING), CHOICE, GAP)
+    grid(MODAL_WIDTH - 2. - 2. * FORM_PADDING + 30., CHOICE, GAP)
 }
 
-/// The panel's height: the expanded icon search shows up to six rows of icons, fewer where the window is short
-/// (`layoutIconSearch`).
-pub(super) fn panel_height(expanded: bool, viewport_height: f32) -> f32 {
-    match expanded {
-        false => COLLAPSED_HEIGHT,
-        true => COLLAPSED_HEIGHT + DIVIDER_HEIGHT + ICON_SECTION_CHROME + icon_grid_height(viewport_height),
+/// `.appearance-choice[aria-checked='true']::after` and `.icon-container.current::after`: a 12 by 3 marker flush with
+/// the target's bottom edge in `foreground`.
+pub(super) fn current_marker(color: Rgba) -> impl IntoElement {
+    div().absolute().bottom_0().left(px(CHOICE / 2. - 6.)).w(px(12.)).h(px(3.)).rounded_full().bg(color)
+}
+
+fn common_value<I>(mut values: I) -> AppearanceValue
+where
+    I: Iterator<Item = Option<String>>,
+{
+    let Some(first) = values.next() else { return AppearanceValue::Default };
+    for value in values {
+        if value != first {
+            return AppearanceValue::Mixed;
+        }
+    }
+    match first {
+        Some(value) => AppearanceValue::Value(value),
+        None => AppearanceValue::Default,
     }
 }
 
-fn icon_grid_height(viewport_height: f32) -> f32 {
-    let others = COLLAPSED_HEIGHT + DIVIDER_HEIGHT + ICON_SECTION_CHROME;
-    (viewport_height - others).min(ICON_GRID_HEIGHT).max(36.)
-}
-
-/// `.appearance-choice[aria-checked='true']::after`: an 8 by 3 marker flush with the target's bottom edge.
-pub(super) fn current_marker(color: Rgba) -> impl IntoElement {
-    div().absolute().bottom_0().left(px(CHOICE / 2. - 4.)).w(px(8.)).h(px(3.)).rounded_full().bg(color)
-}
-
 impl Workbench {
+    pub(super) fn register_appearance_customization_commands(&mut self) {
+        self.commands.register(ITEM_ID, |workbench, _, window, cx| {
+            let terminal = workbench.appearance_editor.menu_terminal.take().or_else(|| workbench.terminal_view.active_instance_id());
+            if let Some(id) = terminal {
+                workbench.open_terminal_appearance_editor(vec![id], None, window, cx);
+            }
+            Outcome::done()
+        });
+    }
+
     /// appearanceCustomization.ts `enabled`, read as a menu or command opens.
     pub(super) fn appearance_customization_enabled(&self) -> bool {
         self.setting("workbench.appearanceCustomization.enabled") == true
@@ -158,309 +218,613 @@ impl Workbench {
         (icon, instance.launch.color.clone().filter(|color| !color.is_empty()))
     }
 
-    /// getTerminalAppearanceOptions' `apply` and `resetProperty`: `None` resets the property, the icon to the default
-    /// one (`changeIcon(null)` drops the launch config's), the color to none.
-    pub(super) fn apply_terminal_appearance(&mut self, id: u32, row: Row, value: Option<&str>, cx: &mut Context<Self>) {
-        let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        match row {
-            Row::Color => instance.launch.color = value.map(str::to_owned),
-            Row::Icon => {
-                instance.user_icon = value.map(str::to_owned);
-                if value.is_none() {
-                    instance.launch.icon = None;
-                }
-            }
-        }
-        cx.notify();
-    }
-
     /// terminalTabbedView.ts and terminalActions.ts `TerminalEditorTabContextMenuAdapter`: a tab menu of `terminal`
-    /// with the Appearance item, its actions to show.
+    /// with the Edit Tab... item, its actions to show.
     pub(super) fn open_terminal_appearance_menu(&mut self, terminal: u32, actions: Vec<MenuAction>) -> Vec<MenuAction> {
-        self.appearance = Some(Appearance { terminal, focused: None, expanded: false });
+        self.appearance_editor.menu_terminal = Some(terminal);
         with_terminal_appearance_actions(actions)
     }
 
-    /// terminalActions.ts `TerminalAppearanceCustomization.show`: the panel on its own for the Change Color and Change
-    /// Icon commands, focused on the row of `initial`.
-    pub(super) fn show_terminal_appearance(&mut self, terminal: u32, initial: Row, window: &mut Window, cx: &mut Context<Self>) {
-        let anchor = self.terminal_view.pane_bounds.get(&terminal).map_or_else(|| gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size()).center(), |bounds| bounds.origin);
-        self.appearance = Some(Appearance { terminal, focused: None, expanded: false });
-        self.show_appearance_context_view(gpui::Bounds { origin: anchor, size: gpui::Size::default() }, window, cx);
-        if let Some(menu) = self.context_menu.as_mut() {
-            menu.keyboard_navigation = true;
+    /// terminalActions.ts `TerminalAppearanceCustomization._open`: opens the shared Appearance editor in the modal
+    /// part for `terminals`, staging their name, color and icon in a draft that applies only on Save.
+    pub(super) fn open_terminal_appearance_editor(&mut self, terminals: Vec<u32>, initial_control: Option<Row>, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals: Vec<u32> = terminals.into_iter().filter(|id| self.terminal_view.instance(*id).is_some()).collect();
+        if terminals.is_empty() {
+            return;
         }
-        self.focus_appearance_start();
-        if initial == Row::Icon {
-            self.focus_appearance_row(Row::Icon, None);
-        }
-    }
+        let titles: Vec<String> = terminals.iter().filter_map(|id| self.terminal_view.instance(*id).map(|instance| instance.title())).collect();
+        let same_name = titles.iter().all(|title| *title == titles[0]);
+        let initial_name = if same_name { titles[0].clone() } else { String::new() };
+        let initial_icon = common_value(terminals.iter().map(|id| self.terminal_appearance(*id).0));
+        let initial_color = common_value(terminals.iter().map(|id| self.terminal_appearance(*id).1));
+        let color_tab_stop = initial_color.as_str().and_then(|color| PRESET_COLORS.iter().position(|(id, _, _)| *id == color)).unwrap_or(0);
+        let icon_tab_stop = initial_icon.as_str().and_then(|icon| PRESET_ICONS.iter().position(|id| *id == icon)).unwrap_or(0);
 
-    /// `renderPanel`: the flyout opens collapsed; from the keyboard or a click with its first choice focused.
-    pub(super) fn open_appearance_flyout(&mut self, select_first: bool) {
         self.close_appearance_search();
-        let Some(appearance) = self.appearance.as_mut() else { return };
-        appearance.expanded = false;
-        appearance.focused = None;
-        if select_first {
-            self.focus_appearance_start();
+        self.open_preferences_editor(APPEARANCE_EDITOR_PATH, window, cx);
+        let editor = &mut self.appearance_editor;
+        editor.open = true;
+        editor.terminals = terminals;
+        editor.initial_name = initial_name.clone();
+        editor.same_name = same_name;
+        editor.name_changed = false;
+        editor.name = InputBox::new(initial_name);
+        if initial_control.is_none() {
+            editor.name.select_all();
         }
-    }
+        editor.name_view = InputView::default();
+        editor.initial_color = initial_color.clone();
+        editor.initial_icon = initial_icon.clone();
+        editor.draft_color = initial_color;
+        editor.draft_icon = initial_icon;
+        editor.expanded_icons = false;
+        editor.color_tab_stop = color_tab_stop;
+        editor.icon_tab_stop = icon_tab_stop;
+        editor.keyboard_focus = initial_control.is_some();
+        editor.name_focus.get_or_insert_with(|| cx.focus_handle());
+        editor.focus.get_or_insert_with(|| cx.focus_handle());
+        editor.part_focus.get_or_insert_with(|| cx.focus_handle());
 
-    /// `AppearanceCombinedPanel.focus`: the checked choice of the Color row, Reset Color to Default at the default.
-    pub(super) fn focus_appearance_start(&mut self) {
-        self.focus_appearance_row(Row::Color, None);
-    }
-
-    /// `AppearancePresetRow.focus`, or `focusPreset` at `column`: the row's tab stop is the choice at `column`, else
-    /// the checked one.
-    fn focus_appearance_row(&mut self, row: Row, column: Option<usize>) {
-        let Some(appearance) = self.appearance.as_ref() else { return };
-        let index = column.map(|column| column.min(row.len() - 1)).unwrap_or_else(|| (0..row.len()).find(|index| self.appearance_checked(appearance.terminal, row, *index)).unwrap_or(0));
-        self.appearance.as_mut().expect("checked above").focused = Some((row, index));
-    }
-
-    /// Whether choice `index` of `row` is the terminal's: its color or icon, or Reset to Default at the default.
-    fn appearance_checked(&self, terminal: u32, row: Row, index: usize) -> bool {
-        let (icon, color) = self.terminal_appearance(terminal);
-        match row {
-            Row::Color if index == RESET => color.is_none(),
-            Row::Color => color.as_deref() == Some(PRESET_COLORS[index].0),
-            Row::Icon if index == RESET => icon.is_none(),
-            Row::Icon if index == MORE => false,
-            Row::Icon => icon.as_deref() == Some(PRESET_ICONS[index]),
-        }
-    }
-
-    /// The menu hides: the panel and its icon search go with it.
-    pub(super) fn close_appearance(&mut self) {
-        self.close_appearance_search();
-        self.appearance = None;
-    }
-
-    fn close_appearance_search(&mut self) {
-        if self.icon_select.picker.as_ref().is_some_and(|picker| matches!(picker.target, IconTarget::Appearance(_))) {
-            self.icon_select.picker = None;
-        }
-    }
-
-    /// A choice applies at once and keeps the menu open; More Icons shows or hides the icon search, which a click also
-    /// focuses so typing goes there (`createMore`).
-    fn activate_appearance_choice(&mut self, row: Row, index: usize, pointer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(appearance) = self.appearance.as_mut() else { return };
-        let terminal = appearance.terminal;
-        appearance.focused = Some((row, index));
-        match (row, index) {
-            (Row::Color, RESET) | (Row::Icon, RESET) => self.apply_terminal_appearance(terminal, row, None, cx),
-            (Row::Color, index) => self.apply_terminal_appearance(terminal, row, Some(PRESET_COLORS[index].0), cx),
-            (Row::Icon, MORE) => self.toggle_appearance_icons(pointer, window, cx),
-            (Row::Icon, index) => self.apply_terminal_appearance(terminal, row, Some(PRESET_ICONS[index]), cx),
-        }
-        if let Some(menu) = self.context_menu.as_mut().filter(|_| pointer) {
-            menu.keyboard_navigation = false;
+        match initial_control {
+            Some(Row::Color) => self.focus_appearance_target(FocusTarget::Color(color_tab_stop), true, window, cx),
+            Some(Row::Icon) => self.focus_appearance_target(FocusTarget::Icon(icon_tab_stop), true, window, cx),
+            None => self.focus_appearance_target(FocusTarget::Name, false, window, cx),
         }
         cx.notify();
     }
 
-    /// `toggle`: the panel grows or shrinks and stays where it opened, moving only as far as it must to stay in the
-    /// window (menu.ts `keepMenuContentInWindow`).
-    fn toggle_appearance_icons(&mut self, focus_search: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(appearance) = self.appearance.as_mut() else { return };
-        appearance.expanded = !appearance.expanded;
-        let (terminal, expanded) = (appearance.terminal, appearance.expanded);
-        match expanded {
-            true => {
-                self.icon_select.picker = Some(IconSelectBox::new(IconTarget::Appearance(terminal)));
-                self.icon_select.search_focus.get_or_insert_with(|| cx.focus_handle());
-                self.icon_select.grid_focus.get_or_insert_with(|| cx.focus_handle());
-            }
-            false => self.close_appearance_search(),
+    pub(super) fn focus_appearance_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.appearance_editor.open {
+            return;
         }
-        let viewport = window.viewport_size();
-        let height = panel_height(expanded, f32::from(viewport.height));
-        if let Some(level) = self.context_menu.as_mut().and_then(|menu| menu.levels.iter_mut().find(|level| level.content)) {
-            level.origin.y = level.origin.y.min(viewport.height - px(height)).max(px(0.));
-        }
-        if expanded && focus_search {
-            self.focus_appearance_search(window, cx);
-        }
+        let target = self.appearance_editor.focused;
+        self.focus_appearance_target(target, self.appearance_editor.keyboard_focus, window, cx);
     }
 
-    fn focus_appearance_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focus) = self.icon_select.search_focus.clone() else { return };
+    pub(super) fn appearance_editor_focused(&self, window: &Window) -> bool {
+        if !self.appearance_editor.open {
+            return false;
+        }
+        let editor = &self.appearance_editor;
+        let own = [&editor.focus, &editor.part_focus, &editor.name_focus].into_iter().flatten().any(|focus| focus.is_focused(window));
+        own || self.appearance_search_focused(window)
+    }
+
+    /// `EditorInput.dispose`: the modal closed; unsaved draft state is discarded without mutating the terminals.
+    pub(super) fn dispose_appearance_editor(&mut self, cx: &mut Context<Self>) {
+        self.close_appearance_search();
+        self.appearance_editor.open = false;
+        self.appearance_editor.expanded_icons = false;
+        self.appearance_editor.terminals.clear();
+        cx.notify();
+    }
+
+    pub(super) fn appearance_editor_content_size(&self) -> (f32, f32) {
+        let height = if self.appearance_editor.expanded_icons { EXPANDED_CONTENT_HEIGHT } else { COLLAPSED_CONTENT_HEIGHT };
+        (MODAL_WIDTH, height)
+    }
+
+    pub(super) fn edit_appearance_name(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        if !self.appearance_editor.open {
+            return;
+        }
+        let before = self.appearance_editor.name.value.clone();
+        edit(&mut self.appearance_editor.name);
+        if self.appearance_editor.name.value != before {
+            self.appearance_editor.name_changed = true;
+        }
+        cx.notify();
+    }
+
+    /// appearanceEditorWidget.ts `updatePreview`: tints the Name input when the draft color has >= 4.5 contrast
+    /// against the opaque input background.
+    pub(super) fn appearance_editor_name_text_color(&self) -> Option<Rgba> {
+        let color_id = self.appearance_editor.draft_color.as_str()?;
+        let foreground = self.theme.color(color_id)?;
+        let editor_bg = self.color("editor.background");
+        let input_bg = self.theme.color("input.background").map(|bg| make_opaque(bg, editor_bg)).unwrap_or(editor_bg);
+        let opaque_fg = make_opaque(foreground, input_bg);
+        (contrast_ratio(opaque_fg, input_bg) >= 4.5).then_some(foreground)
+    }
+
+    /// Moves focus inside the Appearance editor. In embedded preset rows, selection follows focus
+    /// (`AppearancePresetRow.addRadio` focus listener).
+    fn focus_appearance_target(&mut self, target: FocusTarget, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance_editor.focused = target;
+        self.appearance_editor.keyboard_focus = keyboard;
+        match target {
+            FocusTarget::Name => {
+                if let Some(focus) = self.appearance_editor.name_focus.clone() {
+                    window.focus(&focus, cx);
+                    self.blink_caret(InputId::AppearanceName, window, cx);
+                }
+            }
+            FocusTarget::Color(index) => {
+                let index = index.min(PRESET_COLORS.len() - 1);
+                self.appearance_editor.focused = FocusTarget::Color(index);
+                self.appearance_editor.color_tab_stop = index;
+                self.appearance_editor.draft_color = AppearanceValue::Value(PRESET_COLORS[index].0.to_owned());
+                if let Some(focus) = self.appearance_editor.focus.clone() {
+                    window.focus(&focus, cx);
+                }
+            }
+            FocusTarget::Icon(index) => {
+                let index = index.min(PRESET_ICONS.len() - 1);
+                self.appearance_editor.focused = FocusTarget::Icon(index);
+                self.appearance_editor.icon_tab_stop = index;
+                self.appearance_editor.draft_icon = AppearanceValue::Value(PRESET_ICONS[index].to_owned());
+                if let Some(focus) = self.appearance_editor.focus.clone() {
+                    window.focus(&focus, cx);
+                }
+            }
+            FocusTarget::MoreIcons | FocusTarget::Reset | FocusTarget::Cancel | FocusTarget::Save => {
+                if let Some(focus) = self.appearance_editor.focus.clone() {
+                    window.focus(&focus, cx);
+                }
+            }
+            FocusTarget::IconSearch => {
+                self.focus_appearance_search(false, window, cx);
+            }
+            FocusTarget::IconGrid => {
+                self.focus_appearance_search(true, window, cx);
+                self.sync_appearance_icon_grid_selection(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn focus_appearance_search(&mut self, grid_focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(picker) = self.icon_select.picker.as_mut() {
-            picker.grid_focused = false;
+            picker.grid_focused = grid_focused;
         }
-        if let Some(appearance) = self.appearance.as_mut() {
-            appearance.focused = None;
+        let handle = if grid_focused { self.icon_select.grid_focus.clone() } else { self.icon_select.search_focus.clone() };
+        if let Some(focus) = handle {
+            window.focus(&focus, cx);
+            if !grid_focused {
+                self.blink_caret(InputId::IconSelectSearch, window, cx);
+            }
         }
-        window.focus(&focus, cx);
-        self.blink_caret(super::input_box_view::InputId::IconSelectSearch, window, cx);
     }
 
     fn appearance_search_focused(&self, window: &Window) -> bool {
         let icon_select = &self.icon_select;
-        icon_select.picker.as_ref().is_some_and(|picker| matches!(picker.target, IconTarget::Appearance(_)))
+        icon_select.picker.as_ref().is_some_and(|picker| matches!(picker.target, IconTarget::AppearanceEditor))
             && [&icon_select.search_focus, &icon_select.grid_focus].into_iter().flatten().any(|focus| focus.is_focused(window))
     }
 
-    /// The panel's keys (`AppearancePresetRow.onKeyDown`, `AppearancePanel.onKeyDown`): Left and Right within a row,
-    /// Up and Down between the rows keeping the column and Down into the icon search, Enter and Space apply, Tab moves
-    /// between the rows, and Escape or Left on a row's first choice closes the flyout back to its item. The icon search
-    /// keeps its own keys but Up from the search and Escape.
-    pub(super) fn appearance_key(&mut self, keystroke: &Keystroke, level: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(appearance) = self.appearance.as_ref() else { return false };
-        let key = keystroke.key.as_str();
-        if self.appearance_search_focused(window) {
-            let search_input = self.icon_select.picker.as_ref().is_some_and(|picker| !picker.grid_focused);
-            match key {
-                "escape" if !keystroke.modifiers.modified() => self.leave_appearance(level, window, cx),
-                "up" if !keystroke.modifiers.modified() && search_input => {
-                    self.focus_appearance_row(Row::Icon, None);
-                    self.focus_appearance_menu(window, cx);
-                }
-                _ => return false,
-            }
+    /// `AppearanceIconSelectBox` (`selectionFollowsFocus: true`): moving focus inside the embedded icon grid updates
+    /// the draft icon immediately; typing in the search box only filters and focuses without changing the draft.
+    pub(super) fn sync_appearance_icon_grid_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.icon_select.picker.as_ref().filter(|picker| matches!(picker.target, IconTarget::AppearanceEditor) && picker.grid_focused) else { return };
+        let Some(icon) = picker.focused_icon() else { return };
+        if self.appearance_editor.draft_icon.as_str() != Some(icon) {
+            self.appearance_editor.draft_icon = AppearanceValue::Value(icon.to_owned());
             cx.notify();
-            return true;
         }
-        let shift_tab = key == "tab" && keystroke.modifiers == gpui::Modifiers::shift();
-        if keystroke.modifiers.modified() && !shift_tab {
-            return false;
-        }
-        let expanded = appearance.expanded;
-        let Some((row, index)) = appearance.focused else {
-            // The panel opened by hover has no choice focused yet; the first key focuses the start.
-            match key {
-                "escape" | "left" => self.leave_appearance(level, window, cx),
-                _ => self.focus_appearance_start(),
-            }
-            cx.notify();
-            return true;
+    }
+
+    /// Sets the draft icon from a click or Enter in the embedded icon picker, keeping the editor open.
+    pub(super) fn set_appearance_draft_icon(&mut self, icon: Option<&str>, cx: &mut Context<Self>) {
+        self.appearance_editor.draft_icon = match icon {
+            Some(icon) => AppearanceValue::Value(icon.to_owned()),
+            None => AppearanceValue::Default,
         };
-        match key {
-            "escape" => self.leave_appearance(level, window, cx),
-            "left" if index == 0 => self.leave_appearance(level, window, cx),
-            "left" => self.focus_appearance_row(row, Some(index - 1)),
-            "right" => self.focus_appearance_row(row, Some(index + 1)),
-            "home" => self.focus_appearance_row(row, Some(0)),
-            "end" => self.focus_appearance_row(row, Some(row.len() - 1)),
-            "up" if row == Row::Icon => self.focus_appearance_row(Row::Color, Some(index)),
-            "down" if row == Row::Color => self.focus_appearance_row(Row::Icon, Some(index)),
-            "down" if expanded => self.focus_appearance_search(window, cx),
-            "tab" if shift_tab && row == Row::Color && expanded => self.focus_appearance_search(window, cx),
-            "tab" if shift_tab && row == Row::Color => self.focus_appearance_row(Row::Icon, None),
-            "tab" if shift_tab => self.focus_appearance_row(Row::Color, None),
-            "tab" if row == Row::Icon && expanded => self.focus_appearance_search(window, cx),
-            "tab" if row == Row::Icon => self.focus_appearance_row(Row::Color, None),
-            "tab" => self.focus_appearance_row(Row::Icon, None),
-            "enter" | "space" => self.activate_appearance_choice(row, index, false, window, cx),
-            _ => {}
+        if let Some(index) = icon.and_then(|icon| PRESET_ICONS.iter().position(|preset| *preset == icon)) {
+            self.appearance_editor.icon_tab_stop = index;
         }
         cx.notify();
-        true
     }
 
-    /// `leave`: a flyout closes back to its item with the menu open; the panel on its own closes.
-    fn leave_appearance(&mut self, level: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if level == 0 {
-            return self.hide_context_menu(window, cx);
-        }
-        self.close_appearance_search();
-        if let Some(appearance) = self.appearance.as_mut() {
-            appearance.focused = None;
-            appearance.expanded = false;
-        }
-        self.focus_appearance_menu(window, cx);
-        if let Some(menu) = self.context_menu.as_mut() {
-            menu.levels.truncate(level);
-            menu.submenu_timer = None;
+    fn close_appearance_search(&mut self) {
+        if self.icon_select.picker.as_ref().is_some_and(|picker| matches!(picker.target, IconTarget::AppearanceEditor)) {
+            self.icon_select.picker = None;
         }
     }
 
-    /// The keys come back to the menu from the icon search.
-    fn focus_appearance_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focus) = self.context_menu.as_ref().map(|menu| menu.focus.clone()) {
-            window.focus(&focus, cx);
+    /// `AppearanceCombinedPanel.toggle('icon')`: expands/collapses the embedded icon search in place (replacing the
+    /// preset icon row while expanded). A pointer click focuses the search input; keyboard keeps focus on More Icons.
+    fn toggle_appearance_icons(&mut self, pointer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let expanded = !self.appearance_editor.expanded_icons;
+        self.appearance_editor.expanded_icons = expanded;
+        match expanded {
+            true => {
+                self.icon_select.picker = Some(IconSelectBox::new(IconTarget::AppearanceEditor));
+                self.icon_select.search_focus.get_or_insert_with(|| cx.focus_handle());
+                self.icon_select.grid_focus.get_or_insert_with(|| cx.focus_handle());
+                if pointer {
+                    self.focus_appearance_target(FocusTarget::IconSearch, false, window, cx);
+                } else {
+                    self.focus_appearance_target(FocusTarget::MoreIcons, true, window, cx);
+                }
+            }
+            false => {
+                self.close_appearance_search();
+                self.focus_appearance_target(FocusTarget::MoreIcons, !pointer, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `AppearanceEditorWidget` Reset to Default button: clears both draft color and icon, and focuses Name.
+    fn reset_appearance_editor_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance_editor.draft_color = AppearanceValue::Default;
+        self.appearance_editor.draft_icon = AppearanceValue::Default;
+        self.appearance_editor.color_tab_stop = 0;
+        self.appearance_editor.icon_tab_stop = 0;
+        self.focus_appearance_target(FocusTarget::Name, false, window, cx);
+        cx.notify();
+    }
+
+    /// terminalActions.ts `_open` `save`: commits only changed properties to the target terminals (preserving
+    /// untouched names and mixed appearance), then closes the modal editor.
+    pub(super) fn save_appearance_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.appearance_editor.open {
+            return;
+        }
+        let terminals = self.appearance_editor.terminals.clone();
+        let color_changed = self.appearance_editor.draft_color != self.appearance_editor.initial_color;
+        let icon_changed = self.appearance_editor.draft_icon != self.appearance_editor.initial_icon;
+        let draft_color = self.appearance_editor.draft_color.clone();
+        let draft_icon = self.appearance_editor.draft_icon.clone();
+        let rename = self.appearance_editor.name_changed && (!self.appearance_editor.same_name || self.appearance_editor.name.value != self.appearance_editor.initial_name);
+        let new_name = self.appearance_editor.name.value.clone();
+
+        for id in terminals {
+            let Some(instance) = self.terminal_view.instance_mut(id) else { continue };
+            if icon_changed {
+                match &draft_icon {
+                    AppearanceValue::Default => {
+                        instance.user_icon = None;
+                        instance.launch.icon = None;
+                    }
+                    AppearanceValue::Value(icon) => {
+                        instance.user_icon = Some(icon.clone());
+                    }
+                    AppearanceValue::Mixed => {}
+                }
+            }
+            if color_changed {
+                match &draft_color {
+                    AppearanceValue::Default => instance.launch.color = None,
+                    AppearanceValue::Value(color) => instance.launch.color = Some(color.clone()),
+                    AppearanceValue::Mixed => {}
+                }
+            }
+            if rename {
+                instance.user_title = (!new_name.is_empty()).then(|| new_name.clone());
+            }
+        }
+        self.sync_terminals_to_host();
+        self.close_modal_editor(window, cx);
+        cx.notify();
+    }
+
+    fn appearance_reset_enabled(&self) -> bool {
+        !self.appearance_editor.draft_icon.is_default() || !self.appearance_editor.draft_color.is_default()
+    }
+
+    fn appearance_tab_order(&self) -> Vec<FocusTarget> {
+        let mut order = vec![FocusTarget::Name, FocusTarget::Color(self.appearance_editor.color_tab_stop)];
+        if !self.appearance_editor.expanded_icons {
+            order.push(FocusTarget::Icon(self.appearance_editor.icon_tab_stop));
+        }
+        order.push(FocusTarget::MoreIcons);
+        if self.appearance_editor.expanded_icons {
+            order.push(FocusTarget::IconSearch);
+            if self.icon_select.picker.as_ref().is_some_and(|picker| picker.has_results()) {
+                order.push(FocusTarget::IconGrid);
+            }
+        }
+        if self.appearance_reset_enabled() {
+            order.push(FocusTarget::Reset);
+        }
+        if cfg!(target_os = "windows") {
+            order.push(FocusTarget::Save);
+            order.push(FocusTarget::Cancel);
+        } else {
+            order.push(FocusTarget::Cancel);
+            order.push(FocusTarget::Save);
+        }
+        order
+    }
+
+    /// Keyboard handling for the Appearance editor modal, ahead of `icon_select_box_key` and workbench keybindings.
+    pub(super) fn appearance_editor_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.appearance_editor_focused(window) {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        let shift_tab = key == "tab" && keystroke.modifiers == gpui::Modifiers::shift();
+        let plain = !keystroke.modifiers.modified();
+
+        // Escape always dismisses the modal form, discarding unsaved draft changes.
+        if key == "escape" && plain {
+            self.close_modal_editor(window, cx);
+            return true;
+        }
+
+        // Tab / Shift+Tab cycle through the form's enabled controls.
+        if key == "tab" && (plain || shift_tab) {
+            let order = self.appearance_tab_order();
+            let current = self.current_appearance_focus(window);
+            let index = order.iter().position(|target| same_tab_group(*target, current)).unwrap_or(0);
+            let next = if shift_tab { (index + order.len() - 1) % order.len() } else { (index + 1) % order.len() };
+            self.focus_appearance_target(order[next], true, window, cx);
+            return true;
+        }
+
+        // Name input: Enter submits the form; all other keys belong to the input box.
+        if self.appearance_editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+            if key == "enter" && plain {
+                self.save_appearance_editor(window, cx);
+                return true;
+            }
+            return false;
+        }
+
+        // Embedded icon search & grid: Up from search returns to More Icons; other keys go to IconSelectBox.
+        if self.appearance_search_focused(window) {
+            let in_search = self.icon_select.picker.as_ref().is_some_and(|picker| !picker.grid_focused);
+            if key == "up" && plain && in_search {
+                self.focus_appearance_target(FocusTarget::MoreIcons, true, window, cx);
+                return true;
+            }
+            return false;
+        }
+
+        if !plain {
+            return false;
+        }
+        let target = self.appearance_editor.focused;
+        match (target, key) {
+            (FocusTarget::Color(index), "left") => {
+                if index > 0 {
+                    self.focus_appearance_target(FocusTarget::Color(index - 1), true, window, cx);
+                }
+                true
+            }
+            (FocusTarget::Color(index), "right") => {
+                self.focus_appearance_target(FocusTarget::Color((index + 1).min(PRESET_COLORS.len() - 1)), true, window, cx);
+                true
+            }
+            (FocusTarget::Color(_), "home") => {
+                self.focus_appearance_target(FocusTarget::Color(0), true, window, cx);
+                true
+            }
+            (FocusTarget::Color(_), "end") => {
+                self.focus_appearance_target(FocusTarget::Color(PRESET_COLORS.len() - 1), true, window, cx);
+                true
+            }
+            (FocusTarget::Color(index), "down") => {
+                if self.appearance_editor.expanded_icons {
+                    self.focus_appearance_target(FocusTarget::IconSearch, true, window, cx);
+                } else {
+                    self.focus_appearance_target(FocusTarget::Icon(index.min(PRESET_ICONS.len() - 1)), true, window, cx);
+                }
+                true
+            }
+            (FocusTarget::Color(index), "enter" | "space") => {
+                self.focus_appearance_target(FocusTarget::Color(index), true, window, cx);
+                true
+            }
+            (FocusTarget::Icon(index), "left") => {
+                if index > 0 {
+                    self.focus_appearance_target(FocusTarget::Icon(index - 1), true, window, cx);
+                }
+                true
+            }
+            (FocusTarget::Icon(index), "right") => {
+                self.focus_appearance_target(FocusTarget::Icon((index + 1).min(PRESET_ICONS.len() - 1)), true, window, cx);
+                true
+            }
+            (FocusTarget::Icon(_), "home") => {
+                self.focus_appearance_target(FocusTarget::Icon(0), true, window, cx);
+                true
+            }
+            (FocusTarget::Icon(_), "end") => {
+                self.focus_appearance_target(FocusTarget::Icon(PRESET_ICONS.len() - 1), true, window, cx);
+                true
+            }
+            (FocusTarget::Icon(index), "up") => {
+                self.focus_appearance_target(FocusTarget::Color(index.min(PRESET_COLORS.len() - 1)), true, window, cx);
+                true
+            }
+            (FocusTarget::Icon(index), "enter" | "space") => {
+                self.focus_appearance_target(FocusTarget::Icon(index), true, window, cx);
+                true
+            }
+            (FocusTarget::MoreIcons, "enter" | "space") => {
+                self.toggle_appearance_icons(false, window, cx);
+                true
+            }
+            (FocusTarget::MoreIcons, "down") => {
+                if !self.appearance_editor.expanded_icons {
+                    self.toggle_appearance_icons(false, window, cx);
+                }
+                self.focus_appearance_target(FocusTarget::IconSearch, true, window, cx);
+                true
+            }
+            (FocusTarget::Reset, "enter" | "space") => {
+                if self.appearance_reset_enabled() {
+                    self.reset_appearance_editor_draft(window, cx);
+                }
+                true
+            }
+            (FocusTarget::Cancel, "enter" | "space") => {
+                self.close_modal_editor(window, cx);
+                true
+            }
+            (FocusTarget::Save, "enter" | "space") => {
+                self.save_appearance_editor(window, cx);
+                true
+            }
+            _ => false,
         }
     }
 
-    /// The pointer in the flyout keeps it and its item open, as the content is inside the item's element.
-    fn appearance_panel_hover(&mut self, level: usize, cx: &mut Context<Self>) {
-        let Some(menu) = self.context_menu.as_mut() else { return };
-        let Some(parent) = menu.levels.get(level).and_then(|open| open.parent) else { return };
-        if menu.submenu_timer.is_some() || menu.levels[level - 1].focused != Some(parent) {
-            menu.submenu_timer = None;
-            menu.levels[level - 1].focused = Some(parent);
-            cx.notify();
+    fn current_appearance_focus(&self, window: &Window) -> FocusTarget {
+        if self.appearance_editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+            return FocusTarget::Name;
         }
+        if self.icon_select.search_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+            return FocusTarget::IconSearch;
+        }
+        if self.icon_select.grid_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+            return FocusTarget::IconGrid;
+        }
+        self.appearance_editor.focused
     }
 
-    /// `AppearanceCombinedPanel` at level `level` of the menu: the rows, then below a divider the icon search while More
-    /// Icons is expanded.
-    pub(super) fn appearance_panel(&self, menu: &ContextMenu, level: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(appearance) = self.appearance.as_ref() else { return div().into_any_element() };
-        let open = &menu.levels[level];
-        let high_contrast = self.theme.kind.is_high_contrast();
-        let border = self.theme.color("menu.border").or(self.theme.color("contrastBorder").filter(|_| high_contrast));
-        let keyboard_focus = menu.keyboard_navigation;
-        let color_row: Vec<_> = (0..Row::Color.len()).map(|index| self.appearance_choice(appearance, Row::Color, index, keyboard_focus, cx)).collect();
-        let icon_row: Vec<_> = (0..Row::Icon.len()).map(|index| self.appearance_choice(appearance, Row::Icon, index, keyboard_focus, cx)).collect();
-        let row = || div().flex().items_center().gap(px(GAP)).mx(px(PADDING));
-        let section = appearance.expanded.then(|| {
-            let picker = self.icon_select.picker.as_ref().filter(|picker| matches!(picker.target, IconTarget::Appearance(_)));
-            let divider = div().my(px(GAP)).h(px(1.)).bg(self.color("menu.separatorBackground"));
-            let icons = picker.map(|picker| {
-                let viewport_height = f32::from(window.viewport_size().height);
-                // IconSelectBox's `margin: 10px 15px`, pulled 6px up and 11px out to the panel's padding.
-                div().mt(px(PADDING)).mb(px(10.)).mx(px(PADDING)).flex().flex_col().child(self.icon_select_search(window, cx)).child(self.icon_grid(picker, icon_grid(), icon_grid_height(viewport_height), window, cx))
-            });
-            // A flex column: block layout would collapse the divider's bottom margin into the search's top one.
-            div().flex().flex_col().child(divider).children(icons)
-        });
-        let panel = div()
-            .id(("appearance-panel", level))
-            .debug_selector(|| "appearance-panel".into())
-            .absolute()
-            .left(open.origin.x)
-            .top(open.origin.y)
-            .w(px(PANEL_WIDTH))
-            .py(px(PADDING))
-            .rounded(px(RADIUS))
+    pub(super) fn appearance_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let header = ModalHeader { icon: "", title: "Edit Terminal Tab", json_title: "", json_command: "", json_args: Vec::new(), resource: None, args: Vec::new() };
+        let part_focus = self.appearance_editor.part_focus.clone().expect("the appearance editor is open");
+        self.modal_editor_part(header, &part_focus, window, cx, |workbench, _, _, window, cx| workbench.appearance_editor_part(window, cx).1)
+    }
+
+    pub(super) fn appearance_editor_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (FocusHandle, AnyElement) {
+        let focus = self.appearance_editor.focus.clone().expect("the appearance editor is open");
+        let part_focus = self.appearance_editor.part_focus.clone().expect("the appearance editor is open");
+        let body = self.appearance_editor_body(window, cx);
+        let footer = self.appearance_editor_footer(window, cx);
+        let root = div()
+            .id("appearance-editor")
+            .debug_selector(|| "appearance-editor".into())
+            .track_focus(&focus)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .line_height(px(16.))
+            .text_color(self.color("foreground"))
+            .child(self.scrollable("appearance-editor-scroll", Some(&self.appearance_editor.scroll), body, cx).flex_1().min_h_0())
+            .child(footer)
+            .into_any_element();
+        (part_focus, root)
+    }
+
+    fn appearance_editor_body(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let default_icon = self.setting("terminal.integrated.tabs.defaultIcon");
+        let default_icon = default_icon.as_str().unwrap_or("terminal");
+        let preview_icon = self.appearance_editor.draft_icon.as_str().unwrap_or(default_icon);
+        let preview_color = self.appearance_editor.draft_color.as_str().map(|id| self.color(id)).unwrap_or_else(|| self.color("foreground"));
+        let name_focused = self.appearance_editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let input_border = if name_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+        let placeholder = if self.appearance_editor.same_name {
+            localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#terminalNamePlaceholder"), "Terminal name")
+        } else {
+            localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#terminalMixedNames"), "Multiple names")
+        };
+
+        let name_field = div()
+            .id("appearance-editor-name-field")
+            .debug_selector(|| "appearance-editor-name".into())
+            .h(px(26.))
+            .rounded(px(CHOICE_RADIUS))
+            .flex()
+            .items_center()
             .border_1()
-            .border_color(border.unwrap_or_default())
-            .text_color(self.foreground_or("menu.foreground"))
-            .occlude()
-            .when(high_contrast, |panel| panel.bg(self.color("menu.background")))
-            .when(!high_contrast, |panel| {
-                // --vscode-shadow-lg, as the menu's.
-                panel.child(self.frosted_glass("menu.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
-            })
-            .on_mouse_move(cx.listener(move |workbench, _: &gpui::MouseMoveEvent, _, cx| workbench.appearance_panel_hover(level, cx)))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(row().mb(px(GAP)).children(color_row))
-            .child(row().children(icon_row))
-            .children(section);
-        panel.into_any_element()
-    }
+            .border_color(input_border)
+            .bg(self.color("input.background"))
+            .child(div().w(px(24.)).h(px(24.)).flex_none().flex().items_center().justify_center().child(self.icon(preview_icon, 16., 16., preview_color)))
+            .child(div().flex().flex_1().min_w_0().h_full().pl(px(4.)).pr(px(6.)).child(self.input_text(InputId::AppearanceName, InputLook { password: false, placeholder: Some(placeholder.into_owned()), focused: name_focused }, cx)));
 
-    /// One 32px choice: a swatch, a preset icon, Reset to Default (`circle-slash`) or More Icons (`ellipsis`), the
-    /// checked one with its marker, the focused one filled and outlined while the keyboard moves.
-    fn appearance_choice(&self, appearance: &Appearance, row: Row, index: usize, keyboard_focus: bool, cx: &mut Context<Self>) -> AnyElement {
-        let foreground = self.foreground_or("menu.foreground");
-        let content = match (row, index) {
-            (_, RESET) => self.icon("circle-slash", CHOICE, 16., foreground),
-            (Row::Icon, MORE) => self.icon("ellipsis", CHOICE, 16., foreground),
-            (Row::Icon, index) => self.icon(PRESET_ICONS[index], CHOICE, 16., foreground),
-            (Row::Color, index) => {
-                let ink = self.theme.color("menu.border").unwrap_or(self.color("descriptionForeground"));
-                let swatch = div().size(px(SWATCH)).rounded_full().border_1().border_color(ink).bg(self.color(PRESET_COLORS[index].0));
-                div().size(px(CHOICE)).flex().items_center().justify_center().child(swatch)
+        let name_section = div()
+            .flex()
+            .flex_col()
+            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#name"), "Name").into_owned()))
+            .child(name_field);
+
+        let keyboard_focus = self.appearance_editor.keyboard_focus;
+        let color_row: Vec<_> = (0..PRESET_COLORS.len()).map(|index| self.appearance_editor_choice(Row::Color, index, keyboard_focus, cx)).collect();
+        let color_section = div()
+            .flex()
+            .flex_col()
+            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#color"), "Color").into_owned()))
+            .child(div().flex().items_center().justify_between().gap(px(GAP)).children(color_row));
+
+        let more_focused = keyboard_focus && self.appearance_editor.focused == FocusTarget::MoreIcons;
+        let chevron = if self.appearance_editor.expanded_icons { "chevron-up" } else { "chevron-down" };
+        let foreground = self.color("foreground");
+        let more_button = div()
+            .id("appearance-more-icons")
+            .debug_selector(|| "appearance-more-icons".into())
+            .h(px(24.))
+            .px(px(4.))
+            .rounded(px(CHOICE_RADIUS))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .when(more_focused, |button| button.border_1().border_color(self.color("focusBorder")))
+            .child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#moreIcons"), "More Icons").into_owned())
+            .child(self.icon(chevron, 16., 16., foreground))
+            .on_click(cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.toggle_appearance_icons(true, window, cx)));
+
+        let icon_header = div()
+            .mb(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#icon"), "Icon").into_owned()))
+            .child(more_button);
+
+        let icon_content = match self.appearance_editor.expanded_icons {
+            false => {
+                let icon_row: Vec<_> = (0..PRESET_ICONS.len()).map(|index| self.appearance_editor_choice(Row::Icon, index, keyboard_focus, cx)).collect();
+                div().flex().items_center().justify_between().gap(px(GAP)).children(icon_row).into_any_element()
+            }
+            true => {
+                let picker = self.icon_select.picker.as_ref().filter(|picker| matches!(picker.target, IconTarget::AppearanceEditor));
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(picker.map(|picker| {
+                        div().flex().flex_col().child(self.icon_select_search(window, cx)).child(div().mx(px(-15.)).child(self.icon_grid(picker, icon_grid(), ICON_GRID_HEIGHT, window, cx)))
+                    }))
+                    .into_any_element()
             }
         };
-        let checked = self.appearance_checked(appearance.terminal, row, index);
-        let focused = keyboard_focus && appearance.focused == Some((row, index));
+
+        let icon_section = div().mt(px(12.)).flex().flex_col().child(icon_header).child(icon_content);
+
+        div()
+            .id("appearance-editor-body")
+            .pt(px(4.))
+            .pb(px(16.))
+            .px(px(FORM_PADDING))
+            .flex()
+            .flex_col()
+            .child(name_section)
+            .child(div().mt(px(12.)).flex().flex_col().child(color_section).child(icon_section))
+    }
+
+    fn appearance_editor_choice(&self, row: Row, index: usize, keyboard_focus: bool, cx: &mut Context<Self>) -> AnyElement {
+        let foreground = self.color("foreground");
+        let content = match row {
+            Row::Color => {
+                let ink = self.theme.color("menu.border").unwrap_or(self.color("descriptionForeground"));
+                let swatch = div().size(px(SWATCH)).rounded_full().border_1().border_color(ink).bg(self.color(PRESET_COLORS[index].0));
+                // appearanceCustomizationWidget.ts `createChoice` defaults the hover to the color label.
+                let hover = self.hover_target(("appearance-color-hover", index), HoverContent::Text(preset_color_label(index)), HoverOptions::action_item());
+                div().size(px(CHOICE)).flex().items_center().justify_center().child(swatch).child(hover)
+            }
+            Row::Icon => self.icon(PRESET_ICONS[index], CHOICE, 16., foreground),
+        };
+        let checked = match row {
+            Row::Color => self.appearance_editor.draft_color.as_str() == Some(PRESET_COLORS[index].0),
+            Row::Icon => self.appearance_editor.draft_icon.as_str() == Some(PRESET_ICONS[index]),
+        };
+        let target = match row {
+            Row::Color => FocusTarget::Color(index),
+            Row::Icon => FocusTarget::Icon(index),
+        };
+        let focused = keyboard_focus && self.appearance_editor.focused == target;
         let hover = self.color("toolbar.hoverBackground");
+        let active_bg = self.color("inputOption.activeBackground");
+        let active_border = self.color("inputOption.activeBorder");
         let focus_border = self.color("focusBorder");
         content
             .id((if row == Row::Color { "appearance-color" } else { "appearance-icon" }, index))
@@ -469,13 +833,73 @@ impl Workbench {
             .flex_none()
             .rounded(px(CHOICE_RADIUS))
             .cursor_pointer()
+            .when(checked, |choice| choice.bg(active_bg).border_1().border_color(active_border))
             .hover(|choice| choice.bg(hover))
             .when(focused, |choice| {
-                // `:focus-visible`: the fill, and the outline just outside the target.
-                choice.bg(self.color("list.inactiveSelectionBackground")).child(div().absolute().top(px(-1.)).left(px(-1.)).size(px(CHOICE + 2.)).rounded(px(CHOICE_RADIUS + 1.)).border_1().border_color(focus_border))
+                choice.child(div().absolute().top(px(-1.)).left(px(-1.)).size(px(CHOICE + 2.)).rounded(px(CHOICE_RADIUS + 1.)).border_1().border_color(focus_border))
             })
-            .when(checked, |choice| choice.child(current_marker(self.color("inputOption.activeBorder"))))
-            .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| workbench.activate_appearance_choice(row, index, true, window, cx)))
+            .when(checked, |choice| choice.child(current_marker(foreground)))
+            .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| workbench.focus_appearance_target(target, false, window, cx)))
             .into_any_element()
     }
+
+    fn appearance_editor_footer(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let reset_enabled = self.appearance_reset_enabled();
+        let reset = self.appearance_editor_button("appearance-editor-reset", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#resetToDefault"), "Reset to Default").into_owned(), false, reset_enabled, FocusTarget::Reset, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.reset_appearance_editor_draft(window, cx)));
+        let cancel = self.appearance_editor_button("appearance-editor-cancel", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#cancel"), "Cancel").into_owned(), false, true, FocusTarget::Cancel, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.close_modal_editor(window, cx)));
+        let save = self.appearance_editor_button("appearance-editor-save", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditor#appearanceEditor.save"), "Save").into_owned(), true, true, FocusTarget::Save, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.save_appearance_editor(window, cx)));
+        let mut footer = div().flex_none().px(px(FORM_PADDING)).pb(px(FORM_PADDING)).flex().items_center().justify_end().gap(px(8.)).child(reset);
+        if cfg!(target_os = "windows") {
+            footer = footer.child(save).child(cancel);
+        } else {
+            footer = footer.child(cancel).child(save);
+        }
+        footer
+    }
+
+    fn appearance_editor_button(
+        &self,
+        id: &'static str,
+        label: String,
+        primary: bool,
+        enabled: bool,
+        target: FocusTarget,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        let (bg_key, fg_key, hover_key) = match primary {
+            true => ("button.background", "button.foreground", "button.hoverBackground"),
+            false => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
+        };
+        let border = self.theme.color(if primary { "button.border" } else { "button.secondaryBorder" }).unwrap_or_default();
+        let focused = self.appearance_editor.keyboard_focus && self.appearance_editor.focused == target;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .px(px(12.))
+            .py(px(4.))
+            .rounded(px(CHOICE_RADIUS))
+            .bg(self.color(bg_key))
+            .text_color(self.color(fg_key))
+            .border_1()
+            .border_color(if focused { self.color("focusBorder") } else { border })
+            .when(enabled, |button| button.cursor_pointer().hover(|button| button.bg(self.color(hover_key))).on_click(on_click))
+            .when(!enabled, |button| button.opacity(0.4).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(label)
+            .into_any_element()
+    }
+}
+
+fn same_tab_group(a: FocusTarget, b: FocusTarget) -> bool {
+    matches!(
+        (a, b),
+        (FocusTarget::Name, FocusTarget::Name)
+            | (FocusTarget::Color(_), FocusTarget::Color(_))
+            | (FocusTarget::Icon(_), FocusTarget::Icon(_))
+            | (FocusTarget::MoreIcons, FocusTarget::MoreIcons)
+            | (FocusTarget::IconSearch, FocusTarget::IconSearch)
+            | (FocusTarget::IconGrid, FocusTarget::IconGrid)
+            | (FocusTarget::Reset, FocusTarget::Reset)
+            | (FocusTarget::Cancel, FocusTarget::Cancel)
+            | (FocusTarget::Save, FocusTarget::Save)
+    )
 }

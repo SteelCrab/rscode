@@ -84,6 +84,44 @@ fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAp
     let _ = std::fs::remove_dir_all(settings);
 }
 
+/// simpleFileDialog.test.ts: typing in the create-folder prompt continues in the file picker, at the same caret.
+#[gpui::test]
+fn simple_file_dialog_keeps_edits_typed_at_the_create_folder_prompt(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("code-gpui-simple-dialog-create-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, cx) = workbench(&dir.join("settings"), cx);
+    let dialog = FileDialog { folders: true, default_path: Some(dir.clone()), ..FileDialog::default() };
+    let picked = workbench.update(cx, |workbench, cx| workbench.show_open_dialog(dialog, cx));
+    cx.run_until_parked();
+    type_text(&workbench, cx, "missing");
+    accept(&workbench, cx);
+    let (value, title, selection) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the create folder prompt");
+        (input.input_box.value.clone(), input.title.clone(), input.input_box.selected_range())
+    });
+    assert_eq!(title.as_deref(), Some("The folder missing does not exist. Would you like to create it?"));
+    assert!(value.ends_with("missing"), "{value}");
+    assert_eq!(selection, value.chars().count()..value.chars().count());
+    let at = value.chars().count() - "missing".chars().count();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.with_current_quick_input(window, cx, |input| {
+            input.input_box.select(at, at);
+            input.edit_input(|input_box| input_box.insert(None, "X"));
+        });
+    });
+    cx.run_until_parked();
+    let (value, selection, title) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the file picker");
+        (input.input_box.value.clone(), input.input_box.selected_range(), input.title.clone())
+    });
+    assert_eq!(title, None, "the prompt is gone");
+    assert!(value.ends_with("Xmissing"), "{value}");
+    assert_eq!(selection, at + 1..at + 1);
+    drop(picked);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// simpleFileDialog.test.ts "folder pickers stay single-select so folder rows navigate".
 #[gpui::test]
 #[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]

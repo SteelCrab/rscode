@@ -348,7 +348,7 @@ impl Workbench {
                     .text_color(if light { rgb(0x000000) } else { rgb(0xffffff) })
                     .child(self.icon("color-mode", 14., 14., if light { rgb(0x000000).into() } else { rgb(0xffffff).into() }))
                     .child(div().mx(px(5.)).child(picker.presentation_label().to_owned()))
-                    .child(self.hover_target("picked-color-title", super::hover::HoverContent::Text("Click to toggle color options (rgb/hsl/hex)".into()), super::hover::HoverOptions::mouse()))
+                    .child(self.hover_target("picked-color-title", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/editor/contrib/colorPicker/browser/colorPickerParts/colorPickerHeader#clickToToggleColorOptions"), "Click to toggle color options (rgb/hsl/hex)").into_owned()), super::hover::HoverOptions::mouse()))
                     .on_click(cx.listener(|workbench, _, _, cx| workbench.select_next_color_presentation(cx))),
             )
             .child(

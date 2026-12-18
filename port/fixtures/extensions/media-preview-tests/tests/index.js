@@ -1,4 +1,4 @@
-// Media preview checks run by `FIXTURE=media-preview-tests port/tools/webview-check`: the built-in image, video and
+// Media preview checks run by `FIXTURE=media-preview-tests port/tools/extensions/webview-check`: the built-in image, video and
 // audio previews open in place of the text editor, as mediaPreview.contribution.ts registers them.
 const assert = require('assert');
 const vscode = require('vscode');

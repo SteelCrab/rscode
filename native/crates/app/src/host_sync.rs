@@ -162,18 +162,13 @@ impl HostSync {
     /// and editor delta, the options that changed, then the tab model. `options` are a text editor's
     /// `ITextEditorConfiguration` as the workbench draws it (`options`); `readonly` is `isDocumentReadonly`, asked of added documents only.
     pub fn send_changes(&mut self, group: &EditorGroup, options: &dyn Fn(&OpenEditor) -> Value, readonly: &dyn Fn(&OpenEditor) -> bool) {
-        let open: Vec<&OpenEditor> = group.all_editors().filter(|editor| self.is_document(editor)).collect();
-        let mut added: Vec<&OpenEditor> = open.iter().copied().filter(|editor| !self.documents.iter().any(|(uri, _)| *uri == editor.document().uri_string())).collect();
+        let open: Vec<(&OpenEditor, String)> = group.all_editors().filter(|editor| self.is_document(editor)).map(|editor| (editor, editor.document().uri_string())).collect();
+        let known: HashSet<&str> = self.documents.iter().map(|(uri, _)| uri.as_str()).collect();
         // Editors of one model in several groups are one document.
-        let mut seen = Vec::new();
-        added.retain(|editor| {
-            let uri = editor.document().uri_string();
-            let new = !seen.contains(&uri);
-            seen.push(uri);
-            new
-        });
-        let removed: Vec<(String, Value)> =
-            self.documents.iter().filter(|(uri, _)| !open.iter().any(|editor| editor.document().uri_string() == *uri)).cloned().collect();
+        let mut seen = HashSet::new();
+        let added: Vec<&OpenEditor> = open.iter().filter(|(_, uri)| !known.contains(uri.as_str()) && seen.insert(uri.as_str())).map(|(editor, _)| *editor).collect();
+        let open_uris: HashSet<&str> = open.iter().map(|(_, uri)| uri.as_str()).collect();
+        let removed: Vec<(String, Value)> = self.documents.iter().filter(|(uri, _)| !open_uris.contains(uri.as_str())).cloned().collect();
         for editor in &added {
             for event in [format!("onLanguage:{}", editor.document().language_id), "onLanguage".to_string()] {
                 // `activate_by_event`, inlined: `is_text` still borrows `self.webview_tabs`.
@@ -338,6 +333,12 @@ impl HostSync {
 
     /// The text of `editor`, shown or a model without an editor, changed: the change, then the dirty state and tabs when it flipped, the tabs also for an untitled model.
     pub fn send_model_change(&mut self, group: &EditorGroup, editor: &OpenEditor, change: &ContentChanged) {
+        if editor.document().too_large_for_syncing {
+            if editor.is_dirty() != change.was_dirty || editor.document().scheme == "untitled" {
+                self.send_tabs(group);
+            }
+            return;
+        }
         let document = &editor.document();
         let uri = document.uri();
         let changes: Vec<Value> = change
@@ -384,7 +385,7 @@ impl HostSync {
         let was_dirty = model.dirty;
         let event = model.cell_content_changed(index);
         let uri = model.uri.clone();
-        self.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ exthost::rpc::WITH_BUFFERS_KEY: event }), json!(true), Value::Null]);
+        self.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ exthost::rpc::WITH_BUFFERS_KEY: event }), json!(true), exthost::rpc::undefined()]);
         if !was_dirty {
             self.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![uri, json!(true)]);
         }
@@ -394,6 +395,9 @@ impl HostSync {
     pub fn send_saved(&mut self, group: &EditorGroup, editor: &OpenEditor, was_dirty: bool) {
         if was_dirty {
             self.send_dirty_state(group, editor, false);
+        }
+        if editor.document().too_large_for_syncing {
+            return;
         }
         self.send("ExtHostDocuments", "$acceptModelSaved", vec![editor.document().uri()]);
     }
@@ -407,7 +411,7 @@ impl HostSync {
     /// mainThreadDocuments.ts `_updateReadonlyState` of each document the host has: `$acceptReadonlyStateChanged`
     /// where `readonly` (`isDocumentReadonly`) differs from what the host was told.
     pub fn send_readonly_states(&mut self, group: &EditorGroup, readonly: &dyn Fn(&OpenEditor) -> bool) {
-        for editor in group.all_editors() {
+        for editor in group.all_editors().filter(|editor| !editor.document().too_large_for_syncing) {
             let uri = editor.document().uri_string();
             let is_readonly = readonly(editor);
             if is_readonly == self.readonly_documents.contains(&uri) {
@@ -424,6 +428,9 @@ impl HostSync {
 
     /// The dirty state of `editor` flipped without a text change, then the tabs that show it.
     pub fn send_dirty_state(&mut self, group: &EditorGroup, editor: &OpenEditor, dirty: bool) {
+        if editor.document().too_large_for_syncing {
+            return self.send_tabs(group);
+        }
         self.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![editor.document().uri(), json!(dirty)]);
         self.send_tabs(group);
     }
@@ -678,10 +685,11 @@ impl HostSync {
 /// The Welcome page resolves no text model either (welcome_page.rs `is_getting_started_page`); the Editor Playground,
 /// whose resource `WalkThroughInput.resolve` does resolve, stays.
 fn is_entry(editor: &OpenEditor) -> bool {
-    matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || crate::workbench::welcome_page::is_getting_started_page(&editor.document()) || editor.document().open_error.is_some()
+    editor.document().too_large_for_syncing || matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || crate::workbench::welcome_page::is_getting_started_page(&editor.document()) || editor.document().open_error.is_some()
 }
+/// An editor the host has no `TextEditor` for: a comment input, or a model over the sync limit.
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
-    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME
+    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.document().too_large_for_syncing
 }
 
 pub fn snapshot_id(editor: &OpenEditor) -> String {
@@ -914,6 +922,7 @@ mod tests {
             word_pattern: None,
             block_comment: None,
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
             tokens: Default::default(),
         }
@@ -1006,6 +1015,46 @@ mod tests {
         // Its tab reaches the host (mainThreadEditorTabs.ts), its document and its editor do not, so no language
         // activation and no delta are sent either.
         assert_eq!(methods, ["$acceptTabOperation"]);
+    }
+
+    /// model.ts `shouldSynchronizeModel`: a model over the sync limit never reaches the host, nor its editor, its
+    /// cursor, saves or dirty state; its tab still does.
+    #[test]
+    fn a_model_over_the_sync_limit_stays_out_of_the_host() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        group.open(TextDocument { too_large_for_syncing: true, ..document("/w/huge.log", "log") }, false);
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1), &|_| false);
+        let methods: Vec<_> = drain(&receiver).iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptTabOperation"]);
+        assert!(!sync.has_document(group.active().unwrap()));
+        sync.send_selection(group.active().unwrap(), "keyboard");
+        sync.send_saved(&group, group.active().unwrap(), false);
+        assert!(drain(&receiver).is_empty());
+
+        let change = group.active_mut().unwrap().type_text("!").unwrap();
+        sync.send_model_change(&group, group.active().unwrap(), &change);
+        let sent = drain(&receiver);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, "$acceptTabOperation");
+        assert_eq!(sent[0].args[0]["tabDto"]["isDirty"], true);
+
+        // A small file opened beside it is synced as before.
+        group.open(document("/w/small.log", "log"), false);
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1), &|_| false);
+        let sent = drain(&receiver);
+        let delta = &sent.iter().find(|message| message.method == "$acceptDocumentsAndEditorsDelta").unwrap().args[0];
+        assert_eq!(delta["addedDocuments"].as_array().unwrap().len(), 1);
+        assert_eq!(delta["addedDocuments"][0]["uri"]["path"], "/w/small.log");
+    }
+
+    #[test]
+    fn the_sync_limit_is_50_mb_of_utf16_units() {
+        assert!(!crate::editor::too_large_for_syncing(&"a".repeat(50 * 1024 * 1024)));
+        assert!(crate::editor::too_large_for_syncing(&"a".repeat(50 * 1024 * 1024 + 1)));
+        // 3 UTF-8 bytes, one UTF-16 unit each: 60 MB of bytes, 20 M units.
+        assert!(!crate::editor::too_large_for_syncing(&"日".repeat(20 * 1024 * 1024)));
     }
 
     #[test]
@@ -1104,7 +1153,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("code-gpui-live-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::write(folder.join("src/main.ts"), "export const answer = 42;\n").unwrap();
-        // Built extensions, as main.rs reads them; port/tools/pixel-check points this at the reference checkout.
+        // Built extensions, as main.rs reads them; port/tools/ui/pixel-check points this at the reference checkout.
         let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
         let extensions = scan_builtin_extensions(&extensions_dir).unwrap();
         let user_data = folder.join(".user-data");

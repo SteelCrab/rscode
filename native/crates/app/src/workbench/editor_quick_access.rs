@@ -90,7 +90,7 @@ impl Workbench {
         }
         // `noResultsPick`.
         if accepts.is_empty() {
-            entries.push(Entry::Item(Item { handle: 0, label: "No matching editors".into(), ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorQuickAccess#noViewResults"), "No matching editors").into_owned(), ..Item::default() }));
             accepts.push(Accept::Nothing);
         }
         (entries, accepts)
@@ -117,7 +117,7 @@ impl Workbench {
                     _ => self.untitled_description(editor),
                 };
                 let file_icon = matches!(editor.document().scheme.as_str(), "file" | "untitled").then(|| editor.document().path.clone());
-                let close = Button { handle: 0, codicon: Some(if dirty { "close-dirty" } else { "close" }.into()), tooltip: Some("Close Editor".into()), always_visible: dirty, ..Button::default() };
+                let close = Button { handle: 0, codicon: Some(if dirty { "close-dirty" } else { "close" }.into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorQuickAccess#closeEditor"), "Close Editor").into_owned()), always_visible: dirty, ..Button::default() };
                 let item = Item { label: self.editor_name(editor), description, file_icon, italic: editor.preview, buttons: vec![close], ..Item::default() };
                 picks.push(EditorPick { group, model_id: editor.model_id, item });
             }
@@ -131,8 +131,8 @@ impl Workbench {
         let part = self.part_of_group(group).unwrap_or(super::editor_groups::MAIN_PART);
         let index = self.part_groups(part).iter().position(|candidate| *candidate == group).unwrap_or(0) + 1;
         match self.auxiliary_windows.part_ids().position(|candidate| candidate == part) {
-            Some(window) => format!("Window {}: Group {index}", window + 2),
-            None => format!("Group {index}"),
+            Some(window) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorGroupView#groupLabelLong", "{0}: Group {1}", &[&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorParts#groupLabel", "Window {0}", &[&(window + 2).to_string()]), &index.to_string()]),
+            None => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorGroupView#groupLabel", "Group {0}", &[&index.to_string()]),
         }
     }
 

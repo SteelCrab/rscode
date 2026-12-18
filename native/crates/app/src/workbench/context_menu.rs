@@ -10,7 +10,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use super::{Workbench, appearance_customization};
+use super::Workbench;
 use crate::keybindings;
 use crate::menus::{MenuAction, MenuId, menu_actions, mnemonic_menu_label};
 
@@ -47,8 +47,6 @@ pub(super) struct MenuLevel {
     pub(super) width: f32,
     pub(super) focused: Option<usize>,
     pub(super) parent: Option<usize>,
-    /// The level is the appearance panel (`MenuContentAction` content), not a menu of `actions`.
-    pub(super) content: bool,
 }
 
 pub struct ContextMenu {
@@ -93,34 +91,40 @@ pub struct ContextMenu {
     _window_deactivated: Subscription,
 }
 
+impl ContextMenu {
+    fn action(&self, level: usize, index: usize) -> Option<&MenuAction> {
+        self.levels.get(level)?.actions.get(index)
+    }
+}
+
 impl Workbench {
     /// `showContextMenu`: the menu's items whose `when` holds in the current context, anchored below `anchor`.
     /// Focus returns to the element focused before, when the menu hides.
-    pub(super) fn show_context_menu(&mut self, menu: MenuId, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_context_menu(&mut self, menu: MenuId, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = menu_actions(&self.menus, menu, context);
         self.show_context_menu_actions(actions, context, anchor, args, window, cx);
     }
 
-    pub(super) fn show_context_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_context_menu_actions(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::Before, window, cx);
     }
 
     /// `keybinding_commands` maps an item's command to the command whose keybinding it shows, as compositeBar.ts's
     /// pin toggles carry their view container's id.
     #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context, anchor and arguments")]
-    pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, args, LayoutAnchorPosition::Before, window, cx);
     }
 
     /// A toolbar's dropdown with `AnchorAlignment.RIGHT`: the menu's right edge at the button's.
-    pub(super) fn show_dropdown_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_dropdown_menu_actions(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::After, window, cx);
     }
 
     /// `horizontal` is contextview.ts's horizontal anchor position: `Before` aligns the menu's left edge with the
     /// anchor's (`AnchorAlignment.LEFT`), `After` its right edge.
     #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context and anchor, and the alignment")]
-    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
         if actions.is_empty() {
             return;
         }
@@ -154,7 +158,7 @@ impl Workbench {
         self.editor_groups.title_menu_group = None;
         self.keybindings_editor.more_menu_open = false;
         self.context_menu = Some(ContextMenu {
-            levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None, content: false }],
+            levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None }],
             keybindings,
             submenu_timer: None,
             keyboard_navigation: false,
@@ -182,7 +186,7 @@ impl Workbench {
     /// focused while the pointer is on it (`highlightDefault`), `description` after its label.
     #[allow(clippy::too_many_arguments, reason = "the entries, the description, the button, the anchor, the arguments")]
     pub(super) fn show_add_tab_context_menu(&mut self, actions: Vec<MenuAction>, description: Option<&'static str>, button: Bounds<Pixels>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_actions(actions, &HashMap::new(), anchor, args, window, cx);
+        self.show_context_menu_actions(actions, &Default::default(), anchor, args, window, cx);
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.add_tab_button = Some(button);
         menu.first_description = description;
@@ -195,7 +199,7 @@ impl Workbench {
 
     /// review.css `.comment-reaction-picker-menu`: the emoji neither need a general menu's 160px nor room for checks
     /// and keybindings, so each label has 8px each side, centered.
-    pub(super) fn show_reaction_picker_menu(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_reaction_picker_menu(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_actions(actions, context, anchor, Vec::new(), window, cx);
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.reaction_picker = true;
@@ -220,7 +224,7 @@ impl Workbench {
         }
     }
 
-    fn collect_menu_keybindings(&self, actions: &[MenuAction], keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, keybindings: &mut HashMap<String, String>) {
+    fn collect_menu_keybindings(&self, actions: &[MenuAction], keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, keybindings: &mut HashMap<String, String>) {
         for action in actions {
             match action {
                 MenuAction::Command { id, alt, .. } => {
@@ -247,18 +251,15 @@ impl Workbench {
         if menu.levels.get(level + 1).is_some_and(|open| open.parent == Some(index)) {
             menu.levels.truncate(level + 2);
             let submenu = &mut menu.levels[level + 1];
-            if select_first && submenu.content {
-                self.focus_appearance_start();
-            } else if select_first && submenu.focused.is_none() {
+            if select_first && submenu.focused.is_none() {
                 submenu.focused = focus_next(&submenu.actions, submenu.actions.len() - 1);
             }
             cx.notify();
             return;
         }
         let parent = &menu.levels[level];
-        let (actions, size, content) = match &parent.actions[index] {
-            MenuAction::Submenu { actions, .. } => (actions.clone(), Size { width: menu_width(actions, &menu.keybindings, window), height: menu_height(actions) }, false),
-            action if appearance_customization::is_item(action) => (Vec::new(), Size { width: appearance_customization::PANEL_WIDTH, height: appearance_customization::COLLAPSED_HEIGHT }, true),
+        let (actions, size) = match &parent.actions[index] {
+            MenuAction::Submenu { actions, .. } => (actions.clone(), Size { width: menu_width(actions, &menu.keybindings, window), height: menu_height(actions) }),
             _ => return,
         };
         let item_top: f32 = parent.actions[..index].iter().map(row_height).sum();
@@ -270,12 +271,9 @@ impl Workbench {
         let viewport = window.viewport_size();
         let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
         let origin = submenu_layout(viewport, size, entry);
-        let focused = if select_first && !content { focus_next(&actions, actions.len() - 1) } else { None };
+        let focused = if select_first { focus_next(&actions, actions.len() - 1) } else { None };
         menu.levels.truncate(level + 1);
-        menu.levels.push(MenuLevel { actions, origin, width: size.width, focused, parent: Some(index), content });
-        if content {
-            self.open_appearance_flyout(select_first);
-        }
+        menu.levels.push(MenuLevel { actions, origin, width: size.width, focused, parent: Some(index) });
         cx.notify();
     }
 
@@ -284,6 +282,10 @@ impl Workbench {
     /// pointer went back to its item.
     fn context_menu_hover(&mut self, level: usize, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_mut() else { return };
+        // A row of the last frame whose submenu closed or changed since.
+        if index.is_some_and(|index| menu.action(level, index).is_none()) {
+            return;
+        }
         menu.keyboard_navigation = false;
         for (at, open) in menu.levels.iter_mut().enumerate() {
             if at >= level {
@@ -318,7 +320,7 @@ impl Workbench {
 
     /// A menu beside `anchor` (`AnchorAxisAlignment.HORIZONTAL`, `AnchorAlignment.RIGHT`): right of it, top aligned
     /// with it, or bottom aligned where it does not fit below, as the activity bar's global activity menus open.
-    pub(super) fn show_context_menu_beside(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_context_menu_beside(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_actions(actions, context, anchor, Vec::new(), window, cx);
         let Some(menu) = self.context_menu.as_mut() else { return };
         let root = &mut menu.levels[0];
@@ -327,24 +329,12 @@ impl Workbench {
         root.origin = layout2d_beside(viewport, Size { width: root.width, height: menu_height(&root.actions) }, anchor_rect(anchor));
     }
 
-    /// appearanceCustomization.ts `showPanel`: the appearance panel on its own in a context view at `anchor`, a menu
-    /// whose only level is the panel.
-    pub(super) fn show_appearance_context_view(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_actions(vec![appearance_customization::item()], &HashMap::new(), anchor, Vec::new(), window, cx);
-        let Some(menu) = self.context_menu.as_mut() else { return };
-        let viewport = window.viewport_size();
-        let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
-        let size = Size { width: appearance_customization::PANEL_WIDTH, height: appearance_customization::COLLAPSED_HEIGHT };
-        let origin = layout2d(viewport, size, anchor_rect(anchor), LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
-        menu.levels[0] = MenuLevel { actions: Vec::new(), origin, width: size.width, focused: None, parent: None, content: true };
-    }
-
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
         self.extensions_viewlet.menu_store = None;
+        self.appearance_editor.menu_terminal = None;
         self.webview_context_menu_hidden();
-        self.close_appearance();
         // The appearance panel's icon search takes the focus inside the menu.
         if menu.focus.contains_focused(window, cx) {
             match &menu.focus_to_return {
@@ -376,9 +366,6 @@ impl Workbench {
         cx.notify();
         // The last open submenu has the focus.
         let level = menu.levels.len() - 1;
-        if menu.levels[level].content {
-            return self.appearance_key(keystroke, level, window, cx);
-        }
         let open = &mut menu.levels[level];
         let trigger_key = matches!(keystroke.key.as_str(), "enter" | "space");
         // `isTriggerKeyEvent`: Alt+Enter and Alt+Space run the focused item's alt command when it shows one.
@@ -444,11 +431,13 @@ impl Workbench {
     /// `ActionRunner.run`: a disabled item does nothing; else the menu hides and the command runs with its args.
     pub(super) fn run_context_menu_item(&mut self, level: usize, index: usize, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_ref() else { return };
-        if opens_beside(&menu.levels[level].actions[index]) {
+        // None for a row of the last frame whose submenu closed or changed since.
+        let Some(action) = menu.action(level, index) else { return };
+        if opens_beside(action) {
             // `SubmenuMenuActionViewItem.onClick`: a click opens the submenu.
             return self.open_context_submenu(level, index, true, window, cx);
         }
-        let MenuAction::Command { id, enabled: true, alt: alt_command, .. } = &menu.levels[level].actions[index] else { return };
+        let MenuAction::Command { id, enabled: true, alt: alt_command, .. } = action else { return };
         let id = match alt_command {
             Some((alt_id, _)) if alt => alt_id.clone(),
             _ => id.clone(),
@@ -460,24 +449,22 @@ impl Workbench {
         if menu.add_tab_button.is_some() {
             self.remember_add_tab_entry(&id);
         }
-        // A manage menu's store reaches the command it runs, and no later one.
+        // A manage menu's store (and a terminal tab menu's target) reaches the command it runs, and no later one.
         let menu_store = self.extensions_viewlet.menu_store.take();
+        let menu_terminal = self.appearance_editor.menu_terminal.take();
         self.hide_context_menu(window, cx);
         self.extensions_viewlet.menu_store = menu_store;
+        self.appearance_editor.menu_terminal = menu_terminal;
         let outcome = self.execute_command(&id, args, window, cx);
         self.extensions_viewlet.menu_store = None;
+        self.appearance_editor.menu_terminal = None;
         super::keyboard::report_failure(outcome, cx);
     }
 
     /// The menu over a block that takes every mouse down outside it and hides the menu (`blockMouse`).
-    pub(super) fn context_menu_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn context_menu_widget(&self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
-        let panels: Vec<_> = (0..menu.levels.len())
-            .map(|level| match menu.levels[level].content {
-                true => self.appearance_panel(menu, level, window, cx),
-                false => self.context_menu_panel(menu, level, cx),
-            })
-            .collect();
+        let panels: Vec<_> = (0..menu.levels.len()).map(|level| self.context_menu_panel(menu, level, cx)).collect();
         let block = div()
             .id("context-view-block")
             .absolute()
@@ -551,7 +538,6 @@ impl Workbench {
         // A submenu item is always enabled: native menus do not observe enablement on submenus (`updateEnabled`).
         let (id, title, enabled, checked, submenu) = match action {
             // `getActionForAltMode`: an enabled item shows its alt command while Alt is held.
-            MenuAction::Command { title, .. } if appearance_customization::is_item(action) => (None, title, true, false, true),
             MenuAction::Command { alt: Some((alt_id, alt_title)), enabled: true, checked, .. } if menu.alt => (Some(alt_id), alt_title, true, *checked, false),
             MenuAction::Command { id, title, enabled, checked, .. } => (Some(id), title, *enabled, *checked, false),
             MenuAction::Submenu { title, checked, .. } => (None, title, true, *checked, true),
@@ -644,7 +630,7 @@ impl Workbench {
             .children(menu.first_description.filter(|_| level == 0 && index == 0).map(|description| div().flex_none().opacity(0.7).child(description)))
             .child(trailing)
             .on_mouse_move(cx.listener(move |workbench, _, window, cx| {
-                if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels[level].focused != Some(index) || menu.keyboard_navigation) {
+                if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels.get(level).is_some_and(|open| open.focused != Some(index)) || menu.keyboard_navigation) {
                     workbench.context_menu_hover(level, Some(index), window, cx);
                 }
             }))
@@ -764,9 +750,9 @@ fn is_focusable(action: &MenuAction) -> bool {
     matches!(action, MenuAction::Command { enabled: true, .. } | MenuAction::Submenu { .. })
 }
 
-/// A submenu, or the Appearance item (a `MenuContentAction`), opens beside its item rather than running.
+/// A submenu opens beside its item rather than running.
 fn opens_beside(action: &MenuAction) -> bool {
-    matches!(action, MenuAction::Submenu { .. }) || appearance_customization::is_item(action)
+    matches!(action, MenuAction::Submenu { .. })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

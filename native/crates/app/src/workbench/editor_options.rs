@@ -54,7 +54,7 @@ const CURSOR_STYLES: &[&str] = &["line", "block", "underline", "line-thin", "blo
 
 pub(super) const ACCESSIBILITY_PAGE_SIZE: EditorOption<usize> = EditorOption { key: "editor.accessibilityPageSize", validate: |value| clamped_int(value, 500, 1, MAX_SAFE_SMALL_INTEGER) };
 pub(super) const ACCESSIBILITY_SUPPORT: EditorOption<&str> = EditorOption { key: "editor.accessibilitySupport", validate: |value| string_set(value, "auto", &["auto", "off", "on"]) };
-pub(super) const ARIA_LABEL: EditorOption<String> = EditorOption { key: "editor.ariaLabel", validate: |value| string(value, "Editor content") };
+pub(super) const ARIA_LABEL: EditorOption<String> = EditorOption { key: "editor.ariaLabel", validate: |value| string(value, &crate::nls::localize_key(Some("vs/editor/common/config/editorOptions#editorViewAccessibleLabel"), "Editor content")) };
 /// codeActionContributions.ts, not an editor option: the schema's default.
 pub(super) const CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE: EditorOption<bool> = EditorOption { key: "editor.codeActions.triggerOnFocusChange", validate: |value| boolean(value, false) };
 pub(super) const COLUMN_SELECTION: EditorOption<bool> = EditorOption { key: "editor.columnSelection", validate: |value| boolean(value, false) };

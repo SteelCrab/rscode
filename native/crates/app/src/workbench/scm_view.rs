@@ -43,8 +43,8 @@ struct ScmRows {
     /// Where the next row starts in the list.
     top: f32,
     view: std::ops::Range<f32>,
-    base_context: HashMap<String, Value>,
-    contexts: HashMap<(u64, Option<u64>, Option<String>), Rc<HashMap<String, Value>>>,
+    base_context: crate::contextkey::KeyContext,
+    contexts: HashMap<(u64, Option<u64>, Option<String>), Rc<crate::contextkey::KeyContext>>,
 }
 
 impl ScmRows {
@@ -62,7 +62,7 @@ impl ScmRows {
         self.top += ROW_HEIGHT;
     }
 
-    fn context(&mut self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) -> Rc<HashMap<String, Value>> {
+    fn context(&mut self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) -> Rc<crate::contextkey::KeyContext> {
         let key = (provider.handle, group.map(|group| group.handle), resource.and_then(|resource| resource.context_value.clone()));
         let base = &self.base_context;
         self.contexts
@@ -149,6 +149,8 @@ pub struct ScmView {
     revealed_editor: Option<(String, std::path::PathBuf)>,
     revealed_repositories: Vec<u64>,
     reveal_selected: std::cell::Cell<bool>,
+    /// The rows of each group, built when its resources or the view mode change rather than in every frame.
+    pub(super) row_cache: std::cell::RefCell<super::scm_tree::RowCache>,
 }
 
 impl ScmView {
@@ -181,6 +183,7 @@ impl ScmView {
             revealed_editor: None,
             revealed_repositories: Vec::new(),
             reveal_selected: std::cell::Cell::new(false),
+            row_cache: Default::default(),
         }
     }
 }
@@ -567,7 +570,8 @@ impl Workbench {
     /// ancestors; the view shown again or a change of the shown repositories reveals it only where no collapsed
     /// ancestor hides it (#351225).
     pub(in crate::workbench) fn auto_reveal_scm_resource(&mut self) {
-        let shown = self.scm.changes_drawn.replace(false);
+        // A part that kept its frame still shows the Changes view it drew.
+        let shown = self.scm.changes_drawn.replace(false) || (self.scm.changes_shown && self.is_view_visible(super::view_panes::SCM_CHANGES_VIEW));
         let was_shown = std::mem::replace(&mut self.scm.changes_shown, shown);
         if !shown {
             return;
@@ -674,7 +678,7 @@ impl Workbench {
 
     /// activity.ts `SCMActiveResourceContextKeyController`: the active editor's repository and whether one of its
     /// groups lists the editor's resource.
-    fn scm_active_resource_context(&self, context: &mut HashMap<String, Value>) {
+    fn scm_active_resource_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(document) = self.editors.pane_editor().map(|editor| editor.document()) else { return };
         let Some(provider) = self.scm_repository_of(&document.scheme, &document.path) else { return };
         let is_resource = |resource: &Resource| resource.uri["scheme"] == json!(document.scheme) && resource.uri["path"].as_str().is_some_and(|path| document.path == std::path::Path::new(path));
@@ -706,10 +710,11 @@ impl Workbench {
                     entry_id: format!("status.scm.{index}"),
                     extension_id: None,
                     id: format!("status.scm.{index}"),
-                    name: "Source Control".into(),
+                    name: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/activity#status.scm"), "Source Control").into_owned(),
                     text: command["title"].as_str().unwrap_or_default().to_string(),
                     tooltip: Some(tooltip),
-                    command: command["id"].as_str().map(|id| json!({ "id": id, "arguments": command["arguments"] })),
+                    // activity.ts `command.id ? command : undefined`: Git empties the id while a sync runs.
+                    command: command["id"].as_str().filter(|id| !id.is_empty()).map(|id| json!({ "id": id, "arguments": command["arguments"] })),
                     color: None,
                     background_color: None,
                     kind: None,
@@ -764,6 +769,12 @@ impl Workbench {
         self.scm.input_models.values().cloned().collect()
     }
 
+    /// The text model of the input box shown, whose indentation its snippets take.
+    pub(super) fn shown_scm_input_model(&self) -> Option<&crate::editor::OpenEditor> {
+        let (scheme, path) = self.scm.shown_input.and_then(|handle| self.scm.input_models.get(&handle))?;
+        self.editors.model(scheme, path)
+    }
+
     pub(super) fn sync_scm_input_model(&mut self, handle: u64, value: &str, cx: &mut Context<Self>) {
         let Some((scheme, path)) = self.scm.input_models.get(&handle).cloned() else { return };
         self.replace_model_text(&scheme, &path, value.to_string(), true, cx);
@@ -784,14 +795,14 @@ impl Workbench {
 
     /// The context keys of a resource or group row (`scmProvider`, `scmProviderRootUri`, `scmProviderHasRootUri`,
     /// `scmResourceGroup`, `scmResourceState`), on top of the workbench's.
-    pub(super) fn scm_context(&self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>, window: &Window) -> HashMap<String, Value> {
+    pub(super) fn scm_context(&self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         insert_scm_context(&mut context, provider, group, resource);
         context
     }
 
     /// The key context while the view has focus: the repository and the input's state.
-    pub(in crate::workbench) fn scm_key_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn scm_key_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         self.scm_active_resource_context(context);
         let Some(provider) = self.active_scm_provider() else { return };
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
@@ -881,6 +892,7 @@ impl Workbench {
                     }
                     self.push_scm_repository_children(&mut rows, provider, providers.len(), usize::from(show_repositories), window, cx);
                 }
+                self.scm.row_cache.borrow_mut().retain(|provider, group| providers.iter().any(|shown| shown.handle == provider && shown.groups.iter().any(|candidate| candidate.handle == group)));
                 let rows = rows.rows;
                 let depths = rows.iter().map(|row| row.depth).collect();
                 let active: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.selected).map(|(index, _)| index).collect();
@@ -917,7 +929,9 @@ impl Workbench {
     /// changes, or for the only repository without an action button.
     fn push_scm_repository_children(&self, rows: &mut ScmRows, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
         if provider.input.visible {
-            rows.push(1 + level, false, 34., self.scm_input_row(provider, level, window, cx).into_any_element());
+            // scmViewPane.ts `InputRenderer.getHeight`: the input editor's content height and 10px around it.
+            let height = self.scm_input_content_height(&provider.input.value) + 10.;
+            rows.push(1 + level, false, height, self.scm_input_row(provider, level, window, cx).into_any_element());
         }
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
         if let Some(button) = button {
@@ -941,23 +955,24 @@ impl Workbench {
             let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
             let collapsed = |folder: &std::path::Path| self.scm.collapsed_folders.contains(&(provider.handle, group.handle, folder.to_path_buf()));
             let tree = self.scm_tree_mode();
-            for row in self.scm_rows(&root, &group.resources, &collapsed) {
+            let group_rows = self.scm_rows(provider.handle, group, &root);
+            for row in super::scm_tree::visible_rows(&group_rows, &collapsed) {
                 match row {
-                    TreeRow::Folder { depth, .. } if !rows.next_row_in_view() => rows.push_out_of_view(2 + level + depth, false),
+                    TreeRow::Folder { depth, .. } if !rows.next_row_in_view() => rows.push_out_of_view(2 + level + *depth, false),
                     TreeRow::Folder { path, label, depth } => {
                         let context = rows.context(provider, Some(group), None);
-                        rows.push(2 + level + depth, false, ROW_HEIGHT, self.scm_folder_row(provider, group, path, label, depth + level, context, cx).into_any_element());
+                        rows.push(2 + level + depth, false, ROW_HEIGHT, self.scm_folder_row(provider, group, path.clone(), label.clone(), *depth + level, context, cx).into_any_element());
                     }
                     TreeRow::Resource { index, depth } => {
-                        let resource = &group.resources[index];
+                        let resource = &group.resources[*index];
                         let selected = self.scm.selected == Some((provider.handle, group.handle, Some(resource.handle)));
-                        let row_depth = 2 + level + if tree { depth } else { 0 };
+                        let row_depth = 2 + level + if tree { *depth } else { 0 };
                         if !rows.next_row_in_view() {
                             rows.push_out_of_view(row_depth, selected);
                             continue;
                         }
                         let context = rows.context(provider, Some(group), Some(resource));
-                        rows.push(row_depth, selected, ROW_HEIGHT, self.scm_resource_row(provider, group, resource, tree.then_some(depth), level, context, cx).into_any_element());
+                        rows.push(row_depth, selected, ROW_HEIGHT, self.scm_resource_row(provider, group, resource, tree.then_some(*depth), level, context, cx).into_any_element());
                     }
                 }
             }
@@ -965,7 +980,7 @@ impl Workbench {
     }
 
     /// A repository row of the Changes view: the twistie, then `scm_repository_parts` with `MenuId.SCMTitle`.
-    fn scm_repository_row(&self, provider: &Provider, repository_count: usize, context: Rc<HashMap<String, Value>>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_repository_row(&self, provider: &Provider, repository_count: usize, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let handle = provider.handle;
         let collapsed = self.scm.collapsed_repositories.contains(&handle);
@@ -997,7 +1012,7 @@ impl Workbench {
     /// the name (`parent / name` in explorer mode) with a description telling same-named repositories apart,
     /// then the status bar commands and `menu`'s actions, and the count per `scm.providerCountBadge`.
     /// `context` is the provider's (`scm_context` without a group).
-    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, context: Rc<HashMap<String, Value>>, name_weight: gpui::FontWeight, foreground: Rgba, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, context: Rc<crate::contextkey::KeyContext>, name_weight: gpui::FontWeight, foreground: Rgba, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let handle = provider.handle;
         let repositories = self.scm_repositories();
         let icon = match provider.icon.as_deref() {
@@ -1075,12 +1090,19 @@ impl Workbench {
                 more.rounded(px(4.))
                     .cursor_pointer()
                     .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
-                    }))
-                    .child(self.hover_target(gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")), HoverContent::Text("More Actions...".into()), HoverOptions::action_item())),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                        }),
+                    )
+                    .child(self.hover_target(
+                        gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")),
+                        HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()),
+                        HoverOptions::action_item(),
+                    )),
             );
         }
         let count = provider.count();
@@ -1120,6 +1142,27 @@ impl Workbench {
         self.setting("scm.repositories.explorer") == json!(true) && self.scm_single_selection()
     }
 
+    /// scmInput.ts `_getEditorFontSize`: `scm.inputFontSize`, the input editor's `fontSize`.
+    pub(super) fn scm_input_font_size(&self) -> f32 {
+        self.setting("scm.inputFontSize").as_f64().unwrap_or(13.) as f32
+    }
+
+    /// scmInput.ts `_getEditorLineHeight`: `scm.inputFontSize` times 1.5, rounded.
+    pub(super) fn scm_input_line_height(&self) -> f32 {
+        (self.scm_input_font_size() * 1.5).round()
+    }
+
+    /// scmInput.ts `SCMInputWidget.getContentHeight`: the value's lines with the editor's 2px top and bottom padding,
+    /// grown from `scm.inputMinLineCount` lines up to `scm.inputMaxLineCount` (1 and 10, each clamped to 1..50).
+    pub(super) fn scm_input_content_height(&self, value: &str) -> f32 {
+        let line_height = self.scm_input_line_height();
+        let lines = |key: &str, default: f32| self.setting(key).as_f64().map_or(default, |lines| lines.clamp(1., 50.) as f32);
+        let (min, max) = (lines("scm.inputMinLineCount", 1.), lines("scm.inputMaxLineCount", 10.));
+        let content = value.split('\n').count() as f32 * line_height + 4.;
+        // `clamp` of base/common/numbers.ts: the maximum wins over a larger minimum.
+        content.max(min * line_height + 4.).min(max * line_height + 4.)
+    }
+
     /// The input box shows the active repository's input once, then keeps its own state while edited.
     pub(in crate::workbench) fn load_scm_input(&mut self) {
         let shown = self.focused_scm_provider().map(|provider| (provider.handle, provider.input.value.clone()));
@@ -1129,6 +1172,16 @@ impl Workbench {
         }
     }
 
+    /// scmInput.ts `getPlaceholderText`: Git's sourceControl.ts already localized the template.
+    fn scm_input_placeholder(&self, template: &str) -> String {
+        if !template.contains("{0}") {
+            return template.to_owned();
+        }
+        let binding = self.keybindings.resolver.lookup_primary_keybinding("scm.acceptInput", &self.context_keys);
+        let label = binding.map(|item| crate::keybindings::label(&item.keybinding));
+        template.replace("{0}", label.as_deref().unwrap_or(if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" }))
+    }
+
     /// scmViewPane.ts `InputRenderer`: the input editor with its placeholder (`{0}` the commit key), 2px border radius
     /// and `input.*` colors, and the validation message under it.
     /// One input box edits the focused repository's input; another repository's input shows its value until a click
@@ -1136,8 +1189,7 @@ impl Workbench {
     fn scm_input_row(&self, provider: &Provider, level: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let editing = self.scm.focused == Some(provider.handle);
         let focused = editing && self.scm.input_focus.is_focused(window);
-        // scmViewPane.ts `getPlaceholderValue`: `{0}` is the Cmd+Enter label, the provider's placeholder else "Message ({0} to commit)".
-        let placeholder = provider.input.placeholder.replace("{0}", "\u{2318}Enter");
+        let placeholder = self.scm_input_placeholder(&provider.input.placeholder);
         let border = match (focused, &provider.input.validation) {
             (_, Some((_, 0))) => self.theme.color("inputValidation.errorBorder"),
             (_, Some((_, 1))) => self.theme.color("inputValidation.warningBorder"),
@@ -1148,8 +1200,17 @@ impl Workbench {
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
-            false if provider.input.value.is_empty() => div().whitespace_nowrap().overflow_hidden().text_color(self.color("input.placeholderForeground")).child(look.placeholder.unwrap_or_default()).into_any_element(),
-            false => div().whitespace_nowrap().overflow_hidden().child(provider.input.value.lines().next().unwrap_or_default().to_string()).into_any_element(),
+            // Another repository's input editor shows its placeholder or all of its lines, as the focused one does,
+            // from its 2px top padding.
+            false => {
+                let line_height = px(self.scm_input_line_height());
+                let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
+                let lines: Vec<_> = match provider.input.value.is_empty() {
+                    true => vec![line(look.placeholder.unwrap_or_default()).text_color(self.color("input.placeholderForeground"))],
+                    false => provider.input.value.split('\n').map(|text| line(text.to_string())).collect(),
+                };
+                div().size_full().overflow_hidden().pt(px(2.)).flex().flex_col().children(lines).into_any_element()
+            }
         };
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
         let container = self.movable_view(SCM_CHANGES_VIEW).map_or(PaneContainer::Scm.container_id(), |view| self.view_container(&view));
@@ -1157,10 +1218,13 @@ impl Workbench {
         let handle = provider.handle;
         let field = div()
             .debug_selector(move || format!("scm-input-field-{handle}"))
-            .h(px(26.))
+            // The editor's content height inside the 1px border.
+            .h(px(self.scm_input_content_height(&provider.input.value) + 2.))
             .px(px(6.))
+            // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
+            .text_size(px(self.scm_input_font_size()))
             .flex()
-            .items_center()
+            .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))
             .bg(self.color("input.background"))
             .text_color(self.color("input.foreground"))
@@ -1238,7 +1302,7 @@ impl Workbench {
             .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
     }
 
-    fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, context: Rc<HashMap<String, Value>>, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, context: Rc<crate::contextkey::KeyContext>, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let collapsed = self.scm.collapsed.contains(&(provider.handle, group.handle));
         // modernUI padding.css: 2px between a row's inline actions.
@@ -1311,7 +1375,7 @@ impl Workbench {
 
     /// scmViewPane.ts `ResourceRenderer`: file icon, name, the folder as description, inline actions on hover and the
     /// decoration letter from the resource's tooltip and color (git's `letter` via its decoration provider).
-    fn scm_resource_row(&self, provider: &Provider, group: &Group, resource: &Resource, tree_depth: Option<usize>, level: usize, context: Rc<HashMap<String, Value>>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_resource_row(&self, provider: &Provider, group: &Group, resource: &Resource, tree_depth: Option<usize>, level: usize, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let path = super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1393,7 +1457,7 @@ impl Workbench {
     /// The `inline` group of a menu as icon buttons (`createAndFillInActionBarActions` with `primaryGroup` inline or
     /// navigation): a command's icon, else its title.
     /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
-    pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
+    pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
         let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
@@ -1428,7 +1492,7 @@ impl Workbench {
 
     /// A submenu as a toolbar button (`SubmenuEntryActionViewItem`): its icon opens the submenu below it, whose
     /// commands get `args`.
-    pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let key = format!("{submenu:?}-{}", args.first().map(Value::to_string).unwrap_or_default());
@@ -1473,7 +1537,7 @@ impl Workbench {
     /// a chevron that opens the submenu. None when the submenu has no commands. With `exclude_primary`
     /// (`excludePrimaryActionFromDropdown`, no `togglePrimaryAction`) the first command stays the primary, the dropdown
     /// leaves it out, and a checked primary paints `actionBar.toggledBackground` across both parts.
-    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, exclude_primary: bool, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, exclude_primary: bool, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let actions = crate::menus::menu_actions(&self.menus, submenu, context);
         let storage_key = format!("{submenu:?}_lastActionId");
         let last = (!exclude_primary).then(|| self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string)).flatten();
@@ -1558,7 +1622,7 @@ pub(super) fn stop_action_mouse_down(_: &MouseDownEvent, window: &mut Window, cx
     cx.stop_propagation();
 }
 
-fn insert_scm_context(context: &mut HashMap<String, Value>, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) {
+fn insert_scm_context(context: &mut crate::contextkey::KeyContext, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) {
     context.insert("scmProvider".into(), json!(provider.id));
     context.insert("scmProviderRootUri".into(), json!(provider.root_uri["path"]));
     context.insert("scmProviderHasRootUri".into(), json!(!provider.root_uri.is_null()));

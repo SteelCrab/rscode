@@ -27,11 +27,50 @@ pub struct DialogButton {
     pub detail: Option<String>,
 }
 
+#[cfg(test)]
 impl DialogButton {
-    /// dialog.ts: `button.label = mnemonicButtonLabel(label, true)`, a custom button shows no mnemonic.
     pub(super) fn shown_label(&self) -> String {
-        crate::menus::mnemonic_menu_label(&self.label)
+        parse_button_mnemonic(&self.label, cfg!(target_os = "macos")).label
     }
+}
+
+/// dialog.ts `IButtonMnemonic`: the label without `&&` markers, and outside macOS its lowercase access key and where
+/// the key sits in the label.
+pub(super) struct ButtonMnemonic {
+    pub(super) label: String,
+    key: Option<String>,
+    range: Option<std::ops::Range<usize>>,
+}
+
+/// dialog.ts `parseButtonMnemonic`: the access key is inline (`&&Yes`) or in parentheses (`Label(&&Y)`), the first one
+/// counts; on macOS a custom button shows no mnemonic (`mnemonicButtonLabel(label, true)`).
+fn parse_button_mnemonic(label: &str, mac: bool) -> ButtonMnemonic {
+    static MNEMONIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\(&&(?P<parenthesized>[^\s&])\)|&&(?P<inline>[^\s&])").expect("valid pattern"));
+    let strip = crate::menus::mnemonic_menu_label;
+    let Some(found) = MNEMONIC.captures(label).filter(|_| !mac) else { return ButtonMnemonic { label: strip(label), key: None, range: None } };
+    let whole = found.get(0).expect("the whole match");
+    let before = strip(&label[..whole.start()]);
+    let after = strip(&label[whole.end()..]);
+    let (key, shown) = match found.name("inline") {
+        Some(inline) => (inline.as_str(), format!("{before}{}{after}", inline.as_str())),
+        None => (&found["parenthesized"], format!("{before}({}){after}", &found["parenthesized"])),
+    };
+    let start = if found.name("inline").is_some() { before.len() } else { before.len() + 1 };
+    ButtonMnemonic { label: shown, key: Some(key.to_lowercase()), range: Some(start..start + key.len()) }
+}
+
+/// The caller's index of the button whose access key Alt+key presses: the typed key, else its key code's name, so Latin
+/// access keys work on other layouts (dialog.ts, as the menu bar matches). Buttons sharing a key leave it to the first.
+fn mnemonic_button(mnemonics: &[ButtonMnemonic], typed: &str, key_code: &str) -> Option<usize> {
+    let find = |key: String| mnemonics.iter().position(|mnemonic| mnemonic.key.as_ref() == Some(&key));
+    find(typed.to_lowercase()).or_else(|| find(key_code.to_lowercase()))
+}
+
+/// The access key button `index` underlines and names in `aria-keyshortcuts`: none when an earlier button has it.
+fn owned_mnemonic(mnemonics: &[ButtonMnemonic], index: usize) -> Option<&ButtonMnemonic> {
+    let mnemonic = &mnemonics[index];
+    let key = mnemonic.key.as_deref()?;
+    (mnemonic_button(mnemonics, key, "") == Some(index)).then_some(mnemonic)
 }
 
 /// dialog.ts `IDialogInputOptions`.
@@ -68,6 +107,10 @@ pub struct DialogResult {
 pub(super) struct ShownDialog {
     pub(super) dialog: CustomDialog,
     pub(super) checked: bool,
+    /// The buttons' labels and access keys, in the caller's order.
+    mnemonics: Vec<ButtonMnemonic>,
+    /// dialog.css `.show-mnemonics`: the access keys are underlined while Alt is held.
+    show_mnemonics: bool,
     /// The focused element of the inputs followed by the buttons.
     focused: usize,
     reply: oneshot::Sender<DialogResult>,
@@ -100,7 +143,9 @@ impl Workbench {
     pub(crate) fn show_custom_dialog(&mut self, dialog: CustomDialog, cx: &mut Context<Self>) -> oneshot::Receiver<DialogResult> {
         let (reply, receiver) = oneshot::channel();
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, focused: 0, reply, inputs, window: None });
+        let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
+        let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None });
         cx.notify();
         receiver
     }
@@ -166,6 +211,14 @@ impl Workbench {
         let focused = self.focused_dialog_element(window);
         let in_input = focused < inputs;
         let cancel = shown.dialog.cancel;
+        let modifiers = keystroke.modifiers;
+        if modifiers.alt && !modifiers.control && !modifiers.shift && !modifiers.platform {
+            let key_code = crate::keybindings::key_codes::KEY_CODES[crate::keyboard_mapper::event_chord(keystroke).key].0;
+            if let Some(button) = mnemonic_button(&shown.mnemonics, &keystroke.key, key_code) {
+                self.close_custom_dialog(button, cx);
+                return true;
+            }
+        }
         match (keystroke.key.as_str(), keystroke.modifiers.shift) {
             // Enter in an input OKs the dialog: the first button in the row that is not the cancel one.
             ("enter", _) if in_input => {
@@ -183,11 +236,25 @@ impl Workbench {
             ("right" | "left", _) if in_input => return false,
             ("right", _) => self.focus_dialog_element((focused + 1) % count, window, cx),
             ("left", _) => self.focus_dialog_element((focused + count - 1) % count, window, cx),
-            _ if in_input => return self.dialog_blocks_key(keystroke, window),
+            _ if in_input => return self.dialog_blocks_key(keystroke, window, cx),
             _ => {}
         }
         cx.notify();
         true
+    }
+
+    /// dialog.ts: Alt alone pressed underlines the access keys, Alt released (or the window losing focus) hides them.
+    pub(super) fn dialog_modifiers_changed(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        let Some(shown) = self.dialogs.first_mut() else { return };
+        let show = match modifiers {
+            gpui::Modifiers { alt: false, .. } => false,
+            modifiers if modifiers == gpui::Modifiers::alt() => true,
+            _ => shown.show_mnemonics,
+        };
+        if show != shown.show_mnemonics {
+            shown.show_mnemonics = show;
+            cx.notify();
+        }
     }
 
     /// The index of the focused input, else of the focused button after the inputs.
@@ -212,9 +279,9 @@ impl Workbench {
 
     /// workbench/browser/parts/dialogs/dialog.ts `keyEventProcessor`: a key bound to a command outside
     /// `ALLOWABLE_COMMANDS` does nothing.
-    fn dialog_blocks_key(&self, keystroke: &Keystroke, window: &Window) -> bool {
+    fn dialog_blocks_key(&self, keystroke: &Keystroke, window: &Window, cx: &gpui::App) -> bool {
         let chord = crate::keyboard_mapper::event_chord(keystroke);
-        match self.keybindings.resolver.resolve(&self.key_context(window), &[], chord) {
+        match self.resolve_key(chord, window, cx, &mut Vec::new()).0 {
             crate::keybindings::Resolution::KbFound { command, .. } => !command.is_empty() && !ALLOWABLE_COMMANDS.contains(&command.as_str()),
             _ => false,
         }
@@ -229,10 +296,10 @@ impl Workbench {
         let focused = self.focused_dialog_element(window);
         for index in button_order(dialog.buttons.len(), dialog.cancel) {
             let button = &dialog.buttons[index];
-            let label_width = text_width(&button.shown_label(), 12., FontStyle::Normal, window) + 18.;
+            let label_width = text_width(&shown.mnemonics[index].label, 12., FontStyle::Normal, window) + 18.;
             let detail_width = button.detail.as_ref().map_or(0., |detail| text_width(detail, 11., FontStyle::Italic, window) + 40.);
             buttons_width += label_width.max(detail_width) + 8.;
-            buttons = buttons.child(self.dialog_button(index, button, shown.inputs.len() + index == focused, cx));
+            buttons = buttons.child(self.dialog_button(index, button, shown, shown.inputs.len() + index == focused, cx));
         }
         let width = (buttons_width + 10.).max(MIN_WIDTH).min(f32::from(window.viewport_size().width) * 0.9);
         // The details are markdown paragraphs, whose 13px margins also sit below the last one.
@@ -289,14 +356,18 @@ impl Workbench {
             self.icon("close", 22., 16., foreground)
                 .id("dialog.close")
                 .role(gpui::Role::Button)
-                .aria_label("Close Dialog")
+                .aria_label(crate::nls::localize_key(Some("vs/base/browser/ui/dialog/dialog#dialogClose"), "Close Dialog").into_owned())
                 .absolute()
                 .top(px(8.))
                 .right(px(8.))
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-                .child(self.hover_target("dialog.close", HoverContent::Text("Close Dialog".into()), HoverOptions::mouse()))
+                .child(self.hover_target(
+                    "dialog.close",
+                    HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/dialog/dialog#dialogClose"), "Close Dialog").into_owned()),
+                    HoverOptions::mouse(),
+                ))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.close_custom_dialog(cancel, cx)))
         });
         let dialog_box = div()
@@ -341,7 +412,9 @@ impl Workbench {
         )
     }
 
-    fn dialog_button(&self, index: usize, button: &DialogButton, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn dialog_button(&self, index: usize, button: &DialogButton, shown: &ShownDialog, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mnemonic = &shown.mnemonics[index];
+        let access_key = owned_mnemonic(&shown.mnemonics, index);
         let primary = index == 0;
         let (background, foreground, hover) = match primary {
             true => ("button.background", "button.foreground", "button.hoverBackground"),
@@ -363,14 +436,15 @@ impl Workbench {
             .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
             .hover(move |button| button.bg(hover_color))
             .whitespace_nowrap()
-            .child(drawn_label(button));
+            .child(drawn_label(mnemonic, access_key.is_some() && shown.show_mnemonics));
         // button.css: the focus outline is 1px, offset 1px, around the text button only. It sits in 2px of the
         // button's 4px margin, so the ring and its gap are a 1px border and padding inside a 2px margin.
         let text_button = div().p(px(1.)).rounded(px(5.)).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
         div()
             .id(("dialog-button", index))
             .role(gpui::Role::Button)
-            .aria_label(button.shown_label())
+            .aria_label(mnemonic.label.clone())
+            .when_some(access_key.and_then(|mnemonic| mnemonic.key.as_ref()), |button, key| button.aria_keyshortcuts(format!("Alt+{}", key.to_uppercase())))
             .m(px(2.))
             .flex()
             .flex_col()
@@ -496,19 +570,111 @@ mod tests {
     /// dialog.ts `mnemonicButtonLabel(label, true)`, labels.ts `/\(&&\w\)|&&/g`: a parenthesized mnemonic goes whole.
     #[test]
     fn custom_buttons_show_no_mnemonic() {
-        let shown = |label: &str| super::DialogButton { label: label.into(), detail: None }.shown_label();
+        let shown = |label: &str| super::parse_button_mnemonic(label, true).label;
         assert_eq!(shown("&&Paste"), "Paste");
         assert_eq!(shown("Open (&&O)"), "Open ");
         assert_eq!(shown("Open (&&Ж)"), "Open (Ж)");
         assert_eq!(shown("Tom & Jerry"), "Tom & Jerry");
     }
+
+    /// Each button's label, its owned access key as `aria-keyshortcuts` names it, and the button Alt+`typed` presses.
+    fn access_keys(labels: &[&str], typed: &str, key_code: &str) -> (Vec<(String, Option<String>)>, Option<usize>) {
+        let mnemonics: Vec<_> = labels.iter().map(|label| super::parse_button_mnemonic(label, false)).collect();
+        let buttons = (0..labels.len()).map(|index| {
+            let shortcut = super::owned_mnemonic(&mnemonics, index).map(|mnemonic| format!("Alt+{}", mnemonic.key.as_ref().unwrap().to_uppercase()));
+            (mnemonics[index].label.clone(), shortcut)
+        });
+        (buttons.collect(), super::mnemonic_button(&mnemonics, typed, key_code))
+    }
+
+    fn button(label: &str, shortcut: Option<&str>) -> (String, Option<String>) {
+        (label.into(), shortcut.map(Into::into))
+    }
+
+    /// dialog.test.ts `Alt+access key resolves with the caller's button index after reordering`.
+    #[test]
+    fn alt_and_an_access_key_picks_the_callers_button() {
+        assert_eq!(access_keys(&["&&Yes", "&&No", "Cancel"], "n", "N"), (vec![button("Yes", Some("Alt+Y")), button("No", Some("Alt+N")), button("Cancel", None)], Some(1)));
+    }
+
+    /// dialog.test.ts `supports the parenthesized form and gives a shared access key to the first button`.
+    #[test]
+    fn a_parenthesized_access_key_shows_and_a_shared_one_goes_to_the_first_button() {
+        let (buttons, pressed) = access_keys(&["はい(&&Y)", "いいえ(&&N)", "Do&&n't Ask"], "n", "N");
+        assert_eq!((buttons, pressed), (vec![button("はい(Y)", Some("Alt+Y")), button("いいえ(N)", Some("Alt+N")), button("Don't Ask", None)], Some(1)));
+        let parenthesized = super::parse_button_mnemonic("いいえ(&&N)", false);
+        assert_eq!(&parenthesized.label[parenthesized.range.unwrap()], "N");
+    }
+
+    /// dialog.test.ts `supports non-ASCII access keys and Latin access keys on other layouts`.
+    #[test]
+    fn non_ascii_access_keys_and_latin_ones_by_key_code() {
+        let typed = access_keys(&["&&Öffnen", "&&Да", "Cancel"], "д", "L");
+        assert_eq!(typed, (vec![button("Öffnen", Some("Alt+Ö")), button("Да", Some("Alt+Д")), button("Cancel", None)], Some(1)));
+        assert_eq!(access_keys(&["&&Yes", "&&No", "Cancel"], "т", "N").1, Some(1));
+    }
+
+    /// dialog.test.ts `ignores Alt with another letter and the access key without Alt`, and the first case's press
+    /// through the dialog's key handler. The access keys are those outside macOS, where dialog.test.ts runs them.
+    #[gpui::test]
+    fn the_dialog_takes_alt_and_its_access_key_only(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let mut answer = show(&workbench, &["&&Yes", "&&No", "Cancel"], cx);
+        for keys in ["alt-x", "n"] {
+            workbench.update_in(cx, |workbench, window, cx| workbench.custom_dialog_key(&gpui::Keystroke::parse(keys).unwrap(), window, cx));
+        }
+        assert!(answer.try_recv().unwrap().is_none(), "Alt+X and N alone press no button");
+        workbench.update_in(cx, |workbench, window, cx| workbench.custom_dialog_key(&gpui::Keystroke::parse("alt-n").unwrap(), window, cx));
+        assert_eq!(answer.try_recv().unwrap().map(|result| result.button), Some(1));
+    }
+
+    /// dialog.test.ts `hides mnemonic hints when Alt is released or the window loses focus`.
+    #[gpui::test]
+    fn access_keys_underline_while_alt_is_held(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.watch_window_focus(window, cx);
+            window.activate_window();
+        });
+        let _answer = show(&workbench, &["&&Yes", "No(&&N)"], cx);
+        let showing = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.dialogs[0].show_mnemonics);
+        let alt = |modifiers: gpui::Modifiers, cx: &mut gpui::VisualTestContext| workbench.update(cx, |workbench, cx| workbench.dialog_modifiers_changed(modifiers, cx));
+        alt(gpui::Modifiers::alt(), cx);
+        let while_held = showing(cx);
+        alt(gpui::Modifiers::default(), cx);
+        let after_release = showing(cx);
+        alt(gpui::Modifiers::alt(), cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!((while_held, after_release, showing(cx)), (true, false, false));
+    }
+
+    fn workbench(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::Workbench>, &mut gpui::VisualTestContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        cx.add_window_view(|_, cx| super::Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx))
+    }
+
+    /// A dialog with `labels`, the last the cancel button, with the access keys of Windows and Linux.
+    fn show(workbench: &gpui::Entity<super::Workbench>, labels: &[&str], cx: &mut gpui::VisualTestContext) -> futures::channel::oneshot::Receiver<super::DialogResult> {
+        let buttons = labels.iter().map(|label| super::DialogButton { label: (*label).into(), detail: None }).collect();
+        let dialog = super::CustomDialog { icon: "info", message: "Message".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons, cancel: Some(labels.len() - 1) };
+        workbench.update(cx, |workbench, cx| {
+            let answer = workbench.show_custom_dialog(dialog, cx);
+            workbench.dialogs[0].mnemonics = labels.iter().map(|label| super::parse_button_mnemonic(label, false)).collect();
+            answer
+        })
+    }
 }
 
-/// The text drawn on a custom button, without mnemonics; it also names the text for `debug_bounds`, so a test sees
-/// what is drawn.
-fn drawn_label(button: &DialogButton) -> gpui::Div {
-    let label = button.shown_label();
-    div().debug_selector(|| format!("dialog-button-{label}")).child(label)
+/// The text drawn on a custom button, its access key underlined when `underline`; it also names the text for
+/// `debug_bounds`, so a test sees what is drawn.
+fn drawn_label(mnemonic: &ButtonMnemonic, underline: bool) -> gpui::Div {
+    let label = mnemonic.label.clone();
+    let style = HighlightStyle { underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: None, wavy: false }), ..Default::default() };
+    let underlined = mnemonic.range.clone().filter(|_| underline).map(|range| (range, style));
+    div().debug_selector(|| format!("dialog-button-{label}")).child(StyledText::new(label).with_highlights(underlined))
 }
 
 /// dialog.css: the error and warning codicons in the problems colors, every other icon in the info color.

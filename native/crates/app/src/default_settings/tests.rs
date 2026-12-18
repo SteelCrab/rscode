@@ -139,3 +139,21 @@ fn language_defaults_come_first_with_each_override_on_its_own_line() {
 fn setting_links_lose_their_hashes_only_when_closed() {
     assert_eq!(fix_setting_links("a `#b.c#` and `#d`"), "a `b.c` and `#d`");
 }
+
+#[test]
+fn localized_core_settings_keep_enum_order_and_untranslated_options() {
+    let registry = Registry::core();
+    let key = "editor.lineNumbers";
+    let property = registry.property(key).unwrap();
+    let parse = || super::parse_setting(key, property, Target::UserLocal).unwrap();
+    let original = parse().enum_descriptions.unwrap();
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/common/config/editorOptions": {"lineNumbers": "Numery wierszy", "lineNumbers.on": "Wyświetl numery"}
+    }));
+    let setting = parse();
+    assert_eq!(setting.description, ["Numery wierszy"]);
+    let options = setting.enum_descriptions.unwrap();
+    assert_eq!(options[1], "Wyświetl numery");
+    assert_eq!(options[0], original[0]);
+    assert_eq!(options[2..], original[2..]);
+}

@@ -39,7 +39,7 @@ fn preserves_formatting_for_stackless_errors_and_non_native_values() {
         "Serialized error: Error: Serialized error\n    at generated.js:1:2",
         "Nested error: Error: Nested error\n    at generated.js:3:4",
         "First error: Error: First error\n    at test.js:1:1 (2 errors in total)",
-        DEFAULT_ERROR_MESSAGE,
+        "An unknown error occurred. Please consult the log for more details.",
     ];
     for (error, expected) in errors.iter().zip(expected) {
         assert_eq!(to_error_message(error, true), expected);

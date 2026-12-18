@@ -52,7 +52,7 @@ impl Workbench {
         self.commands.register("workbench.action.focusCommentOnCurrentLine", |workbench, _, window, cx| {
             match workbench.expand_comment_thread_at_cursor() {
                 Some((controller, thread)) => workbench.focus_comment_thread(controller, thread, window, cx),
-                None => workbench.notify_error("The cursor must be on a line with a comment to focus the comment"),
+                None => workbench.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.focusCommand.error"), "The cursor must be on a line with a comment to focus the comment")),
             }
             cx.notify();
             Outcome::done()
@@ -290,10 +290,17 @@ fn nearest_thread(mut threads: Vec<(u64, u64, Option<Value>)>, after: Position, 
 /// commentThreadEditorWidget.ts `confirmCommentThreadCollapse` for a thread with unsubmitted comments; "Never ask me
 /// again" sets `comments.thread.confirmOnCollapse` to `never`. With dialogs skipped, confirmed.
 async fn confirm_comment_thread_collapse(workbench: &gpui::WeakEntity<Workbench>, cx: &mut gpui::AsyncWindowContext) -> bool {
-    let message = "Collapsing this comment thread will discard unsubmitted comments. Are you sure you want to discard these comments?";
+    let message = crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadEditorWidget#confirmCollapse"), "Collapsing this comment thread will discard unsubmitted comments. Are you sure you want to discard these comments?");
     let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
         true => None,
-        false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, gpui::PromptLevel::Warning, message, None, &["Discard", "Cancel"], Some("Never ask me again"), cx)),
+        false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, gpui::PromptLevel::Warning, &message, None,
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadEditorWidget#discard"), "Discard"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadEditorWidget#neverAskAgain"), "Never ask me again")),
+            cx,
+        )),
     });
     let checked = match answer {
         Ok(Some(answer)) => match answer.await {

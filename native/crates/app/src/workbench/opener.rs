@@ -58,6 +58,9 @@ pub struct OpenOptions {
     pub contributed_openers: ContributedOpeners,
     /// `openToSide`: an editor opens beside the active group, an extension opener gets `ViewColumn.Beside`.
     pub open_to_side: bool,
+    /// `openInModal` (1.151.0, #352736): an editor opens in the modal part (`MODAL_GROUP`), as does an extension
+    /// opener's target.
+    pub open_in_modal: bool,
 }
 
 /// `allowContributedOpeners`: `true`, or the id of the opener to use.
@@ -108,16 +111,19 @@ impl Workbench {
 
     /// mainThreadWindow.ts `$openUri`: the string the extension passed when parsing it gives the same uri.
     pub(crate) fn api_open_uri(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let uri = match Uri::from_json(&args[0]) {
+        // A missing argument reaches upstream as undefined, not a crash, so read each one tolerantly (#816).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let uri = match Uri::from_json(at(0)) {
             Ok(uri) => uri,
             Err(error) => return Outcome::Ready(Err(error_value(&error))),
         };
-        let target = match args[1].as_str() {
+        let target = match at(1).as_str() {
             Some(text) if Uri::parse(text).is_ok_and(|parsed| parsed.to_string(false) == uri.to_string(false)) => Target::Text(text.to_owned()),
             _ => Target::Uri(uri),
         };
-        let contributed_openers = ContributedOpeners::from_json(&args[2]["allowContributedOpeners"]);
-        let options = OpenOptions { open_external: true, contributed_openers, open_to_side: args[2]["openToSide"] == true, ..OpenOptions::default() };
+        let contributed_openers = ContributedOpeners::from_json(&at(2)["allowContributedOpeners"]);
+        let options = OpenOptions { open_external: true, contributed_openers, open_to_side: at(2)["openToSide"] == true, open_in_modal: at(2)["openInModal"] == true, ..OpenOptions::default() };
         Outcome::Pending(self.open_link(target, options, window, cx))
     }
 
@@ -128,6 +134,10 @@ impl Workbench {
             workbench.host.send("ExtHostWindow", "$onDidChangeWindowFocus", vec![json!(window.is_window_active())]);
             if window.is_window_active() {
                 workbench.window_activated(None, cx);
+            } else {
+                workbench.cancel_keybinding_repeat();
+                // A window blur also hides the access keys of a dialog.
+                workbench.dialog_modifiers_changed(gpui::Modifiers::default(), cx);
             }
             cx.notify();
         })
@@ -136,12 +146,14 @@ impl Workbench {
 
     /// `$registerUriOpener`.
     pub(crate) fn register_uri_opener(&mut self, args: &[Value]) -> Outcome {
-        let id = args[0].as_str().unwrap_or_default().to_owned();
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let id = at(0).as_str().unwrap_or_default().to_owned();
         if self.urls.openers.iter().any(|opener| opener.id == id) {
             return Outcome::Ready(Err(error_value(&format!("Opener with id '{id}' already registered"))));
         }
-        let schemes = args[1].as_array().into_iter().flatten().filter_map(|scheme| scheme.as_str().map(str::to_owned)).collect();
-        let label = args[3].as_str().unwrap_or_default().to_owned();
+        let schemes = at(1).as_array().into_iter().flatten().filter_map(|scheme| scheme.as_str().map(str::to_owned)).collect();
+        let label = at(3).as_str().unwrap_or_default().to_owned();
         self.urls.openers.push(UriOpener { id, schemes, label });
         Outcome::done()
     }
@@ -175,7 +187,7 @@ async fn open(workbench: &WeakEntity<Workbench>, target: Target, options: OpenOp
         let _ = workbench.update_in(cx, |workbench, window, cx| run_command_link(workbench, &uri, options.allow_commands, window, cx));
         return true;
     }
-    workbench.update_in(cx, |workbench, window, cx| open_in_editor(workbench, uri, options.open_to_side, window, cx)).unwrap_or(false)
+    open_in_editor(workbench, uri, options.open_to_side, options.open_in_modal, cx).await
 }
 
 impl Workbench {
@@ -230,18 +242,29 @@ fn run_command_link(workbench: &mut Workbench, uri: &Uri, allow_commands: bool, 
 }
 
 /// openerService.ts `EditorOpener` with opener.ts `extractSelection`: `#L<line>,<column>-L<line>,<column>`.
-fn open_in_editor(workbench: &mut Workbench, uri: Uri, open_to_side: bool, window: &mut Window, cx: &mut Context<Workbench>) -> bool {
+async fn open_in_editor(workbench: &WeakEntity<Workbench>, uri: Uri, open_to_side: bool, open_in_modal: bool, cx: &mut AsyncWindowContext) -> bool {
     let (selection, uri) = extract_selection(uri);
     let mut options = json!({});
     if let Some(selection) = selection {
         options["selection"] = selection;
     }
-    if open_to_side {
+    // openerService.ts `EditorOpener`: `codeEditorService.openCodeEditor(..., openToSide, openInModal)`, the modal first.
+    if open_in_modal {
+        options["position"] = json!(super::modal_editor_group::MODAL_GROUP_POSITION);
+    } else if open_to_side {
         options["position"] = json!(SIDE_GROUP);
     }
-    if let Err(error) = workbench.try_show_text_document(&uri.to_json(), &options, window, cx) {
-        workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
-        cx.notify();
+    // codeEditorService.ts opens an untyped input. Wait for the selected editor, including a provider's resolve.
+    let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.open_with_resolver(&uri.to_json(), None, options, window, cx)) else { return false };
+    let result = match outcome {
+        Outcome::Ready(result) => result,
+        Outcome::Pending(answer) => answer.await.unwrap_or(Ok(Value::Null)),
+    };
+    if let Err(error) = result {
+        let _ = workbench.update(cx, |workbench, cx| {
+            workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+            cx.notify();
+        });
     }
     true
 }
@@ -278,7 +301,7 @@ pub(super) fn extract_selection(uri: Uri) -> (Option<Value>, Uri) {
 /// outside the trusted domains asks first.
 async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri, options: &OpenOptions, cx: &mut AsyncWindowContext) -> bool {
     if uri.scheme == "command" && options.allow_commands && options.from_workspace {
-        let message = json!({ "message": "Running a command from a link requires trusting this workspace." });
+        let message = json!({ "message": crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#commandWorkspaceTrust"), "Running a command from a link requires trusting this workspace.") });
         let Ok(trust) = workbench.update_in(cx, |workbench, window, cx| workbench.request_workspace_trust(&message, window, cx)) else { return false };
         let answer = match trust {
             Outcome::Ready(answer) => answer,
@@ -297,12 +320,22 @@ async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri,
     if is_url_domain_trusted(uri, &trusted) {
         return true;
     }
-    let detail = match target {
-        Target::Text(text) => text.clone(),
-        Target::Uri(_) => formatted_link(uri),
-    };
-    let buttons = ["Open", "Copy", "Configure Trusted Domains", "Cancel"];
-    let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &format!("Do you want {} to open the external website?", crate::product::name_long()), Some(&detail), &buttons, None, cx)) else {
+    let (detail, custom) = external_link_prompt(target, uri);
+    let buttons = [
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#open"), "&&Open"),
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#copy"), "&&Copy"),
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#configureTrustedDomains"), "Configure &&Trusted Domains"),
+        crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+    ];
+    let buttons = buttons.each_ref().map(|label| label.as_ref());
+    let message = crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomainsValidator#openExternalLinkAt", "Do you want {0} to open the external website?", &[crate::product::name_long()]);
+    let Ok(answer) = workbench.update_in(cx, |_, window, cx| {
+        // A detail longer than 1,000 characters uses the custom dialog: a native message box does not scroll.
+        match custom {
+            true => dialog::show_message_box_custom(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, Some(&detail), &buttons, cx),
+            false => dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, Some(&detail), &buttons, None, cx),
+        }
+    }) else {
         return false;
     };
     match answer.await {
@@ -322,6 +355,20 @@ async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri,
         }
         _ => false,
     }
+}
+
+/// trustedDomainsValidator.ts: a native message box grows without scrolling, so a longer detail uses the custom dialog.
+const MAX_NATIVE_DIALOG_DETAIL_LENGTH: usize = 1000;
+
+/// The confirmation's detail and whether it uses the custom dialog (`custom: detail.length > 1000`).
+/// A string link shows as typed; a `URI` shows `formattedLink`.
+pub(super) fn external_link_prompt(target: &Target, uri: &Uri) -> (String, bool) {
+    let detail = match target {
+        Target::Text(text) => text.clone(),
+        Target::Uri(_) => formatted_link(uri),
+    };
+    let custom = detail.encode_utf16().nth(MAX_NATIVE_DIALOG_DETAIL_LENGTH).is_some();
+    (detail, custom)
 }
 
 /// The link as the prompt shows it: the query and fragment shortened to keep it near 60 characters.
@@ -349,15 +396,21 @@ async fn configure_trusted_domains(workbench: &WeakEntity<Workbench>, trusted: V
     let domain_end = segments[segments.len().saturating_sub(2)..].join(".");
     let is_number = |text: &str| !text.is_empty() && text.chars().all(|char| char.is_ascii_digit());
     let is_ip = segments.len() == 4 && segments.iter().all(|segment| is_number(segment) || is_number(segment.split(':').next().unwrap_or_default()));
-    let mut choices = vec![(format!("Trust {domain}"), Some(domain.clone()))];
+    let mut choices = vec![(crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustDomain", "Trust {0}", &[&domain]), Some(domain.clone()))];
     if !is_ip {
-        choices.push((format!("Trust {domain_end} and all its subdomains"), Some(format!("*.{domain_end}"))));
+        choices.push((
+            crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustSubDomain", "Trust {0} and all its subdomains", &[&domain_end]),
+            Some(format!("*.{domain_end}")),
+        ));
     } else if authority.contains(':') {
         let base = authority.split(':').next().unwrap_or_default();
-        choices.push((format!("Trust {base} on all ports"), Some(format!("{base}:*"))));
+        choices.push((crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustAllPorts", "Trust {0} on all ports", &[base]), Some(format!("{base}:*"))));
     }
-    choices.push(("Trust all domains (disables link protection)".into(), Some("*".into())));
-    choices.push(("Manage Trusted Domains".into(), None));
+    choices.push((
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustAllDomains"), "Trust all domains (disables link protection)").into(),
+        Some("*".into()),
+    ));
+    choices.push((crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.manageTrustedDomains"), "Manage Trusted Domains").into(), None));
     let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect();
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.set_items(items);
@@ -406,7 +459,7 @@ async fn open_with_contributed_openers(workbench: &WeakEntity<Workbench>, href: 
         ContributedOpeners::Preferred(id) => Some(id.as_str()),
         _ => None,
     };
-    let context = OpenContext { href, source, open_to_side: options.open_to_side };
+    let context = OpenContext { href, source, open_to_side: options.open_to_side, open_in_modal: options.open_in_modal };
     if let Some(requested) = requested_opener(&openers, &target, preferred, &configured) {
         return match requested {
             Requested::Default => false,
@@ -436,6 +489,8 @@ struct OpenContext<'a> {
     href: &'a str,
     source: &'a Uri,
     open_to_side: bool,
+    /// externalUriOpenerService.ts passes `openInModal` on to the open of an opener's `targetUri`.
+    open_in_modal: bool,
 }
 
 /// `IValidOpener`: an opener with what its `canOpenExternalUri` answered.
@@ -513,11 +568,23 @@ fn choose_opener(valid: &[ValidOpener]) -> Choice<'_> {
 async fn prompt_for_opener(workbench: &WeakEntity<Workbench>, openers: &[ValidOpener], context: &OpenContext<'_>, cx: &mut AsyncWindowContext) -> bool {
     let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, valid)| Entry::Item(Item { handle: handle as i64, label: valid.opener.label.clone(), ..Item::default() })).collect();
     let default_handle = openers.len() as i64;
-    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), ..Item::default() }));
+    items.push(Entry::Item(Item {
+        handle: default_handle,
+        label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerDefaultLabel"), "Open in Default Browser").into(),
+        ..Item::default()
+    }));
     items.push(Entry::Separator(None));
-    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), ..Item::default() }));
+    items.push(Entry::Item(Item {
+        handle: default_handle + 1,
+        label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerConfigureTitle"), "Configure default opener...").into(),
+        ..Item::default()
+    }));
     let mut input = QuickInput::new(0, Kind::QuickPick);
-    input.placeholder = Some(format!("How would you like to open: {}", Uri::parse(context.href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| context.href.to_owned())));
+    input.placeholder = Some(crate::nls::localize_args(
+        "vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerPlaceHolder",
+        "How would you like to open: {0}",
+        &[&Uri::parse(context.href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| context.href.to_owned())],
+    ));
     input.set_items(items);
     let Ok(picked) = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx)) else { return true };
     // A dismissed prompt still cancels the default opener.
@@ -545,7 +612,7 @@ async fn open_with(workbench: &WeakEntity<Workbench>, valid: &ValidOpener, conte
             eprintln!("ExternalUriOpener '{}' returned unsupported targetUri scheme '{}'.", opener.id, target_uri.scheme);
             return false;
         }
-        let options = OpenOptions { open_to_side: context.open_to_side, ..OpenOptions::default() };
+        let options = OpenOptions { open_to_side: context.open_to_side, open_in_modal: context.open_in_modal, ..OpenOptions::default() };
         let Ok(opened) = workbench.update_in(cx, |workbench, window, cx| workbench.open_link(Target::Uri(target_uri.clone()), options, window, cx)) else { return false };
         return opened.await.ok().and_then(Result::ok) == Some(json!(true));
     }
@@ -557,9 +624,13 @@ async fn open_with(workbench: &WeakEntity<Workbench>, valid: &ValidOpener, conte
     let Ok(answer) = workbench.update(cx, |workbench, _| workbench.host.call("ExtHostUriOpeners", "$openUri", vec![json!(opener.id), open_context])) else { return true };
     let Ok(Err(error)) = answer.await else { return true };
     let error = error["message"].as_str().map_or_else(|| error.to_string(), |message| format!("Error: {message}"));
-    let message = format!("Could not open uri with '{}': {error}", opener.id);
+    let message = crate::nls::localize_args("vs/workbench/api/browser/mainThreadUriOpeners#openerFailedMessage", "Could not open uri with '{0}': {1}", &[&opener.id, &error]);
     let Ok(choice) = workbench.update(cx, |workbench, cx| {
-        let choice = workbench.prompt_notification(Severity::Error, message, &["Open using default opener"]);
+        let choice = workbench.prompt_notification(
+            Severity::Error,
+            message,
+            &[&crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadUriOpeners#openerFailedUseDefault"), "Open using default opener")],
+        );
         cx.notify();
         choice
     }) else {
@@ -695,6 +766,45 @@ mod tests {
         assert_eq!(requested(None, json!({ "example.com": "a", "localhost:3000": "missing" })), "none");
     }
 
+    /// trustedDomainsValidator.test.ts: a detail longer than 1,000 characters uses the custom dialog; a URI's query is shortened first.
+    #[test]
+    fn open_external_long_link_uses_the_custom_dialog() {
+        let prefix = "https://example.com/";
+        let at_threshold = format!("{prefix}{}", "a".repeat(1000 - prefix.len()));
+        let over = format!("{prefix}{}", "a".repeat(1001 - prefix.len()));
+        let long_query = Uri::parse(&format!("{prefix}oauth?scope={}", "a".repeat(1500))).unwrap();
+        let long_path = Uri::parse(&format!("{prefix}{}", "a".repeat(1001))).unwrap();
+        let prompt = |target: Target, uri: &Uri| external_link_prompt(&target, uri);
+        let at = prompt(Target::Text(at_threshold.clone()), &Uri::parse(&at_threshold).unwrap());
+        let above = prompt(Target::Text(over.clone()), &Uri::parse(&over).unwrap());
+        let query = prompt(Target::Uri(long_query.clone()), &long_query);
+        let path = prompt(Target::Uri(long_path.clone()), &long_path);
+        assert_eq!(at, (at_threshold, false));
+        assert_eq!(above, (over, true));
+        let unicode = format!("{prefix}{}🙂", "a".repeat(999 - prefix.len()));
+        assert!(prompt(Target::Text(unicode), &long_path).1, "the native limit counts UTF-16 units");
+        assert!(!query.1);
+        assert!(query.0.starts_with(&format!("{prefix}oauth?...")), "{}", query.0);
+        assert_eq!(path, (long_path.to_string(true), true));
+    }
+
+    /// The long link's confirmation is the custom dialog, so its buttons stay on screen.
+    #[gpui::test]
+    fn open_external_long_link_opens_the_custom_dialog(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let open = |link: String, cx: &mut gpui::VisualTestContext| {
+            let options = OpenOptions { open_external: true, ..OpenOptions::default() };
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_link(Target::Text(link), options, window, cx)));
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| workbench.dialogs.first().map(|shown| shown.dialog.detail.clone()))
+        };
+        let prefix = "https://example.com/";
+        let over = format!("{prefix}{}", "a".repeat(1001 - prefix.len()));
+        assert_eq!(open(over.clone(), cx), Some(Some(over)));
+    }
+
     // trustedDomainsValidator.test.ts: a workspace command link asks for trust, a trusted workspace skips the domain prompt.
     #[gpui::test]
     fn a_workspace_link_follows_workspace_trust(cx: &mut gpui::TestAppContext) {
@@ -749,5 +859,39 @@ mod tests {
         cx.run_until_parked();
         let opened = receiver.try_iter().find(|message| message.method == "$openUri").unwrap();
         assert_eq!(opened.args[1]["viewColumn"], json!(-2));
+    }
+
+    // mainThreadWindow.ts `$openUri` passes `openInModal` (#352736); externalUriOpenerService.ts `openWithOpener` opens
+    // a contributed opener's `targetUri` with it, where openerService.ts `EditorOpener` puts the file in the modal editor
+    // and `openToSide` gives way.
+    #[gpui::test]
+    fn an_open_uri_in_modal_opens_the_openers_target_in_the_modal_editor(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-open-uri-modal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.md");
+        std::fs::write(&file, "# a\n").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let uri = Uri::parse("https://example.com/").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.register_uri_opener(&[json!("test.opener"), json!(["https"]), json!({}), json!("Test")]));
+            drop(workbench.api_open_uri(&[uri.to_json(), json!("https://example.com/"), json!({ "allowContributedOpeners": "test.opener", "openToSide": true, "openInModal": true })], window, cx));
+        });
+        cx.run_until_parked();
+        let activation = receiver.try_iter().find(|message| message.method == "$activateByEvent").unwrap();
+        let _ = activation.reply.unwrap().send(Ok(Value::Null));
+        cx.run_until_parked();
+        let can_open = receiver.try_iter().find(|message| message.method == "$canOpenUri").unwrap();
+        let _ = can_open.reply.unwrap().send(Ok(json!({ "priority": 2, "targetUri": Uri::file(&file.to_string_lossy()).to_json() })));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.modal_group_open());
+            assert_eq!(workbench.editors.active().unwrap().document().path, file);
+            assert!(!workbench.editors.has_several_groups());
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

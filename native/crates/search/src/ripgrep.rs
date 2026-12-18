@@ -67,9 +67,10 @@ pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, 
     #[cfg(windows)]
     command.args(["--path-separator", "/"]);
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // CREATE_NO_WINDOW: rg.exe is a console program, each search would flash a console window on Windows.
+    // DETACHED_PROCESS: rg.exe is a console program; without a console it opens no console window and Windows starts
+    // no conhost.exe for each search (exthost `detach_console`, port/notes.md "Console children on Windows").
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(0x0000_0008);
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");

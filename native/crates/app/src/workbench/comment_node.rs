@@ -55,7 +55,7 @@ impl Workbench {
     }
 
     /// The context of a comment's menus: the thread's keys and `comment`, its `contextValue`.
-    fn comment_context(&self, controller: u64, thread: &Thread, comment: &Value, window: &Window) -> std::collections::HashMap<String, Value> {
+    fn comment_context(&self, controller: u64, thread: &Thread, comment: &Value, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.comment_thread_context(controller, thread, window);
         if let Some(value) = comment["contextValue"].as_str() {
             context.insert("comment".into(), json!(value));
@@ -235,7 +235,11 @@ impl Workbench {
                 }
                 cx.notify();
             }))
-            .child(if collapsed { "Show More" } else { "Show Less" });
+            .child(if collapsed {
+                crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentNode#commentBody.showMore"), "Show More").into_owned()
+            } else {
+                crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentNode#commentBody.showLess"), "Show Less").into_owned()
+            });
         div().child(body).child(div().flex().child(toggle)).into_any_element()
     }
 
@@ -281,7 +285,7 @@ impl Workbench {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-                .child(self.hover_target("comment-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+                .child(self.hover_target("comment-more-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let anchor = gpui::Bounds::new(event.position(), Default::default());
                     workbench.show_context_menu_actions(secondary.clone(), &context, anchor, args.clone(), window, cx);
@@ -374,7 +378,7 @@ impl Workbench {
                 .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)))
                 .when(floating_picker && enabled, |picker| picker.hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
                 .when(!enabled, |picker| picker.opacity(0.6))
-                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Toggle Reaction".into()), HoverOptions::mouse()))
+                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentNode#commentToggleReaction"), "Toggle Reaction").into_owned()), HoverOptions::mouse()))
                 .when(enabled, |picker| {
                     picker.cursor_pointer().on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                         let anchor = gpui::Bounds::new(event.position(), Default::default());
@@ -414,21 +418,25 @@ impl Workbench {
 
 /// `ReactionActionViewItem.getTooltip`: the count, or who reacted, with "Toggle reaction, " when it toggles.
 fn reaction_tooltip(reaction: &Value, enabled: bool) -> String {
-    let toggle = if enabled { "Toggle reaction, " } else { "" };
+    let toggle = if enabled { crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/reactionsAction#comment.toggleableReaction"), "Toggle reaction, ") } else { std::borrow::Cow::Borrowed("") };
     let label = reaction["label"].as_str().unwrap_or_default();
     let count = reaction["count"].as_u64().unwrap_or_default();
     let reactors: Vec<&str> = reaction["reactors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if reactors.is_empty() {
         return match count {
-            1 => format!("{toggle}1 reaction with {label}"),
-            _ => format!("{toggle}{count} reactions with {label}"),
+            1 => crate::nls::localize_args("vs/workbench/contrib/comments/browser/reactionsAction#comment.reactionLabelOne", "{0}1 reaction with {1}", &[&toggle, label]),
+            _ => crate::nls::localize_args("vs/workbench/contrib/comments/browser/reactionsAction#comment.reactionLabelMany", "{0}{1} reactions with {2}", &[&toggle, &count.to_string(), label]),
         };
     }
     if reactors.len() <= 10 && reactors.len() as u64 == count {
-        return format!("{toggle}{} reacted with {label}", reactors.join(", "));
+        return crate::nls::localize_args("vs/workbench/contrib/comments/browser/reactionsAction#comment.reactionLessThanTen", "{0}{1} reacted with {2}", &[&toggle, &reactors.join(", "), label]);
     }
     let shown = &reactors[..reactors.len().min(10)];
-    format!("{toggle}{} and {} more reacted with {label}", shown.join(", "), count.saturating_sub(shown.len() as u64))
+    crate::nls::localize_args(
+        "vs/workbench/contrib/comments/browser/reactionsAction#comment.reactionMoreThanTen",
+        "{0}{1} and {2} more reacted with {3}",
+        &[&toggle, &shown.join(", "), &count.saturating_sub(shown.len() as u64).to_string(), label],
+    )
 }
 
 /// `commentBodyValue`: the text of a string or markdown body.

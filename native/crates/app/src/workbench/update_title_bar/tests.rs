@@ -41,3 +41,14 @@ fn a_long_version_row_wraps_inside_the_tooltip(cx: &mut gpui::TestAppContext) {
     let copy = cx.debug_bounds("latest-version").expect("the tooltip shows the latest version");
     assert!(copy.right() <= tooltip.right() - px(PADDING), "the copy button ends at {:?}, past the tooltip's content edge {:?}", copy.right(), tooltip.right() - px(PADDING));
 }
+
+#[test]
+fn localized_update_version_keeps_the_copy_value_and_progress_units() {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/contrib/update/browser/updateTooltip": { "updateTooltip.latestVersionLabelWithCommit": "{1} — najnowsza wersja {0}" },
+        "vs/workbench/contrib/update/common/updateUtils": { "update.timeRemainingHours": "{0} godz." }
+    }));
+    assert_eq!(version_label(false, "1.2.3", "123456789"), ("1234567 — najnowsza wersja 1.2.3".into(), "1.2.3 (123456789)".into()));
+    assert_eq!(format_time_remaining(5400), "1.5 godz.");
+    assert_eq!(format_time_remaining(3600), "1 hour");
+}

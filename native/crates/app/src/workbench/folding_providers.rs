@@ -210,11 +210,12 @@ impl Workbench {
         }
     }
 
-    /// The hidden lines can have changed: the host hears the visible ranges, the window redraws.
+    /// The hidden lines can have changed: the host hears the visible ranges, the active editor and the status bar's
+    /// language status draw again.
     fn folding_regions_changed(&mut self, cx: &mut Context<Self>) {
         self.host.send_visible_ranges(&self.editors);
         self.refresh_language_status(cx);
-        cx.notify();
+        self.notify_active_editor_parts(cx);
     }
 }
 

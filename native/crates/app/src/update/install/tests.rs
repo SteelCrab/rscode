@@ -137,7 +137,7 @@ fn a_failed_move_in_puts_the_installed_app_back() {
     assert!(format!("{error:#}").contains("the installed app was put back"), "{error:#}");
     assert_eq!(marker(&installed), "N");
     assert!(!aside.exists());
-    // An immutable update cannot be renamed, the failure port/tools/update-check uses for the end-to-end rollback.
+    // An immutable update cannot be renamed, the failure port/tools/release/update-check uses for the end-to-end rollback.
     let new = app_with(&dir.join("staging"), "VSRustium.app", "N+1");
     assert!(Command::new("chflags").arg("uchg").arg(&new).status().unwrap().success());
     let result = replace(&new, &installed, &aside);
@@ -146,10 +146,10 @@ fn a_failed_move_in_puts_the_installed_app_back() {
     assert_eq!(marker(&installed), "N");
 }
 
-/// The failure cases of port/tools/update-check on its signed packages, without a window:
+/// The failure cases of port/tools/release/update-check on its signed packages, without a window:
 /// `UPDATE_CHECK_PACKAGES=/tmp/update-check/packages cargo gc test -p app update::install -- --ignored`.
 #[test]
-#[ignore = "needs the packages of port/tools/update-check"]
+#[ignore = "needs the packages of port/tools/release/update-check"]
 fn the_packaged_builds_verify_as_the_update_check_expects() {
     let packages = PathBuf::from(std::env::var("UPDATE_CHECK_PACKAGES").expect("UPDATE_CHECK_PACKAGES"));
     let installed_n = packages.join("N/VSRustium.app");

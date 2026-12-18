@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{Context, PromptLevel, Window};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::model_events::Cursor;
@@ -63,7 +63,11 @@ impl Workbench {
                 workbench.clear_history();
                 return Outcome::done();
             }
-            let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Do you want to clear the history of recently opened editors?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
+            let message = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#confirmClearEditorHistoryMessage"), "Do you want to clear the history of recently opened editors?");
+            let detail = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#confirmClearDetail"), "This action is irreversible!");
+            let clear = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#clearButtonLabel"), "&&Clear");
+            let cancel = crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel");
+            let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[&clear, &cancel], None, cx);
             cx.spawn(async move |workbench, cx| {
                 if matches!(answer.await, Ok((0, _))) {
                     let _ = workbench.update(cx, |workbench, _| workbench.clear_history());
@@ -87,7 +91,7 @@ impl Workbench {
     }
 
     /// historyService.ts `updateContextKeys`, for the stacks of the active group and editor.
-    pub(super) fn history_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn history_context(&self, context: &mut crate::contextkey::KeyContext) {
         let stacks = self.history.stacks.get(&self.navigation_key());
         let can = |filter: Filter, check: fn(&crate::navigation::Stack) -> bool| stacks.is_some_and(|stacks| check(stacks.stack(filter)));
         context.insert("canNavigateBack".into(), json!(can(Filter::None, |stack| stack.can_go_back())));

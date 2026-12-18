@@ -186,14 +186,14 @@ impl Workbench {
                 items.push(json!({
                     "text": "$(dialog-warning)",
                     "command": { "id": "workbench.extensions.search", "arguments": [format!("@tag:{}", cell.language)], "title": "Search Extensions" },
-                    "tooltip": format!("Unknown cell language. Click to search for '{}' extensions", cell.language),
+                    "tooltip": crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/statusBarProviders#notebook.cell.status.searchLanguageExtensions", "Unknown cell language. Click to search for '{0}' extensions", &[&cell.language]),
                     "alignment": 2,
                     "priority": -9007199254740990i64,
                 }));
                 cell.language.clone()
             }
         };
-        items.push(json!({ "text": display, "command": CHANGE_CELL_LANGUAGE, "tooltip": "Select Cell Language Mode", "alignment": 2, "priority": -9007199254740991i64 }));
+        items.push(json!({ "text": display, "command": CHANGE_CELL_LANGUAGE, "tooltip": crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/statusBarProviders#notebook.cell.status.language"), "Select Cell Language Mode"), "alignment": 2, "priority": -9007199254740991i64 }));
         items
     }
 
@@ -250,14 +250,13 @@ impl Workbench {
                 true => language == "markdown",
                 false => language == cell.language,
             };
-            if !self.languages.is_registered(&language) {
-                continue;
-            }
+            // editActions.ts: a language without a name (unregistered, or hidden as `scminput`) is not offered.
+            let Some(name) = self.languages.language_name(&language) else { continue };
             let description = match current {
-                true => format!("({language}) - Current Language"),
-                false => format!("({language})"),
+                true => crate::nls::localize_args("vs/workbench/contrib/notebook/browser/controller/editActions#languageDescription", "({0}) - Current Language", &[&language]),
+                false => crate::nls::localize_args("vs/workbench/contrib/notebook/browser/controller/editActions#languageDescriptionConfigured", "({0})", &[&language]),
             };
-            let item = Item { description: Some(description), language_icon: Some(language.clone()), ..label_item(self.languages.name(&language)) };
+            let item = Item { description: Some(description), language_icon: Some(language.clone()), ..label_item(name) };
             let pick = StatusPick::CellLanguage { notebook: key.to_owned(), handle, language: Some(language.clone()) };
             match language == "markdown" || language == cell.language {
                 true => top.push((Entry::Item(item), pick)),
@@ -266,14 +265,14 @@ impl Workbench {
         }
         main.sort_by(|(a, _), (b, _)| a.description.cmp(&b.description));
         let mut rows = vec![
-            (Entry::Item(label_item("Auto Detect")), StatusPick::CellLanguage { notebook: key.to_owned(), handle, language: None }),
-            (Entry::Separator(Some("languages (identifier)".into())), StatusPick::Nothing),
+            (Entry::Item(label_item(&crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/editActions#autoDetect"), "Auto Detect"))), StatusPick::CellLanguage { notebook: key.to_owned(), handle, language: None }),
+            (Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/editActions#languagesPicks"), "languages (identifier)").into_owned())), StatusPick::Nothing),
         ];
         rows.extend(top);
         rows.push((Entry::Separator(None), StatusPick::Nothing));
         rows.extend(main.into_iter().map(|(item, pick)| (Entry::Item(item), pick)));
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Language Mode".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/editActions#pickLanguageToConfigure"), "Select Language Mode").into_owned());
         self.show_status_picker(input, rows, window, cx);
     }
 
@@ -339,11 +338,11 @@ impl Workbench {
         let state = self.host.notebooks.kernels.state(key, cell.handle);
         let internal = &cell.internal_metadata;
         let icon = match state {
-            None if internal["lastRunSuccess"] == true => Some(("$(notebook-state-success)", "Success")),
-            None if internal["lastRunSuccess"] == false => Some(("$(notebook-state-error)", "Failed")),
+            None if internal["lastRunSuccess"] == true => Some(("$(notebook-state-success)", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/executionStatusBarItemController#notebook.cell.status.success"), "Success"))),
+            None if internal["lastRunSuccess"] == false => Some(("$(notebook-state-error)", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/executionStatusBarItemController#notebook.cell.status.failed"), "Failed"))),
             None => None,
-            Some(ExecutionState::Pending | ExecutionState::Unconfirmed) => Some(("$(notebook-state-pending)", "Pending")),
-            Some(ExecutionState::Executing) => Some(("$(notebook-state-executing~spin)", "Executing")),
+            Some(ExecutionState::Pending | ExecutionState::Unconfirmed) => Some(("$(notebook-state-pending)", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/executionStatusBarItemController#notebook.cell.status.pending"), "Pending"))),
+            Some(ExecutionState::Executing) => Some(("$(notebook-state-executing~spin)", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/executionStatusBarItemController#notebook.cell.status.executing"), "Executing"))),
         };
         let mut items: Vec<Value> = icon.into_iter().map(|(text, tooltip)| json!({ "text": text, "tooltip": tooltip, "alignment": 1, "priority": 9007199254740991i64 })).collect();
         let start = internal["runStartTime"].as_f64();

@@ -372,7 +372,8 @@ impl Workbench {
     /// the focus the widget held back to the editor.
     pub(super) fn follow_content_hover_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = &self.content_hover.shown {
-            let drawn = self.content_hover.drawn.replace(false);
+            // The editor part kept its frame: the hover it drew still shows.
+            let drawn = self.content_hover.drawn.replace(false) || !self.part_drew(super::part_view::CachedPart::Grid(super::layout::Part::Editor));
             if !drawn || self.editor_scroll(shown.anchor.model_id) != shown.scroll {
                 self.content_hover.operation = None;
                 self.content_hover.reschedule = None;
@@ -657,7 +658,7 @@ impl Workbench {
             return;
         }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.aria_status("Copied to clipboard");
+        self.aria_status(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/hoverCopyButton#hover.copied"), "Copied to clipboard"));
         cx.notify();
     }
 
@@ -974,7 +975,7 @@ impl Workbench {
         let mut parts = operation.parts.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None, copy_content: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markdownHoverParticipant#modesContentHover.loading"), "Loading...") })]), source: None, copy_content: None });
         }
         let complete = operation.state == State::Idle;
         let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
@@ -1050,7 +1051,7 @@ impl Workbench {
                 "inString": token == textmate::StandardTokenType::String,
             });
             let uri = format!("command:editor.action.unicodeHighlight.showExcludeOptions?{}", encode_uri_component(&args.to_string()));
-            let value = format!("{reason_text}&nbsp;[Adjust settings]({uri} \"Configure Unicode Highlight Options\")");
+            let value = unicode_hover_link(&reason_text, &uri);
             let content = PartContent::Markdown(vec![json!({ "value": value, "isTrusted": true })]);
             parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None, copy_content: None });
         }
@@ -1159,6 +1160,26 @@ fn unicode_reason_value(reason: HighlightReason, highlighter: &CodePointHighligh
         HighlightReason::Invisible => json!({ "kind": 1 }),
         HighlightReason::NonBasicAscii => json!({ "kind": 2 }),
     }
+}
+
+/// unicodeHighlighter.ts uses MarkdownString.appendLink on the trusted exclude-options command.
+fn unicode_hover_link(reason: &str, uri: &str) -> String {
+    use super::links::{escape_link_destination, escape_link_text, escape_link_title};
+
+    let label = crate::nls::localize_key(Some("vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter#unicodeHighlight.adjustSettings"), "Adjust settings");
+    let title = crate::nls::localize_key(Some("vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter#unicodeHighlight.configureUnicodeHighlightOptions"), "Configure Unicode Highlight Options");
+    format!("{reason}&nbsp;[{}]({} \"{}\")", escape_link_text(&label), escape_link_destination(uri), escape_link_title(&title))
+}
+
+#[test]
+fn localized_unicode_hover_preserves_the_command_and_escapes_link_delimiters() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter": {
+            "unicodeHighlight.adjustSettings": "Dostosuj [ustawienia]",
+            "unicodeHighlight.configureUnicodeHighlightOptions": "Opcje \"Unicode\""
+        }
+    }));
+    assert_eq!(unicode_hover_link("U+200b", "command:exclude?%5B%5D"), r#"U+200b&nbsp;[Dostosuj \[ustawienia\]](command:exclude?%5B%5D "Opcje &#34;Unicode&#34;")"#);
 }
 
 /// `encodeURIComponent`.

@@ -166,4 +166,8 @@ fn inline_coverage_badges_primary_counts_and_marks_missed_empty_branches() {
     assert_eq!(describe(&details, 0, Some(1), &lines), "Branch `else` in `if (a) {  b();}` was not covered.");
     assert_eq!(describe(&details, 0, None, &lines), "1 of 2 of branches in `if (a) {  b();}` were covered.");
     assert_eq!(describe(&details, 1, None, &lines), "``b();`` was not executed.");
+    let _pack = crate::nls::test_pack::set(json!({"vs/workbench/contrib/testing/browser/codeCoverageDecorations": {
+        "coverage.branchNotCovered": "W {1} nie wykonano gałęzi {0}."
+    }}));
+    assert_eq!(describe(&details, 0, Some(1), &lines), "W `if (a) {  b();}` nie wykonano gałęzi `else`.");
 }

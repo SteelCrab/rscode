@@ -26,11 +26,11 @@ pub const ICONS: [&str; 83] = [
     "symbol-ruler", "dashboard", "calendar", "shield", "verified", "debug", "flame", "compass", "paintcan", "archive", "mic", "jersey",
 ];
 
-/// iconPicker.ts `pickIcons`' icons: the codicons but `blank`, one id per font character, from
-/// port/tools/gen-icon-registry.ts.
+/// iconPicker.ts `getPickableIcons`: the codicons but `blank` and the small and compact glyphs, one id per font character, from
+/// port/tools/generate/gen-icon-registry.ts.
 static PICKER_ICONS: LazyLock<Vec<String>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_picker.json")).expect("icon_picker.json is a list of ids"));
 
-/// codiconsMetadata.ts' search terms by codicon id, from port/tools/gen-icon-registry.ts.
+/// codiconsMetadata.ts' search terms by codicon id, from port/tools/generate/gen-icon-registry.ts.
 static SEARCH_TERMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_search_terms.json")).expect("icon_search_terms.json maps ids to terms"));
 
 /// userDataProfileIcons.ts `DEFAULT_ICON` (`settings-view-bar-icon`, drawn as the settings gear).
@@ -47,13 +47,13 @@ const ICON_BOX: f32 = 36.;
 const GLYPH_SIZE: f32 = 16.;
 
 /// What the picker sets the icon of: an existing profile by id, the new profile form, a terminal instance, or the
-/// terminal of the appearance panel's More Icons, which keeps the picker open.
+/// embedded icon search of the Appearance editor (which keeps the picker open and selects on grid focus).
 #[derive(Clone, Debug, PartialEq)]
 pub enum IconTarget {
     Profile(String),
     NewProfile,
     Terminal(u32),
-    Appearance(u32),
+    AppearanceEditor,
 }
 
 /// The shown picker and the focus handles of its input and icons, kept across pickers.
@@ -101,7 +101,7 @@ impl IconSelectBox {
     /// `clearInput` then `focus`: every icon, the first one focused, the input focused.
     pub fn new(target: IconTarget) -> Self {
         let icons = match target {
-            IconTarget::Terminal(_) | IconTarget::Appearance(_) => PICKER_ICONS.iter().map(String::as_str).collect(),
+            IconTarget::Terminal(_) | IconTarget::AppearanceEditor => PICKER_ICONS.iter().map(String::as_str).collect(),
             IconTarget::Profile(_) | IconTarget::NewProfile => ICONS.to_vec(),
         };
         IconSelectBox { target, search: InputBox::new(String::new()), search_view: InputView::default(), rendered: icons.clone(), icons, focused: Some(0), grid_focused: false, scroll: ScrollHandle::new() }
@@ -168,6 +168,14 @@ impl IconSelectBox {
 
     pub fn focus_last(&mut self) {
         self.focus_icon(self.rendered.len() as isize - 1);
+    }
+
+    pub fn focused_icon(&self) -> Option<&'static str> {
+        self.focused.and_then(|index| self.rendered.get(index).copied())
+    }
+
+    pub fn has_results(&self) -> bool {
+        !self.rendered.is_empty()
     }
 
     /// The `showIconInfo` label: "Icon name: <id>" with the search's match in the id, empty without a focused icon.
@@ -243,6 +251,7 @@ impl Workbench {
                 if let Some(picker) = workbench.icon_select.picker.as_mut() {
                     focus(picker, per_row);
                     workbench.focus_icon_select_box(window, cx);
+                    workbench.sync_appearance_icon_grid_selection(cx);
                 }
                 Outcome::done()
             });
@@ -278,7 +287,7 @@ impl Workbench {
                     window.focus(&focus, cx);
                 }
             }
-            IconTarget::Appearance(_) => {}
+            IconTarget::AppearanceEditor => {}
         }
         cx.notify();
     }
@@ -304,7 +313,7 @@ impl Workbench {
     fn icon_select_grid(&self, window: &Window) -> Grid {
         match self.icon_select.picker.as_ref().map(|picker| &picker.target) {
             Some(IconTarget::Terminal(_)) => grid(super::quick_input_view::widget_width(f32::from(window.viewport_size().width)), ICON_BOX, 0.),
-            Some(IconTarget::Appearance(_)) => super::appearance_customization::icon_grid(),
+            Some(IconTarget::AppearanceEditor) => super::appearance_customization::icon_grid(),
             _ => grid(WIDTH, ICON_BOX, 0.),
         }
     }
@@ -318,9 +327,11 @@ impl Workbench {
             return false;
         }
         let Some(action) = picker.key_action(keystroke) else { return false };
+        let embedded = matches!(picker.target, IconTarget::AppearanceEditor);
         let per_row = self.icon_select_grid(window).per_row;
         let picker = self.icon_select.picker.as_mut().expect("checked above");
         match action {
+            KeyAction::Close if embedded => return false,
             KeyAction::Close => {
                 self.hide_icon_select_box(window, cx);
                 return true;
@@ -337,6 +348,9 @@ impl Workbench {
             KeyAction::Last => picker.focus_last(),
         }
         self.focus_icon_select_box(window, cx);
+        if embedded {
+            self.sync_appearance_icon_grid_selection(cx);
+        }
         true
     }
 
@@ -350,9 +364,9 @@ impl Workbench {
     pub(super) fn select_icon(&mut self, icon: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &self.icon_select.picker else { return };
         let target = picker.target.clone();
-        // appearanceCustomizationWidget.ts: a choice applies at once and the panel stays open.
-        if let IconTarget::Appearance(id) = target {
-            return self.apply_terminal_appearance(id, super::appearance_customization::Row::Icon, icon, cx);
+        // appearanceCustomizationWidget.ts: a choice updates the draft and the editor stays open.
+        if matches!(target, IconTarget::AppearanceEditor) {
+            return self.set_appearance_draft_icon(icon, cx);
         }
         self.hide_icon_select_box(window, cx);
         match (target, icon) {
@@ -430,7 +444,10 @@ impl Workbench {
         let input_border = if search_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
         // A bare `.monaco-inputbox`: 4px padding around a 15px normal line and its 1px border, with 4px corners.
         let search = div()
+            .id("icon-select-search")
+            .role(gpui::Role::SearchInput)
             .debug_selector(|| "icon-select-search".into())
+            .aria_label(crate::nls::localize_key(Some("vs/base/browser/ui/icons/iconSelectBox#iconSelect.search"), "Search icons").into_owned())
             .h(px(25.))
             .rounded(px(4.))
             .flex()
@@ -439,22 +456,24 @@ impl Workbench {
             .border_1()
             .border_color(input_border)
             .bg(self.color("input.background"))
-            .child(self.input_text(InputId::IconSelectSearch, InputLook { password: false, placeholder: Some("Search icons".into()), focused: search_focused }, cx));
+            .child(self.input_text(InputId::IconSelectSearch, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/base/browser/ui/icons/iconSelectBox#iconSelect.placeholder"), "Search icons").into_owned()), focused: search_focused }, cx));
         div().pb(px(10.)).child(search)
     }
 
     pub(super) fn icon_grid(&self, picker: &IconSelectBox, grid: Grid, height: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let grid_focus = self.icon_select.grid_focus.clone();
         let grid_focused = grid_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        // The appearance panel's grid is in the menu's colors and marks its terminal's current icon (`setCurrent`).
-        let (foreground, current) = match picker.target {
-            IconTarget::Appearance(id) => (self.foreground_or("menu.foreground"), self.terminal_appearance(id).0),
-            _ => (self.color("editorHoverWidget.foreground"), None),
+        // The embedded Appearance editor grid uses foreground and marks its current draft icon (`setCurrent`).
+        let (foreground, current, embedded) = match picker.target {
+            IconTarget::AppearanceEditor => (self.color("foreground"), self.appearance_editor.draft_icon.as_str().map(str::to_owned), true),
+            _ => (self.color("editorHoverWidget.foreground"), None, false),
         };
         let focused_background = self.color("list.inactiveSelectionBackground");
         let focused_foreground = self.theme.color("list.inactiveSelectionForeground").unwrap_or(foreground);
         let hover_background = self.color("toolbar.hoverBackground");
-        let marker = self.color("inputOption.activeBorder");
+        let active_bg = self.color("inputOption.activeBackground");
+        let active_border = self.color("inputOption.activeBorder");
+        let marker = if embedded { foreground } else { active_border };
         let mut icons = div().id("icon-select-icons").pl(px(grid.padding_left)).py(px(grid.gap / 2.)).gap(px(grid.gap)).flex().flex_wrap().content_start();
         if let Some(focus) = &grid_focus {
             icons = icons.track_focus(focus);
@@ -465,7 +484,7 @@ impl Workbench {
         for (index, &icon) in picker.rendered.iter().enumerate() {
             let is_current = current.as_deref() == Some(icon);
             // iconSelectBox.css `.focused:not(.current)`: the current icon keeps its marker instead of the fill.
-            let focused = picker.focused == Some(index) && !is_current;
+            let focused = picker.focused == Some(index) && !is_current && !embedded;
             let color = if focused { focused_foreground } else { foreground };
             let cell = self
                 .icon(icon, grid.size, GLYPH_SIZE, color)
@@ -474,6 +493,7 @@ impl Workbench {
                 .mr(px(grid.margin))
                 .rounded(px(5.))
                 .cursor_pointer()
+                .when(is_current && embedded, |cell| cell.bg(active_bg).border_1().border_color(active_border))
                 .when(focused, |cell| cell.bg(focused_background))
                 .when(picker.focused == Some(index) && grid_focused, |cell| cell.border_1().border_color(self.color("focusBorder")))
                 .when(!focused, |cell| cell.hover(|cell| cell.bg(hover_background)))
@@ -495,10 +515,10 @@ impl Workbench {
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .child(super::output_view::bounds_tracker(bounds))
-            .child(self.hover_target("profile-icon-hover", super::hover::HoverContent::Text("Click to change icon".into()), HoverOptions::element()))
+            .child(self.hover_target("profile-icon-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#changeIcon"), "Click to change icon").into_owned()), HoverOptions::element()))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.show_icon_select_box(target.clone(), window, cx)));
-        div().flex().items_center().line_height(px(22.)).child(button).child(div().mt(px(-1.)).opacity(0.9).child("Profile icon to be shown in the activity bar"))
+        div().flex().items_center().line_height(px(22.)).child(button).child(div().mt(px(-1.)).opacity(0.9).child(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#icon-description"), "Profile icon to be shown in the activity bar").into_owned()))
     }
 }
 

@@ -480,10 +480,12 @@ impl Window {
     /// texture keeps its previous contents, and the version the next paint
     /// carries does not advance.
     ///
-    /// Called outside a frame, this marks the window for a full redraw, so
-    /// cached content showing the texture — a retained view that would draw
-    /// nothing again, or a scroll-layer tile — re-renders with the new
-    /// contents even though no element state changed. Called while a frame is
+    /// Called outside a frame, this shows the new contents as
+    /// [`Window::refresh_dynamic_texture`] does: a texture the last frame
+    /// painted straight into its scene only needs that frame presented again,
+    /// which samples the texture anew, so the window is presented without a
+    /// redraw; cached content showing it — a recorded layer, a scroll-layer
+    /// tile — is invalidated and the window redrawn. Called while a frame is
     /// drawing, the upload lands on the next frame and the window is not
     /// marked: painting cannot schedule a redraw, so an element that streams
     /// from its own paint should ask the window to draw again itself.
@@ -495,7 +497,7 @@ impl Window {
         bytes_per_row: u32,
     ) -> Result<()> {
         update(texture, bounds, bytes, bytes_per_row)?;
-        self.refresh();
+        self.show_texture_contents(texture);
         Ok(())
     }
 
@@ -505,8 +507,18 @@ impl Window {
     /// next paint carries. A removed texture is refused.
     pub fn refresh_dynamic_texture(&mut self, texture: DynamicTexture) -> Result<()> {
         mark_written(texture)?;
+        self.show_texture_contents(texture);
+        Ok(())
+    }
+
+    /// Shows new contents of `texture` at the least cost: a present of the
+    /// last frame when it painted the texture straight into its scene, else an
+    /// invalidation of the cached content holding it and a redraw; nothing when
+    /// the last frame did not paint it. Does nothing while a frame is drawing,
+    /// which paints the texture's current contents.
+    fn show_texture_contents(&mut self, texture: DynamicTexture) {
         if !self.invalidator.not_drawing() {
-            return Ok(());
+            return;
         }
 
         let layers = &mut self.fast_layers;
@@ -515,9 +527,11 @@ impl Window {
             dependencies.rebuild(&self.rendered_frame.scene, &layers.layers);
             dependencies
         });
+        // A texture the last frame did not paint shows nowhere, so its new
+        // contents change nothing on screen: an element that starts painting
+        // it draws again for its own reasons, as the one that created it does.
         let Some(usage) = dependencies.0.get(&texture.id) else {
-            self.refresh();
-            return Ok(());
+            return;
         };
 
         for id in &usage.cached_layers {
@@ -533,7 +547,6 @@ impl Window {
         } else {
             self.refresh();
         }
-        Ok(())
     }
 
     /// Paints the current contents of a mutable texture into the scene.

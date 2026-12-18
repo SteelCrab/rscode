@@ -38,7 +38,7 @@ impl Workbench {
                 Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), ..Item::default() })
             });
             let mut input = QuickInput::new(0, Kind::QuickPick);
-            input.placeholder = Some("Select workspace folder".into());
+            input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/externalTerminal/electron-browser/externalTerminal.contribution#selectWorkspace"), "Select workspace folder").into_owned());
             input.set_items(items.collect());
             let picked = self.choose(input, window, cx);
             return cx.background_executor().spawn(async move {

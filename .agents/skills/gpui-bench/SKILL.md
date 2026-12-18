@@ -34,7 +34,7 @@ Ask only for inputs that cannot be derived from the repository, issue, trace, or
 - Do not use `TestAppContext`, deterministic test executors, reduced test-only CRDT settings, fake clocks, fake filesystems, or fake services merely because setup is easier.
 - A narrow benchmark seam may simulate an external boundary such as a PTY, server, or filesystem event, but everything after that boundary should follow the production path.
 - A performance fix should normally include or extend a benchmark that reproduces its problem. If it does not, explain why before implementing the fix.
-- Every benchmark or profile invocation run by an agent must have a hard timeout of at most five minutes. Run it on the Studio (`port/tools/studio 'cd native && timeout 300 cargo bench ...'`), never on this machine.
+- Every benchmark or profile invocation run by an agent must have a hard timeout of at most five minutes. Run it on the Studio (`port/tools/infra/studio 'cd native && timeout 300 cargo bench ...'`), never on this machine.
 - Run smoke and quick modes before measured runs. Never start an unbounded profile or Criterion run.
 - Do not run measured benchmarks concurrently. Parallel benchmark processes contaminate each other's results.
 - Preserve correctness assertions in benchmark fixtures. Faster output that loses work is not an improvement.

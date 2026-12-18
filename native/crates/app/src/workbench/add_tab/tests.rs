@@ -129,3 +129,36 @@ fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {
     assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Each group's button asks `MenuId.EditorTabsBarAddTab` with that group's keys (`with_group` makes it the active one
+/// while its tab bar is drawn), not with the focused group's: an entry shown only beside one file puts the button in
+/// that file's group while the other group has the focus. A key context shared or cached across the groups of a
+/// frame would hide it there.
+#[gpui::test]
+fn each_group_asks_the_add_tab_menu_with_its_own_active_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("add-tab-groups", &["a.txt", "b.txt"], cx);
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.moveEditorToNextGroup", cx);
+    let only_beside = |file: &str, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.menus.retain(|item| item.title != "Only beside");
+            let entry = crate::menus::Entry::Command { id: UNTITLED_FILE_COMMAND.into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize(&format!("resourceFilename == '{file}'"));
+            workbench.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::EditorTabsBarAddTab, entry, title: "Only beside".into(), group: "navigation".into(), order: 9., when });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let middle = cx.update(|window, _| f32::from(window.viewport_size().width) / 2.);
+    let in_second_group = |cx: &mut VisualTestContext| cx.debug_bounds("add-tab").map(|bounds| f32::from(bounds.left()) > middle);
+    run("workbench.action.focusFirstEditorGroup", cx);
+    only_beside("b.txt", cx);
+    assert_eq!(in_second_group(cx), Some(true), "a's group has the focus; the button shows in b's group");
+    run("workbench.action.focusSecondEditorGroup", cx);
+    only_beside("a.txt", cx);
+    assert_eq!(in_second_group(cx), Some(false), "b's group has the focus; the button shows in a's group");
+    std::fs::remove_dir_all(dir).unwrap();
+}

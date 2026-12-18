@@ -1,5 +1,5 @@
 {
-	"measured": "port/results/benchmark.md: the packaged release app on a Mac Studio (M1 Max, 32 GB), the VS Code 1.148.0 checkout open, median of 5 runs of port/tools/bench",
+	"measured": "port/results/project/benchmark.md: the packaged release app on a Mac Studio (M1 Max, 32 GB), the VS Code 1.148.0 checkout open, median of 5 runs of port/tools/perf/bench",
 	"max_load": 10,
 	"metrics": {
 		"window_s": { "budget": 0.66, "margin": 0.3 },

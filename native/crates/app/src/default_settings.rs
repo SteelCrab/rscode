@@ -2,6 +2,8 @@
 //! editor and the default settings JSON are built from, and `DefaultRawSettingsEditorModel.content`, the text of
 //! `vscode://defaultsettings/defaultSettings.jsonc` (Preferences: Open Default Settings (JSON)).
 
+mod messages;
+
 use std::cmp::Ordering;
 
 use config::model::is_override_key;
@@ -51,6 +53,14 @@ pub struct Setting {
 pub fn registered_groups(registry: &Registry, target: Target) -> Vec<SettingsGroup> {
     let mut groups = parse_properties(registry, target);
     groups.retain(|group| !group.settings.is_empty());
+    for group in &mut groups {
+        if group.extension_id.is_none() && !group.title.is_empty() && let Some(title) = messages::group_title(&group.id) {
+            if group.section_title.is_some() {
+                group.section_title = Some(title.clone());
+            }
+            group.title = title;
+        }
+    }
     sort_groups(&mut groups);
     for group in &mut groups {
         group.settings.sort_by(|a, b| locale_compare(&a.key, &b.key));
@@ -172,16 +182,42 @@ fn parse_setting(key: &str, property: &Property, target: Target) -> Option<Setti
         enum_values = items["enum"].as_array().cloned();
         enum_descriptions = enum_descriptions_of(items);
     }
+    // preferencesModels.ts receives localized core schemas. Extension manifests already
+    // resolved their own package.nls values, even when the English happens to match.
+    let mut localized_description = None;
+    let mut deprecation_message = text("markdownDeprecationMessage").or(text("deprecationMessage")).map(str::to_string);
+    if property.source.is_none() && let Some(messages) = messages::messages(key) {
+        if !messages.description.is_empty() {
+            localized_description = Some(messages::description_lines(key, messages.description, description));
+        }
+        // A pack entry can borrow the process-wide language pack just like the English fallback.
+        let translate = |id: &str, text: &mut String| {
+            if !id.is_empty() {
+                let translated = crate::nls::localize_formatted(Some(id), text);
+                if translated != text.as_str() {
+                    *text = translated.into_owned();
+                }
+            }
+        };
+        if let Some(message) = &mut deprecation_message {
+            translate(messages.deprecation, message);
+        }
+        for (value, id) in enum_descriptions.iter_mut().flatten().zip(messages.options) {
+            if let Value::String(option) = value {
+                translate(id, option);
+            }
+        }
+    }
     Some(Setting {
         key: key.to_string(),
         value: property.default.clone(),
-        description: description.split('\n').map(str::to_string).collect(),
+        description: localized_description.unwrap_or_else(|| description.split('\n').map(str::to_owned).collect()),
         description_is_markdown: text("markdownDescription").is_some(),
         schema: (**schema).clone(),
         scope: Some(property.scope),
         restricted: property.restricted,
         extension_id: property.source.clone(),
-        deprecation_message: text("markdownDeprecationMessage").or(text("deprecationMessage")).map(str::to_string),
+        deprecation_message,
         deprecation_is_info: schema["deprecationMessageSeverity"] == "info",
         deprecation_show_in_settings: schema["deprecationMessageShowInSettings"] == true,
         enum_values,

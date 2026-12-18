@@ -64,3 +64,46 @@ fn the_question_follows_the_dialog_style(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n")), "ab");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// unusualLineTerminators.ts `unusualLineTerminators.message`/`.detail`/`.fix`/`.ignore`.
+#[gpui::test]
+fn the_question_follows_the_display_language_pack(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators": {
+            "unusualLineTerminators.message": "Ungewöhnliche Zeilenabschlusszeichen erkannt",
+            "unusualLineTerminators.detail": "Die Datei '{0}' enthält ungewöhnliche Zeilenabschlusszeichen. Es wird empfohlen, sie zu entfernen.",
+            "unusualLineTerminators.fix": "&&Ungewöhnliche Zeilenabschlusszeichen entfernen",
+            "unusualLineTerminators.ignore": "Ignorieren",
+        },
+    }));
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-unusual-nls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "a\u{2028}b").unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    let shown: Vec<(String, Option<String>, Vec<String>)> = workbench.read_with(cx, |workbench, _| {
+        workbench.dialogs.iter().map(|shown| (shown.dialog.message.clone(), shown.dialog.detail.clone(), shown.dialog.buttons.iter().map(|button| button.label.clone()).collect())).collect()
+    });
+    assert_eq!(
+        shown,
+        [(
+            "Ungewöhnliche Zeilenabschlusszeichen erkannt".to_owned(),
+            Some("Die Datei 'a.txt' enthält ungewöhnliche Zeilenabschlusszeichen. Es wird empfohlen, sie zu entfernen.".to_owned()),
+            vec!["Ungewöhnliche Zeilenabschlusszeichen entfernen".to_owned(), "Ignorieren".to_owned()],
+        )]
+    );
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

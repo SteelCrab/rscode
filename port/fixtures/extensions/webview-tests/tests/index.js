@@ -1,4 +1,4 @@
-// Webview checks run in code-gpui by port/tools/webview-check. The panel tests are the ones upstream removed from
+// Webview checks run in code-gpui by port/tools/extensions/webview-check. The panel tests are the ones upstream removed from
 // extensions/vscode-api-tests/src/singlefolder-tests/webview.test.ts in c5f857f0cf0 (skipped there as flaky in CI).
 const assert = require('assert');
 const http = require('http');

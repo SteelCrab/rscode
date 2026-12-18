@@ -249,3 +249,27 @@ fn only_a_signing_store_offers_install_anyway() {
     assert!(super::needs_install_anyway(&stores, &unsigned("signing")));
     assert!(!super::needs_install_anyway(&stores, &unsigned("unverified")));
 }
+
+#[gpui::test]
+fn update_buttons_keep_the_extension_id_and_version(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/extensions/browser/extensionsActions": {"update": "Aktualizuj", "update to": "Zainstaluj wersję {0}"}
+    }));
+    let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let extension = Extension {
+        local: Some(ScannedExtension { id: "test.pack".into(), location: root, description: json!({"version": "1.0.0"}).into() }),
+        gallery: Some(exthost::stores::GalleryExtension { id: "test.pack".into(), version: "2.0.0".into(), ..Default::default() }),
+        state: ExtensionState::Installed,
+        enablement: EnablementState::EnabledGlobally,
+        running: true,
+        restart_required: false,
+    };
+    for (editor, expected) in [(false, "Aktualizuj"), (true, "Zainstaluj wersję 2.0.0")] {
+        let buttons = workbench.read_with(cx, |workbench, _| workbench.extension_buttons(&extension, editor));
+        assert_eq!(buttons[0].command, "extensions.update");
+        assert_eq!(buttons[0].args, [json!("test.pack")]);
+        assert_eq!(buttons[0].label, expected);
+    }
+}

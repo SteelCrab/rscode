@@ -1,6 +1,7 @@
 //! workbench/contrib/logs: Set Log Level..., Set Default Log Level, Show Window Log, Open Logs Folder and Open
 //! Extension Logs Folder (logs.contribution.ts, logsActions.ts), with output.contribution.ts Show Logs... and Open
-//! Log..., and logsDataCleaner.ts removing the folders of old sessions.
+//! Log..., and logsDataCleaner.ts removing the folders of old sessions. Configure Runtime Arguments
+//! (developerActions.ts) is here for argv.json, which Set Default Log Level writes.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::output_actions::{OutputPick, OutputPicks};
 use crate::commands::Outcome;
+use crate::nls::{localize_args, localize_key};
 use crate::output::log_levels::{self, DefaultLogLevels};
 use crate::output::{LOG_LEVELS, OutputChannel, WINDOW_LOG_ID};
 use crate::quick_input::{Button, Entry, Item};
@@ -38,6 +40,15 @@ impl Workbench {
                 Err(error) => Outcome::error(&format!("cannot write {}: {error}", workbench.output.argv_file.display())),
             }
         });
+        // developerActions.ts ConfigureRuntimeArgumentsAction.
+        self.commands.register("workbench.action.configureRuntimeArguments", |workbench, _, window, cx| {
+            let argv_file = workbench.output.argv_file.clone();
+            if let Err(error) = log_levels::create_default_argv(&argv_file) {
+                return Outcome::error(&format!("cannot create {}: {error}", argv_file.display()));
+            }
+            workbench.open_file(argv_file, true, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.showWindowLog", |workbench, _, window, cx| {
             workbench.show_output_channel(WINDOW_LOG_ID, false, window, cx);
             Outcome::done()
@@ -53,7 +64,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.openLogsFolder", |workbench, _, _, cx| {
             if let Some(logs_home) = workbench.window_logs_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)) {
-                // shortcut: the port has no main process writing main.log; its session folder is revealed instead.
+                // shortcut: main.log holds only panics (main.rs `log_panics_to`); without one the session folder is revealed instead.
                 let main_log = logs_home.join("main.log");
                 cx.reveal_path(if main_log.exists() { &main_log } else { &logs_home });
             }
@@ -156,21 +167,24 @@ impl Workbench {
             }
         }
         let mut picks = OutputPicks::default();
-        picks.entries.push(Entry::Separator(Some("All".into())));
+        picks.entries.push(Entry::Separator(Some(localize_key(Some("vs/workbench/contrib/logs/common/logsActions#all"), "All").into_owned())));
         for (item, level) in level_items(defaults.level(None), global, true) {
             picks.push(item, OutputPick::Level(level));
         }
-        for (separator, mut rows) in [("Extension Logs", extension_logs), ("Logs", logs)] {
-            if separator == "Extension Logs" && rows.is_empty() {
+        for (separator, mut rows) in [
+            ((!extension_logs.is_empty()).then(|| localize_key(Some("vs/workbench/contrib/logs/common/logsActions#extensionLogs"), "Extension Logs")), extension_logs),
+            (Some(localize_key(Some("vs/workbench/contrib/logs/common/logsActions#loggers"), "Logs")), logs),
+        ] {
+            let Some(separator) = separator else {
                 continue;
-            }
-            picks.entries.push(Entry::Separator(Some(separator.into())));
+            };
+            picks.entries.push(Entry::Separator(Some(separator.into_owned())));
             rows.sort_by_key(|(label, _, _)| label.to_lowercase());
             for (label, description, id) in rows {
                 picks.push(Item { label, description, ..Item::default() }, OutputPick::LogChannel(id));
             }
         }
-        self.show_output_picker("Set Log Level", picks, &[], window, cx);
+        self.show_output_picker(&localize_key(Some("vs/workbench/contrib/logs/common/logsActions#selectlog"), "Set Log Level"), picks, &[], window, cx);
     }
 
     /// logsActions.ts `SetLogLevelAction.setLogLevelForChannel`: the levels of one log channel, the global level active.
@@ -178,7 +192,7 @@ impl Workbench {
         let Some(channel) = self.output.channel(id) else { return };
         let default = self.output.default_log_levels().level(channel.extension_id.as_deref());
         let current = self.output.channel_log_level(id).unwrap_or(default);
-        let placeholder = format!(" {}: Select log level", channel.label);
+        let placeholder = localize_args("vs/workbench/contrib/logs/common/logsActions#selectLogLevelFor", " {0}: Select log level", &[&channel.label]);
         let mut picks = OutputPicks::default();
         let mut active = Vec::new();
         for (item, level) in level_items(default, current, channel.extension_id.is_some()) {
@@ -198,12 +212,12 @@ impl Workbench {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
         if !extension_logs.is_empty() && !logs.is_empty() {
-            picks.entries.push(Entry::Separator(Some("Extension Logs".into())));
+            picks.entries.push(Entry::Separator(Some(localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#extensionLogs"), "Extension Logs").into_owned())));
         }
         for channel in &extension_logs {
             picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::Show(channel.id.clone()));
         }
-        self.show_output_picker("Select Log", picks, &[], window, cx);
+        self.show_output_picker(&localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectlog"), "Select Log"), picks, &[], window, cx);
     }
 
     /// output.contribution.ts `registerOpenLogFileAction`: the log of the id argument, else a pick of the extension
@@ -227,7 +241,7 @@ impl Workbench {
                 picks.push(Item { label: channel.label.clone(), ..Item::default() }, OutputPick::OpenFile(channel.id.clone()));
             }
         }
-        self.show_output_picker("Select Log File", picks, &[], window, cx);
+        self.show_output_picker(&localize_key(Some("vs/workbench/contrib/output/browser/output.contribution#selectlogFile"), "Select Log File"), picks, &[], window, cx);
     }
 }
 
@@ -235,10 +249,14 @@ impl Workbench {
 /// Default Log Level button on the others when the default can be set.
 fn level_items(default: u8, current: u8, can_set_default: bool) -> Vec<(Item, u8)> {
     let mut items = Vec::new();
-    for &(level, _, _) in &LOG_LEVELS {
-        let button = Button { codicon: Some("check-all".into()), tooltip: Some("Set as Default Log Level".into()), ..Button::default() };
-        let buttons = if can_set_default && level != default { vec![button] } else { Vec::new() };
-        let description = (level == default).then(|| "Default".to_owned());
+    for &(level, _) in &LOG_LEVELS {
+        let buttons = if can_set_default && level != default {
+            let tooltip = localize_key(Some("vs/workbench/contrib/logs/common/logsActions#resetLogLevel"), "Set as Default Log Level");
+            vec![Button { codicon: Some("check-all".into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }]
+        } else {
+            Vec::new()
+        };
+        let description = (level == default).then(|| localize_key(Some("vs/workbench/contrib/logs/common/logsActions#default"), "Default").into_owned());
         items.push((Item { label: level_label(level, Some(current)), description, buttons, ..Item::default() }, level));
     }
     items
@@ -246,8 +264,8 @@ fn level_items(default: u8, current: u8, can_set_default: bool) -> Vec<(Item, u8
 
 /// logsActions.ts `getLabel`.
 fn level_label(level: u8, current: Option<u8>) -> String {
-    let label = LOG_LEVELS.iter().find(|(known, _, _)| *known == level).expect("a log level").2;
-    if current == Some(level) { format!("$(check) {label}") } else { label.to_owned() }
+    let label = crate::output::log_level_label(level);
+    if current == Some(level) { format!("$(check) {label}") } else { label }
 }
 
 /// logsDataCleaner.ts (sharedProcess): ten seconds after startup, the session folders of `<userData>/logs` but the
@@ -278,6 +296,22 @@ fn is_session_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn localized_log_levels_keep_their_ids() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/platform/log/common/log": { "warn": "Ostrzeżenie" },
+            "vs/workbench/contrib/logs/common/logsActions": { "default": "Domyślny", "resetLogLevel": "Ustaw domyślny" }
+        }));
+        let levels = super::level_items(3, 4, true);
+        let (warning, level) = &levels[3];
+        assert_eq!(*level, 4);
+        assert_eq!(crate::output::log_level_name(*level), "warn");
+        assert_eq!(warning.label, "$(check) Ostrzeżenie");
+        assert_eq!(warning.buttons[0].tooltip.as_deref(), Some("Ustaw domyślny"));
+        assert_eq!(warning.buttons[0].codicon.as_deref(), Some("check-all"));
+        assert_eq!(levels[2].0.description.as_deref(), Some("Domyślny"));
+    }
+
     #[test]
     fn old_log_sessions_are_removed() {
         let root = std::env::temp_dir().join(format!("code-gpui-logs-{}", std::process::id()));

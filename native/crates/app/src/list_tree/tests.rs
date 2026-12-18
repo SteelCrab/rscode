@@ -82,3 +82,28 @@ fn smooth_scrolling_eases_out_and_skips_long_jumps() {
     assert_eq!(smooth_scroll_position(0., 2000., 400., 0.33), 1700.);
     assert!((smooth_scroll_position(0., 2000., 400., 0.165) - 262.5).abs() < 0.01);
 }
+
+/// listCommands.test.ts `Shift+Arrow starts a new tree selection when the focus moved away from the selection`: the
+/// folder 0 is selected and a plain arrow key moved the focus to its first child 1.
+#[test]
+fn shift_arrow_starts_a_new_selection_away_from_the_selection() {
+    let mut selection = vec![0];
+    expand_multi_selection(&mut selection, Some(&1), &2);
+    assert_eq!(selection, [1, 2]);
+    expand_multi_selection(&mut selection, Some(&2), &3);
+    assert_eq!(selection, [1, 2, 3]);
+    expand_multi_selection(&mut selection, Some(&3), &2);
+    assert_eq!(selection, [1, 2]);
+}
+
+/// listCommands.test.ts `Shift+Arrow starts a new list selection when the focus moved away from the selection`, and no
+/// focus yet: the first row joins.
+#[test]
+fn shift_arrow_without_a_focus_adds_the_row() {
+    let mut selection = vec![0];
+    expand_multi_selection(&mut selection, Some(&1), &2);
+    assert_eq!(selection, [1, 2]);
+    let mut selection = Vec::new();
+    expand_multi_selection(&mut selection, None, &0);
+    assert_eq!(selection, [0]);
+}

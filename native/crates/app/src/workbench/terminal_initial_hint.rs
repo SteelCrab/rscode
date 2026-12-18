@@ -66,7 +66,7 @@ impl Workbench {
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let action = MenuAction::Command { id: DISABLE_HINT.into(), title: "Disable Initial Hint".into(), enabled: true, checked: false, alt: None };
+                    let action = MenuAction::Command { id: DISABLE_HINT.into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/inlineHint/browser/terminal.initialHint.contribution#disableInitialHint"), "Disable Initial Hint").into_owned(), enabled: true, checked: false, alt: None };
                     let context = workbench.key_context(window);
                     workbench.show_context_menu_actions(vec![action], &context, Bounds { origin: event.position, size: Default::default() }, Vec::new(), window, cx);
                 }))
@@ -88,18 +88,20 @@ impl Workbench {
     fn initial_hint_content(&self, keys: Vec<String>, compact: bool, cx: &mut gpui::Context<Self>) -> AnyElement {
         let link_color = self.color("textLink.foreground");
         let hint_color = self.color("terminal.initialHintForeground");
-        let link = |id: &'static str, label: &'static str, command: &'static str, args: Value| {
-            div().id(id).debug_selector(move || id.into()).italic().cursor_pointer().text_color(link_color).child(label).on_mouse_down(
+        let link = |id: &'static str, label: &str, command: &'static str, args: Value| {
+            div().id(id).debug_selector(move || id.into()).italic().cursor_pointer().text_color(link_color).child(label.to_owned()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                     workbench.execute_command(command, vec![args.clone()], window, cx);
                 }),
             )
         };
+        let suggestion = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/inlineHint/browser/terminal.initialHint.contribution#showSuggestHint"), "Show suggestions {0}. ");
+        let (before, after) = suggestion.split_once("{0}").unwrap_or((&suggestion, ""));
         let suggest = div()
             .flex()
             .items_center()
-            .child(link("terminal-initial-hint-suggest", "Show suggestions ", TRIGGER_SUGGEST, json!(null)))
+            .child(link("terminal-initial-hint-suggest", before, TRIGGER_SUGGEST, json!(null)))
             // The hint's `KeybindingLabel` gets no styles: keybindingLabel.css keys bordered in currentColor, no fill.
             .children(keys.iter().enumerate().map(|(index, key)| {
                 div()
@@ -119,25 +121,29 @@ impl Workbench {
                     .line_height(px(10.))
                     .child(key.clone())
             }))
-            .when(!compact, |line| line.child(link("terminal-initial-hint-suggest-after", ". ", TRIGGER_SUGGEST, json!(null))));
+            .when(!compact, |line| line.child(link("terminal-initial-hint-suggest-after", after, TRIGGER_SUGGEST, json!(null))));
         if compact {
-            let dismiss = link("terminal-initial-hint-disable", "Don't show this again", DISABLE_HINT, json!(null));
+            let text = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/inlineHint/browser/terminal.initialHint.contribution#hintTextDismissCompact"), "[[Don't show this again]]");
+            let label = text.strip_prefix("[[").and_then(|text| text.strip_suffix("]]")).unwrap_or(&text);
+            let dismiss = link("terminal-initial-hint-disable", label, DISABLE_HINT, json!(null));
             return div().flex().flex_col().child(suggest).child(div().flex().child(dismiss)).into_any_element();
         }
         // One inline line upstream: the prose shares the suggestion's baseline beside the 18px keys and wraps by
         // word, so each word is a flex item of the same wrapping row.
-        let words = |text: &'static str| text.split_inclusive(' ').map(|word| div().child(word));
+        let prose = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/inlineHint/browser/terminal.initialHint.contribution#hintTextDismissProse"), " Start typing to dismiss or ");
+        let dismiss = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/inlineHint/browser/terminal.initialHint.contribution#hintTextDismiss"), "[[don't show]] this again.");
+        let (prefix, rest) = dismiss.split_once("[[").unwrap_or(("", &dismiss));
+        let (label, suffix) = rest.split_once("]]").unwrap_or((rest, ""));
+        let (first, rest) = label.split_at(label.find(' ').map_or(label.len(), |at| at + 1));
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .child(suggest)
-            // " Start typing..." in upstream; HTML collapses its space into the ". " before it.
-            .children(words("Start typing to dismiss or "))
-            .child(link("terminal-initial-hint-disable", "don't ", DISABLE_HINT, json!(null)))
-            .child(link("terminal-initial-hint-disable-show", "show", DISABLE_HINT, json!(null)))
-            .children(words(" this ").map(|word| word.italic()))
-            .child(div().debug_selector(|| "terminal-initial-hint-again".into()).italic().child("again."))
+            .children(prose.trim_start().split_inclusive(' ').chain(prefix.split_inclusive(' ')).map(|word| div().child(word.to_owned())))
+            .child(link("terminal-initial-hint-disable", first, DISABLE_HINT, json!(null)))
+            .when(!rest.is_empty(), |row| row.child(link("terminal-initial-hint-disable-show", rest, DISABLE_HINT, json!(null))))
+            .children(suffix.split_inclusive(' ').map(|word| div().debug_selector(|| "terminal-initial-hint-again".into()).italic().child(word.to_owned())))
             .into_any_element()
     }
 }

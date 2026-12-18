@@ -271,3 +271,19 @@ fn the_stores_follow_the_setting(cx: &mut TestAppContext) {
         assert_eq!(messages, ["The store 'mirror' no longer checks signatures: its extensions install without a signature check."]);
     });
 }
+
+#[gpui::test]
+fn failed_install_uses_the_gallery_message_and_preserves_the_id(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/extensions/browser/extensionsWorkbenchService": {
+            "not found": "Nie znaleziono rozszerzenia {0}.",
+            "not found version": "Brak wersji {1} rozszerzenia {0}."
+        }
+    }));
+    let (_fixture, workbench, cx) = workbench_on_gallery("missing-install", &[], cx);
+    for (version, expected) in [(None, "Nie znaleziono rozszerzenia test.missing."), (Some("1.2.3"), "Brak wersji 1.2.3 rozszerzenia test.missing.")] {
+        workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("test.missing".into(), version.map(str::to_owned), false, None, cx)));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == expected)));
+    }
+}

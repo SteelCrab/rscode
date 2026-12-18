@@ -20,9 +20,6 @@ use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
 /// `AbstractTaskService.RecentlyUsedTasks_KeyV2`, workspace storage.
 const RECENT_TASKS_KEY: &str = "workbench.tasks.recentlyUsedTasks2";
-const SHOW_ALL: &str = "Show All Tasks...";
-const CONFIGURE_TOOLTIP: &str = "Configure Task";
-const REMOVE_RECENT_TOOLTIP: &str = "Remove Recently Used Task";
 /// taskQuickPick.ts `runTaskStorageKey`, workspace storage: the pinned items of the run picker.
 const PINNED_KEY: &str = "runTaskStorageKey";
 /// The item buttons by handle, beside quick_pick_pin's.
@@ -59,6 +56,7 @@ pub enum PickAction {
     Run,
     Terminate,
     Restart,
+    Show,
     /// Configure Task: the picked task is customized or opened.
     Configure,
     /// Configure Default Build or Test Task.
@@ -122,7 +120,7 @@ impl Workbench {
                 // `_runRerunAllRunningTasksCommand`.
                 let running = workbench.running_tasks();
                 if running.is_empty() {
-                    workbench.notify(Notification::new(Severity::Info, "No running tasks to restart"));
+                    workbench.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noRunningTasks"), "No running tasks to restart")));
                 }
                 for task in &running {
                     workbench.restart_task(task, window, cx);
@@ -132,7 +130,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.tasks.showTasks", |workbench, _, window, cx| {
             workbench.with_task_trust(window, cx, |workbench, window, cx| {
-                workbench.terminate_or_show(PickAction::Restart, "Select the task to show its output", window, cx);
+                workbench.terminate_or_show(PickAction::Show, &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickShowTask"), "Select the task to show its output"), window, cx);
                 Outcome::done()
             })
         });
@@ -169,7 +167,7 @@ impl Workbench {
             return;
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select the task to run".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickRunTask"), "Select the task to run").into_owned());
         input.match_on_description = true;
         let picker = self.top_level_entries(&mut input, configured, window);
         let id = self.quick_inputs.add(input, Owner::Tasks(picker));
@@ -185,26 +183,26 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         let recent = self.recent_tasks(&configured);
-        let remove = Button { handle: REMOVE_BUTTON, codicon: Some("close".into()), tooltip: Some(REMOVE_RECENT_TOOLTIP.into()), ..Button::default() };
+        let remove = Button { handle: REMOVE_BUTTON, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#removeRecent"), "Remove Recently Used Task").into_owned()), ..Button::default() };
         if !recent.is_empty() {
-            self.task_group_entries(&mut entries, &mut picks, "recently used", recent.clone(), Some(remove));
+            self.task_group_entries(&mut entries, &mut picks, &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#recentlyUsed"), "recently used"), recent.clone(), Some(remove));
         }
         let mut deduped: Vec<Task> = configured.iter().filter(|task| !recent.iter().any(|seen| recent_key(seen) == recent_key(task))).cloned().collect();
         deduped.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
         if !deduped.is_empty() {
-            self.task_group_entries(&mut entries, &mut picks, "configured", deduped, None);
+            self.task_group_entries(&mut entries, &mut picks, &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#configured"), "configured"), deduped, None);
         }
         if configured.is_empty() {
-            entries.push(Entry::Separator(Some("configured".into())));
-            push_entry(&mut entries, &mut picks, Item { label: "$(plus) Configure a Task".into(), ..Item::default() }, TaskPick::Configure);
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#configured"), "configured").into_owned())));
+            push_entry(&mut entries, &mut picks, Item { label: format!("$(plus) {}", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noEntryToRun"), "Configure a Task")), ..Item::default() }, TaskPick::Configure);
         }
         let types = self.task_types(window);
         if !types.is_empty() {
-            entries.push(Entry::Separator(Some("contributed".into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#contributedTasks"), "contributed").into_owned())));
             for task_type in types {
                 push_entry(&mut entries, &mut picks, Item { label: format!("$(folder) {task_type}"), ..Item::default() }, TaskPick::Type(task_type));
             }
-            push_entry(&mut entries, &mut picks, Item { label: SHOW_ALL.into(), always_show: true, ..Item::default() }, TaskPick::ShowAll);
+            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#taskQuickPick.showAll"), "Show All Tasks...").into_owned(), always_show: true, ..Item::default() }, TaskPick::ShowAll);
         }
         let pins = self.run_task_pins(entries, &mut picks);
         input.set_items(pins.shown(&input.input_box.value).to_vec());
@@ -230,10 +228,10 @@ impl Workbench {
     /// `_createTaskEntry`: the label with the task's icon, `getTaskDescription` (User for a user task, the folder
     /// in a multi-root workspace), the detail.
     pub(super) fn task_item(&self, task: &Task) -> Item {
-        let configure = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(CONFIGURE_TOOLTIP.into()), ..Button::default() };
+        let configure = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#configureTask"), "Configure Task").into_owned()), ..Button::default() };
         let multi_root = self.workspace().is_some_and(|workspace| workspace.folders.len() > 1);
         let description = match task.is_user() {
-            true => Some("User".to_owned()),
+            true => Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#taskQuickPick.userSettings"), "User").into_owned()),
             false => multi_root.then(|| task.workspace_folder.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned())).flatten(),
         };
         let detail = (self.setting("task.quickOpen.detail") != false).then(|| task.detail.clone()).flatten();
@@ -335,6 +333,7 @@ impl Workbench {
             (TaskPick::ConfigureDefault(group), _) => self.configure_default_task(group, window, cx),
             (TaskPick::Task(task), PickAction::Run) => self.run_picked_task(task, window, cx),
             (TaskPick::Task(task), PickAction::Terminate) => self.terminate_task(&task, window, cx),
+            (TaskPick::Task(task), PickAction::Show) => self.reveal_task_terminal(&task, window, cx),
             (TaskPick::Task(task), PickAction::Restart) => self.restart_task(&task, window, cx),
             (TaskPick::Instance(task, terminal), _) => self.restart_task_instance(&task, terminal, window, cx),
             (TaskPick::TerminateAll, _) => self.terminate_all_tasks(window, cx),
@@ -367,10 +366,10 @@ impl Workbench {
                 let detection_types: Vec<String> = match &task_type {
                     Some(task_type) => {
                         if tasks.is_empty() {
-                            push_entry(&mut entries, &mut picks, Item { label: format!("No {task_type} tasks found. Go back \u{21a9}"), always_show: true, ..Item::default() }, TaskPick::GoBack);
+                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.noTasksForType", "No {0} tasks found. Go back ↩", &[task_type]), always_show: true, ..Item::default() }, TaskPick::GoBack);
                         } else {
                             entries.push(Entry::Separator(None));
-                            push_entry(&mut entries, &mut picks, Item { label: "Go back \u{21a9}".into(), always_show: true, ..Item::default() }, TaskPick::GoBack);
+                            push_entry(&mut entries, &mut picks, Item { label: crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.goBack"), "Go back ↩").into_owned(), always_show: true, ..Item::default() }, TaskPick::GoBack);
                         }
                         vec![task_type.clone()]
                     }
@@ -378,7 +377,7 @@ impl Workbench {
                 };
                 for detection_type in detection_types {
                     if workbench.setting(&format!("{detection_type}.autoDetect")) == "off" {
-                        let label = format!("$(gear) {} task detection is turned off. Enable {detection_type} task detection...", capitalize(&detection_type));
+                        let label = format!("$(gear) {}", crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.changeSettingsOptions", "{0} task detection is turned off. Enable {1} task detection...", &[&capitalize(&detection_type), &detection_type]));
                         push_entry(&mut entries, &mut picks, Item { label, always_show: true, ..Item::default() }, TaskPick::EnableDetection(detection_type));
                     }
                 }
@@ -395,8 +394,8 @@ impl Workbench {
 
     /// `handleSettingOption`: confirm, turn the detection on, and pick again among that type's tasks.
     fn enable_task_detection(&mut self, task_type: String, window: &mut Window, cx: &mut Context<Self>) {
-        let message = format!("Task detection for {task_type} tasks causes files in any workspace you open to be run as code. Enabling {task_type} task detection is a user setting and will apply to any workspace you open. \n\n Do you want to enable {task_type} task detection for all workspaces?");
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, None, &["Yes", "No"], None, cx);
+        let message = crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.changeSettingDetails", "Task detection for {0} tasks causes files in any workspace you open to be run as code. Enabling {0} task detection is a user setting and will apply to any workspace you open. \n\n Do you want to enable {0} task detection for all workspaces?", &[&task_type]);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, None, &[&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#yesButton"), "&&Yes"), &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.changeSettingNo"), "No")], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if !matches!(answer.await, Ok((0, _))) {
                 return;
@@ -404,7 +403,7 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.update_setting(&format!("{task_type}.autoDetect"), json!("on"));
                 let mut input = QuickInput::new(0, Kind::QuickPick);
-                input.placeholder = Some("Select the task to run".into());
+                input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskService.pickRunTask"), "Select the task to run").into_owned());
                 let id = workbench.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks: Vec::new(), action: PickAction::Run, pins: None }));
                 workbench.show_quick_input(id, window, cx);
                 workbench.show_second_level(id, Some(task_type), window, cx);
@@ -426,7 +425,7 @@ impl Workbench {
             let resolved = tasks.into_iter().find(|candidate| candidate.definition["_key"] == task.definition["_key"]);
             let _ = workbench.update_in(cx, |workbench, window, cx| match resolved {
                 Some(resolved) => workbench.run_attaching_problem_matcher(resolved, window, cx),
-                None => workbench.notify_error(format!("There is no task provider registered for tasks of type \"{}\".", task.definition["type"].as_str().unwrap_or_default())),
+                None => workbench.notify_error(crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#noProviderForTask", "There is no task provider registered for tasks of type \"{0}\".", &[task.definition["type"].as_str().unwrap_or_default()])),
             });
         })
         .detach();
@@ -450,10 +449,10 @@ impl Workbench {
                 }
                 let tasks = if defaults.is_empty() { tasks } else { defaults };
                 let (select, not_found) = match group {
-                    "build" => ("Select the build task to run", "No build task to run found. Configure Build Task..."),
-                    _ => ("Select the test task to run", "No test task to run found. Configure Tasks..."),
+                    "build" => (crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickBuildTask"), "Select the build task to run"), crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noBuildTask"), "No build task to run found. Configure Build Task...")),
+                    _ => (crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickTestTask"), "Select the test task to run"), crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noTestTaskTerminal"), "No test task to run found. Configure Tasks...")),
                 };
-                workbench.show_task_list(tasks, select, (not_found, TaskPick::ConfigureDefault(group)), None, PickAction::Run, window, cx);
+                workbench.show_task_list(tasks, &select, (&not_found, TaskPick::ConfigureDefault(group)), None, PickAction::Run, window, cx);
             });
         })
         .detach();
@@ -499,7 +498,7 @@ impl Workbench {
             push_entry(&mut entries, &mut picks, item, TaskPick::Instance(task.clone(), terminal));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select an instance to terminate".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.instanceToTerminate"), "Select an instance to terminate").into_owned());
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Restart, pins: None }));
         self.show_quick_input(id, window, cx);
@@ -514,7 +513,7 @@ impl Workbench {
         if let Some(task) = self.active_task_matching(&argument) {
             return self.terminate_task(&task, window, cx);
         }
-        self.terminate_or_show(PickAction::Terminate, "Select a task to terminate", window, cx);
+        self.terminate_or_show(PickAction::Terminate, &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.taskToTerminate"), "Select a task to terminate"), window, cx);
     }
 
     /// `_runRestartTaskCommand`: the only running task, a matching one, or a picker of the running tasks.
@@ -526,22 +525,22 @@ impl Workbench {
         if let Some(task) = self.active_task_matching(&argument) {
             return self.restart_task(&task, window, cx);
         }
-        self.terminate_or_show(PickAction::Restart, "Select the task to restart", window, cx);
+        self.terminate_or_show(PickAction::Restart, &crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.taskToRestart"), "Select the task to restart"), window, cx);
     }
 
     fn terminate_or_show(&mut self, action: PickAction, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
         let running = self.running_tasks();
         match action {
-            PickAction::Terminate => self.show_task_list(running, placeholder, ("No task is currently running", TaskPick::Nothing), Some(("All Running Tasks", TaskPick::TerminateAll)), action, window, cx),
-            _ if placeholder.starts_with("Select the task to show") => {
+            PickAction::Terminate => self.show_task_list(running, placeholder, (&crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noTaskRunning"), "No task is currently running"), TaskPick::Nothing), Some((&crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.terminateAllRunningTasks"), "All Running Tasks"), TaskPick::TerminateAll)), action, window, cx),
+            PickAction::Show => {
                 // `_showTasks`: one running task shows its terminal, more get a picker.
                 match running.as_slice() {
-                    [] => drop(self.notify(Notification::new(Severity::Info, "There are no task results to show"))),
+                    [] => drop(self.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noTaskIsRunning"), "No task is running")))),
                     [only] => self.reveal_task_terminal(only, window, cx),
-                    _ => self.show_task_list(running, placeholder, ("No task is currently running", TaskPick::Nothing), None, PickAction::Run, window, cx),
+                    _ => self.show_task_list(running, placeholder, (&crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noTaskRunning"), "No task is currently running"), TaskPick::Nothing), None, action, window, cx),
                 }
             }
-            _ => self.show_task_list(running, placeholder, ("No task to restart", TaskPick::Nothing), None, action, window, cx),
+            _ => self.show_task_list(running, placeholder, (&crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.noTaskToRestart"), "No task to restart"), TaskPick::Nothing), None, action, window, cx),
         }
     }
 
@@ -616,11 +615,11 @@ impl Workbench {
 
     fn pick_task_template(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a Task Template".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.template"), "Select a Task Template").into_owned());
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         for template in crate::tasks::templates::templates() {
-            let item = Item { label: template.label.into(), detail: Some(template.description.into()), ..Item::default() };
+            let item = Item { label: template.label.into(), detail: Some(crate::nls::localize_key(Some(template.description_key), template.description).into_owned()), ..Item::default() };
             push_entry(&mut entries, &mut picks, item, TaskPick::Nothing);
         }
         input.set_items(entries);
@@ -642,7 +641,7 @@ impl Workbench {
                 }
                 match self.write_task_template(&path, &content) {
                     Ok(()) => self.open_tasks_file(path, true, window, cx),
-                    Err(error) => self.notify_error(format!("Unable to write {}: {error}", path.display())),
+                    Err(error) => self.notify_error(crate::nls::localize_args("vs/platform/files/common/fileService#err.write", "Unable to write file '{0}' ({1})", &[&path.to_string_lossy(), &error])),
                 }
             }
             Event::Hide => self.quick_inputs.remove(id),
@@ -779,8 +778,16 @@ mod tests {
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update_in(cx, |workbench, window, cx| {
+            let _pack = crate::nls::test_pack::set(json!({
+                "vs/workbench/contrib/tasks/browser/abstractTaskService": { "TaskService.pickRunTask": "Wybierz zadanie" },
+                "vs/workbench/contrib/tasks/browser/taskQuickPick": { "configureTask": "Konfiguruj zadanie" }
+            }));
+            let item = workbench.task_item(&Task { label: "Configure Task".into(), ..Task::default() });
+            assert_eq!(item.label, "Configure Task");
+            assert_eq!(item.buttons[0].tooltip.as_deref(), Some("Konfiguruj zadanie"));
             workbench.show_run_task_picker(None, window, cx);
             let id = workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Tasks(_))).unwrap();
+            assert_eq!(workbench.quick_inputs.get(id).unwrap().placeholder.as_deref(), Some("Wybierz zadanie"));
             workbench.quick_inputs.get_mut(id).unwrap().set_value("gulp".into());
             workbench.accept_task_pick(id, TaskPick::GoBack, PickAction::Run, window, cx);
             assert_eq!(workbench.quick_inputs.get(id).unwrap().input_box.value, "");

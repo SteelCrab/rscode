@@ -225,14 +225,27 @@ impl Workbench {
         let layout = text.layout().clone();
         let selection = style.selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, &layout, inline.text.clone().into(), if joined { "" } else { "\n\n" }));
         let workbench = cx.entity().downgrade();
-        let open = style.action_handler.unwrap_or(Workbench::open_markdown_link);
+        let handler = style.action_handler;
+        // markdownRenderer.ts opens a link on `auxclick` too: the button of the press decides how
+        // (`getMarkdownLinkOpenOptions`), and InteractiveText answers every button, so the press records it in the
+        // workbench's cell, which outlives the frame the press redraws.
+        let pressed = (!targets.is_empty()).then(|| self.markdown_link_button.clone());
+        let button = self.markdown_link_button.clone();
         let text = InteractiveText::new(id.to_owned(), text).on_click(ranges, move |index, window, cx| {
             let target = targets[index].clone();
-            let _ = workbench.update(cx, |workbench, cx| open(workbench, &target, window, cx));
+            let middle = button.get() == MouseButton::Middle;
+            let _ = workbench.update(cx, |workbench, cx| match handler {
+                Some(open) => open(workbench, &target, window, cx),
+                None => workbench.open_markdown_link_with(&target, middle, window, cx),
+            });
         });
+        let text = match pressed {
+            Some(pressed) => div().on_any_mouse_down(move |event, _, _| pressed.set(event.button)).child(text).into_any_element(),
+            None => text.into_any_element(),
+        };
         let focused: Vec<_> = inline.spans.iter().filter(|span| span.focused).map(|span| span.range.clone()).collect();
         if focused.is_empty() && selection.is_none() {
-            return text.into_any_element();
+            return text;
         }
         // `.monaco-hover a:focus`: the outline goes around each row the link wraps to, inside its box.
         let focus_border = self.color("focusBorder");
@@ -266,6 +279,13 @@ impl Workbench {
     /// `openerService.open` of a rendered link: `command:` runs the command with the JSON arguments of its query,
     /// `file:` opens the file, anything else goes to the system.
     pub(super) fn open_markdown_link(&mut self, target: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.open_markdown_link_with(target, false, window, cx);
+    }
+
+    /// `open_markdown_link` of a press with the `middle` button: markdownRenderer.ts `getMarkdownLinkOpenOptions`
+    /// opens a file in the modal editor when `workbench.editor.openLinksInModalOnMiddleClick` is on, else Alt opens
+    /// it to the side.
+    pub(super) fn open_markdown_link_with(&mut self, target: &str, middle: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if let Some(command) = target.strip_prefix("command:") {
             let (id, query) = command.split_once('?').unwrap_or((command, ""));
             let args = match crate::editor_history::percent_decode(query).and_then(|json| serde_json::from_str::<Value>(&json).ok()) {
@@ -276,17 +296,17 @@ impl Workbench {
             self.execute_command(id, args, window, cx);
             return;
         }
+        let open_in_modal = middle && self.setting("workbench.editor.openLinksInModalOnMiddleClick") == true;
+        let open_to_side = !open_in_modal && window.modifiers().alt;
+        if open_in_modal || open_to_side {
+            use super::opener::{ContributedOpeners, OpenOptions, Target};
+            let options = OpenOptions { open_in_modal, open_to_side, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };
+            drop(self.open_link(Target::Text(target.to_owned()), options, window, cx));
+            return;
+        }
         if target.starts_with("file:")
             && let Some(path) = crate::editor_history::file_path(target)
         {
-            // markdownRenderer.ts `openLinkFromMarkdown`: Alt opens the link to the side.
-            if window.modifiers().alt {
-                let options = serde_json::json!({ "position": -2 });
-                if let Err(error) = self.try_show_text_document(&config::uri::Uri::file(&path.to_string_lossy()).to_json(), &options, window, cx) {
-                    self.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
-                }
-                return;
-            }
             self.open_file(path, true, window, cx);
             return;
         }

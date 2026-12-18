@@ -17,6 +17,7 @@ use super::search_editor_widget::SEARCH_EDITOR_FIELDS;
 use super::search_view::{SEARCH_FIELDS, SearchField};
 use crate::commands::Outcome;
 use crate::input_box::{InputBox, Motion};
+use crate::keybindings::{OS, Os};
 use crate::workbench::editor_options::CURSOR_BLINKING;
 
 /// Which input element: the quick input's, the Explorer's inline editor, the find widget's, one of the Search view's
@@ -51,6 +52,7 @@ pub enum InputId {
     NotebookReplace,
     Rename,
     ProfileName,
+    AppearanceName,
     IconSelectSearch,
     CommentsFilter,
     DebugConsoleFilter,
@@ -60,7 +62,7 @@ pub enum InputId {
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 31] = [
+const INPUTS: [InputId; 32] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -87,6 +89,7 @@ const INPUTS: [InputId; 31] = [
     InputId::NotebookReplace,
     InputId::Rename,
     InputId::ProfileName,
+    InputId::AppearanceName,
     InputId::IconSelectSearch,
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
@@ -175,6 +178,25 @@ pub struct InputLook {
     pub focused: bool,
 }
 
+/// What Chromium does with Ctrl and a caret or delete key in an `<input>` off macOS: by words, and Home and End to the
+/// value's ends. macOS has these on Option and Cmd, which `input_key_down` takes.
+fn ctrl_edit(key: &str, modifiers: Modifiers) -> Option<Box<dyn FnOnce(&mut InputBox)>> {
+    if OS == Os::Macintosh || modifiers.alt || modifiers.platform {
+        return None;
+    }
+    let extend = modifiers.shift;
+    let motion = match key {
+        "left" => Motion::WordLeft,
+        "right" => Motion::WordRight,
+        "home" => Motion::ValueStart,
+        "end" => Motion::ValueEnd,
+        "backspace" if !extend => return Some(Box::new(|input| input.delete(Motion::WordLeft))),
+        "delete" if !extend => return Some(Box::new(|input| input.delete(Motion::WordRight))),
+        _ => return None,
+    };
+    Some(Box::new(move |input| input.move_caret(motion, extend)))
+}
+
 impl Workbench {
     pub(super) fn input_view(&self, id: InputId) -> &InputView {
         match id {
@@ -197,6 +219,7 @@ impl Workbench {
             InputId::SettingsSearch => &self.settings_editor.search_view,
             InputId::SettingsValue => &self.settings_editor.value_view,
             InputId::ProfileName => &self.user_data_profiles.editor.name_view,
+            InputId::AppearanceName => &self.appearance_editor.name_view,
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map_or(&self.user_data_profiles.editor.name_view, |picker| &picker.search_view),
             InputId::SettingsListKey => &self.settings_editor.list.key_view,
             InputId::SettingsListValue => &self.settings_editor.list.value_view,
@@ -236,6 +259,7 @@ impl Workbench {
             InputId::SettingsSearch => &mut self.settings_editor.search_view,
             InputId::SettingsValue => &mut self.settings_editor.value_view,
             InputId::ProfileName => &mut self.user_data_profiles.editor.name_view,
+            InputId::AppearanceName => &mut self.appearance_editor.name_view,
             InputId::IconSelectSearch => match &mut self.icon_select.picker {
                 Some(picker) => &mut picker.search_view,
                 None => &mut self.user_data_profiles.editor.name_view,
@@ -281,6 +305,7 @@ impl Workbench {
             InputId::SettingsSearch => &self.settings_editor.search_focus,
             InputId::SettingsValue => &self.settings_editor.value_focus,
             InputId::ProfileName => self.user_data_profiles.editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
+            InputId::AppearanceName => self.appearance_editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::IconSelectSearch => self.icon_select.search_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::SettingsListKey => &self.settings_editor.list.key_focus,
             InputId::SettingsListValue => &self.settings_editor.list.value_focus,
@@ -299,7 +324,7 @@ impl Workbench {
         }
     }
 
-    fn input_box(&self, id: InputId) -> Option<&InputBox> {
+    pub(super) fn input_box(&self, id: InputId) -> Option<&InputBox> {
         match id {
             InputId::QuickInput => self.quick_inputs.current().map(|input| &input.input_box),
             InputId::Explorer => self.explorer.edit.as_ref().map(|edit| &edit.input),
@@ -320,6 +345,7 @@ impl Workbench {
             InputId::SettingsSearch => Some(&self.settings_editor.search),
             InputId::SettingsValue => self.settings_editor.value.as_ref().map(|(_, input)| input),
             InputId::ProfileName => Some(&self.user_data_profiles.editor.name),
+            InputId::AppearanceName => Some(&self.appearance_editor.name),
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map(|picker| &picker.search),
             InputId::SettingsListKey => Some(&self.settings_editor.list.key),
             InputId::SettingsListValue => Some(&self.settings_editor.list.value),
@@ -434,6 +460,10 @@ impl Workbench {
                 self.edit_profile_name(edit, cx);
                 Outcome::done()
             }
+            InputId::AppearanceName => {
+                self.edit_appearance_name(edit, cx);
+                Outcome::done()
+            }
             InputId::IconSelectSearch => {
                 self.edit_icon_select_search(edit, cx);
                 Outcome::done()
@@ -500,27 +530,33 @@ impl Workbench {
     /// screenshot as ref-screenshot's `editor.cursorBlinking: solid` does.
     pub(super) fn input_caret_on(&self, id: InputId, since_moved: Duration) -> bool {
         let code_editor = matches!(id, InputId::SettingsSearch | InputId::ExtensionsSearch | InputId::ScmInput | InputId::DebugConsole | InputId::BreakpointWidget);
-        if code_editor {
-            if self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid" {
-                return true;
-            }
-        } else if self.input_carets_hidden {
-            return false;
+        if code_editor && (self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid") {
+            return true;
         }
-        (since_moved.as_millis() / 500) % 2 == 0
+        self.native_caret_on(since_moved)
+    }
+
+    /// Whether a native input's caret shows `since_moved` after an edit or move: a 1s blink, hidden in a screenshot.
+    pub(super) fn native_caret_on(&self, since_moved: Duration) -> bool {
+        !self.input_carets_hidden && (since_moved.as_millis() / 500) % 2 == 0
     }
 
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
-        self.input_view_mut(id).blink = Some(cx.spawn_in(window, async move |workbench, cx| {
+        self.input_view_mut(id).blink = Some(Self::caret_blink_task(window, cx));
+    }
+
+    /// Redraws every half of a caret's blink until the task is dropped.
+    pub(super) fn caret_blink_task(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |workbench, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 if workbench.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }
-        }));
+        })
     }
 
     /// The text commands of the focused input element by their editor ids (`MultiCommand`s fall back to the native input).
@@ -539,8 +575,9 @@ impl Workbench {
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            // The find widget's textareas keep the line breaks of what is pasted, a single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
+            // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
+            // single-line input drops them.
+            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::ScmInput) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
             "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
@@ -556,7 +593,21 @@ impl Workbench {
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
         }
-        if modifiers.control || self.input_view(id).marked.is_some() {
+        // scmInput.ts: the input is a code editor, where Enter and Shift+Enter type a line break; Ctrl/Cmd+Enter
+        // is `scm.acceptInput`.
+        if id == InputId::ScmInput && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
+            cx.stop_propagation();
+            self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        if self.input_view(id).marked.is_some() {
+            return;
+        }
+        if modifiers.control {
+            if let Some(edit) = ctrl_edit(&keystroke.key, modifiers) {
+                cx.stop_propagation();
+                self.edit_input_box(id, window, cx, edit);
+            }
             return;
         }
         let word = modifiers.alt;
@@ -716,13 +767,23 @@ impl Workbench {
         let caret = byte_at(input.selection.1);
         let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
         let placeholder = look.placeholder.filter(|_| input.value.is_empty());
-        let text_color = self.foreground_or("input.foreground");
+        let text_color = if id == InputId::AppearanceName {
+            self.appearance_editor_name_text_color().unwrap_or_else(|| self.foreground_or("input.foreground"))
+        } else {
+            self.foreground_or("input.foreground")
+        };
         let placeholder_color = self.color("input.placeholderForeground");
         let selection_color = self.color(if look.focused { "selection.background" } else { "editor.inactiveSelectionBackground" });
         let selection_color = if self.theme.color("selection.background").is_some() { selection_color } else { self.color("editor.selectionBackground") };
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
+        // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
+        // find widget's textarea's 19px.
+        let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
+        // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
+        // padding whatever the field's height, and stay there when a line is added.
+        let top_aligned = id == InputId::ScmInput;
         let layout = view.text.clone();
         let focus = self.input_focus(id).clone();
         let workbench = cx.entity();
@@ -747,6 +808,7 @@ impl Workbench {
                 InputId::SettingsSearch => "settings-search-text".into(),
                 InputId::SettingsValue => "settings-value-text".into(),
                 InputId::ProfileName => "profile-name-text".into(),
+                InputId::AppearanceName => "appearance-name-text".into(),
                 InputId::IconSelectSearch => "icon-select-search-text".into(),
                 InputId::SettingsListKey => "settings-list-key-text".into(),
                 InputId::SettingsListValue => "settings-list-value-text".into(),
@@ -795,12 +857,13 @@ impl Workbench {
                                 kept.pop();
                                 line = shape(format!("{}\u{2026}", kept.iter().collect::<String>()), window);
                             }
-                            let _ = line.paint(point(bounds.origin.x, origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
+                            let (top, height) = if top_aligned { (bounds.origin.y + px(2.), multiline_height) } else { (origin_y, line_height) };
+                            let _ = line.paint(point(bounds.origin.x, top), height, gpui::TextAlign::Left, None, window, cx);
                         }
                         let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        // The find widget's textarea: lines 19px apart below its 2px padding, scrolled to the caret.
-                        let multiline = display.contains('\n');
-                        let (line_height, content_top) = if multiline { (px(19.), bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
+                        // A multi-line value: lines `multiline_height` apart below the 2px padding, scrolled to the caret.
+                        let multiline = top_aligned || display.contains('\n');
+                        let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
                         let mut lines = Vec::new();
                         let (mut byte_start, mut char_start) = (0, 0);
                         for line_text in display.split('\n') {
@@ -869,6 +932,15 @@ impl Workbench {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+impl Workbench {
+    /// The window y of an input's first line and its glyphs' font size, as last drawn.
+    pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
+        let text = self.input_view(id).text.borrow();
+        (text.top, text.lines.first().map_or(0., |(_, line)| f32::from(line.font_size)))
     }
 }
 

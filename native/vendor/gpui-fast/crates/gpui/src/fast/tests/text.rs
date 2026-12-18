@@ -787,9 +787,14 @@ fn kept_text_moved_back_to_an_earlier_place_is_wrapped_at_its_width_there() {
             Some(width),
             "text in a {width:?} column should be wrapped at its width"
         );
-        assert_eq!(
-            bounds.size.height,
-            layout.line_height() * lines as f32,
+        let scale = window
+            .update(&mut cx, |_, window, _| window.scale_factor())
+            .unwrap();
+        // The box snaps to device pixels; the lines keep their fractional
+        // height (d066288ea59), as in
+        // text_laid_out_from_the_cache_paints_the_lines_of_its_box.
+        assert!(
+            (bounds.size.height - layout.line_height() * lines as f32).abs() <= px(0.5 / scale),
             "{width:?} column: {lines} lines painted in {bounds:?}"
         );
     }

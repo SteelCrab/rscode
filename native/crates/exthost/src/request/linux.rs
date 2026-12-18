@@ -25,7 +25,8 @@ pub(super) fn lookup_kerberos_authorization(_spn: &str) -> anyhow::Result<String
 pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_authorization: Option<&str>) -> anyhow::Result<Response> {
     let headers = HeaderFile::write(options.headers, proxy_authorization)?;
     let mut curl = command(options, proxy, headers.as_ref().map(|headers| headers.0.as_path()));
-    let mut child = curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("curl")?;
+    curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, _job) = crate::BackgroundJob::spawn_leaf(&mut curl).context("curl")?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     if let Some(body) = options.body {
         stdin.write_all(body).context("curl")?;
@@ -45,8 +46,7 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
 /// curl's command line. The headers come from the config file `headers`: a command line is visible to every user of
 /// the machine, and a header may carry a token.
 fn command(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Path>) -> Command {
-    let mut curl = Command::new("curl");
-    crate::hide_console(&mut curl);
+    let mut curl = crate::background_command("curl");
     // NSURLSession's timeout is an idle timeout: give up when no byte arrived for that long.
     let idle = options.timeout.as_secs().max(1).to_string();
     curl.args(["--silent", "--show-error", "--location", "--compressed", "--connect-timeout", &idle, "--speed-limit", "1", "--speed-time", &idle]);
@@ -134,6 +134,60 @@ fn url_host(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{HeaderFile, Request, SessionProxy, command, no_proxy};
+
+    /// requestService.test.ts "aborts the transfer when cancelled while reading a body".
+    /// Kill the process doing a gallery request while its curl waits for the rest of the response.
+    #[test]
+    fn a_stalled_download_dies_with_the_app() {
+        use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+        use std::net::TcpListener;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        const URL: &str = "RSCODE_TEST_STALLED_DOWNLOAD";
+        if let Ok(url) = std::env::var(URL) {
+            let direct = SessionProxy { rules: String::new(), bypass_rules: String::new() };
+            super::send(&Request::get(&url), Some(&direct), None).unwrap();
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut app = Command::new(std::env::current_exe().unwrap());
+        app.args(["--exact", "request::linux::tests::a_stalled_download_dies_with_the_app"])
+            .env(URL, format!("http://{}/stall", listener.local_addr().unwrap()));
+        crate::hide_console(&mut app);
+        let mut app = app.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut client = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break BufReader::new(stream),
+                Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    assert!(app.try_wait().unwrap().is_none(), "request process exited early");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => {
+                    let _ = app.kill();
+                    let _ = app.wait();
+                    panic!("no request: {error}");
+                }
+            }
+        };
+        client.get_ref().set_nonblocking(false).unwrap();
+        client.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(client.read_line(&mut line).unwrap(), 0);
+        }
+        client.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nfirst").unwrap();
+        app.kill().unwrap();
+        app.wait().unwrap();
+        match client.read(&mut [0]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+            result => panic!("curl outlived its parent: {result:?}"),
+        }
+    }
 
     fn arguments(curl: &std::process::Command) -> Vec<String> {
         curl.get_args().map(|argument| argument.to_string_lossy().into_owned()).collect()

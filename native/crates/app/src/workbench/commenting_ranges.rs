@@ -71,7 +71,7 @@ impl Workbench {
 
     /// `workspaceHasCommenting`, `activeCursorHasCommentingRange`, `activeEditorHasCommentingRange`,
     /// `activeCursorHasComment` and `commentWidgetVisible` (a thread of the editor is expanded).
-    pub(super) fn commenting_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn commenting_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("workspaceHasCommenting".into(), json!(self.comments_view_registered()));
         context.insert("commentingEnabled".into(), json!(!self.comments.commenting_disabled));
         let Some(editor) = self.editors.pane_editor() else { return };
@@ -168,7 +168,8 @@ impl Workbench {
                 commenting.ranges = ranges;
                 // `update(editor, infos, cursorLine)`: the cursor's line is emphasized until the pointer moves.
                 commenting.hover_line = commenting.hover_line.or(Some(cursor_line));
-                cx.notify();
+                // The ranges show in the editor's gutter.
+                workbench.notify_active_editor_parts(cx);
             });
         }));
     }
@@ -217,7 +218,7 @@ impl Workbench {
             }
         }
         let Some((start, end)) = lines else {
-            return self.notify_error("File comments are not allowed on this file.");
+            return self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsController#comments.addFileCommentCommand.error"), "File comments are not allowed on this file."));
         };
         let matched: Vec<(u64, (usize, usize))> = self
             .commenting_ranges_of(editor)
@@ -225,7 +226,7 @@ impl Workbench {
             .filter(|(_, (range_start, range_end))| *range_start <= end && start <= *range_end)
             .collect();
         if matched.is_empty() {
-            return self.notify_error("The cursor must be within a commenting range to add a comment.");
+            return self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsController#comments.addCommand.error"), "The cursor must be within a commenting range to add a comment."));
         }
         let document = editor.document();
         // `clipUserRangeToCommentRange`, then a one-line range at column 1 or the dragged lines in full.
@@ -257,7 +258,7 @@ impl Workbench {
     }
 
     /// `addCommentAtLine2`: the controller creates a template thread, which comes back through `$createCommentThread`.
-    fn create_comment_thread_template(&mut self, controller: u64, uri: Value, range: Value) {
+    pub(super) fn create_comment_thread_template(&mut self, controller: u64, uri: Value, range: Value) {
         drop(self.host.call("ExtHostComments", "$createCommentThreadTemplate", vec![json!(controller), uri, range]));
     }
 
@@ -267,12 +268,16 @@ impl Workbench {
         if let Some(owner) = self.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller) {
             owner.threads.retain(|candidate| candidate.handle != thread);
         }
-        let forms: Vec<Option<u64>> = self.comments.forms.iter().filter(|form| form.controller == controller && form.thread == thread).map(|form| form.comment).collect();
-        for comment in forms {
-            self.close_comment_editor(controller, thread, comment);
-        }
+        self.close_comment_forms(controller, Some(thread));
         self.sync_comment_widgets();
         cx.notify();
+    }
+
+    pub(super) fn close_comment_forms(&mut self, controller: u64, thread: Option<u64>) {
+        let forms: Vec<_> = self.comments.forms.iter().filter(|form| form.controller == controller && thread.is_none_or(|id| id == form.thread)).map(|form| (form.thread, form.comment)).collect();
+        for (thread, comment) in forms {
+            self.close_comment_editor(controller, thread, comment);
+        }
     }
 }
 

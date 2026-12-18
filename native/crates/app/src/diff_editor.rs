@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use diff::{DiffOptions, LineRange, LineRangeMapping, LinesDiff};
+use diff::{DiffAlgorithm, DiffOptions, LineRange, LineRangeMapping, LinesDiff};
 
 use crate::editor::{OpenEditor, Position, Selection, split_query};
 
@@ -45,7 +45,7 @@ pub struct DiffInput {
     /// The collapsed unchanged regions with `diffEditor.hideUnchangedRegions.enabled`, and the diff versions and
     /// minimum and context line counts they were computed for.
     pub unchanged: Vec<UnchangedRegion>,
-    pub unchanged_key: Option<((u32, u32), usize, usize)>,
+    pub unchanged_key: Option<((u32, u32), DiffOptions, usize, usize)>,
     /// The placeholder view zones of the modified side: view zone id and region index.
     pub placed_unchanged: Vec<(u32, usize)>,
     /// The modified editor's cursor lines the regions last revealed, and the bar being dragged.
@@ -83,7 +83,7 @@ pub struct CustomDiff {
 /// The diff of the models' versions it was computed for.
 pub struct ComputedDiff {
     pub versions: (u32, u32),
-    pub options: (bool, u64, bool),
+    pub options: DiffOptions,
     pub diff: LinesDiff,
 }
 
@@ -121,13 +121,12 @@ impl DiffInput {
     /// Answers whether it computed a new diff (`onDidUpdateDiff`).
     pub fn update(&mut self, original: &OpenEditor, modified: &OpenEditor, options: DiffOptions) -> bool {
         let versions = (original.text_model().version_id, modified.text_model().version_id);
-        let key = (options.ignore_trim_whitespace, options.max_computation_time_ms, options.compute_moves);
-        if self.diff.as_ref().is_some_and(|diff| diff.versions == versions && diff.options == key) {
+        if self.diff.as_ref().is_some_and(|diff| diff.versions == versions && diff.options == options) {
             return false;
         }
         let (original_lines, modified_lines) = (&original.document().lines, &modified.document().lines);
         let diff = diff::compute_diff(original_lines, modified_lines, options);
-        self.diff = Some(ComputedDiff { versions, options: key, diff });
+        self.diff = Some(ComputedDiff { versions, options, diff });
         true
     }
 
@@ -141,7 +140,7 @@ impl DiffInput {
             return;
         };
         let computed = self.diff.as_ref().expect("update runs first");
-        let key = (computed.versions, min_hidden, min_context);
+        let key = (computed.versions, computed.options, min_hidden, min_context);
         if self.unchanged_key == Some(key) {
             return;
         }
@@ -173,9 +172,19 @@ pub fn sash_left(ratio: Option<f32>, width: f32) -> f32 {
     ratio.map_or(midpoint, |ratio| (ratio * width).floor()).clamp(MINIMUM_EDITOR_WIDTH, width - MINIMUM_EDITOR_WIDTH)
 }
 
+/// diffEditorOptions.ts `validateDiffEditorOptions` and mergeEditor/model/diffComputer.ts.
+/// Keep the port's existing built-in behavior for legacy and its old name smart.
+pub fn diff_algorithm(value: &serde_json::Value) -> DiffAlgorithm {
+    match value.as_str() {
+        Some("advanced" | "experimental" | "legacy" | "smart") => DiffAlgorithm::Advanced,
+        _ => DiffAlgorithm::Package,
+    }
+}
+
 /// `diffEditor.*` settings the view reads, with diffEditor.ts defaults.
 pub fn diff_options(setting: impl Fn(&str) -> serde_json::Value) -> DiffOptions {
     DiffOptions {
+        algorithm: diff_algorithm(&setting("diffEditor.diffAlgorithm")),
         ignore_trim_whitespace: setting("diffEditor.ignoreTrimWhitespace").as_bool().unwrap_or(true),
         max_computation_time_ms: setting("diffEditor.maxComputationTime").as_u64().unwrap_or(5000),
         compute_moves: setting("diffEditor.experimental.showMoves").as_bool().unwrap_or(false),

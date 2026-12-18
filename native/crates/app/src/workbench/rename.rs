@@ -90,7 +90,7 @@ impl Workbench {
     }
 
     /// `editorHasRenameProvider` and `renameInputVisible`.
-    pub(super) fn rename_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn rename_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         context.insert("editorHasRenameProvider".into(), json!(!self.rename_handles(editor).is_empty()));
         context.insert("renameInputVisible".into(), json!(self.rename.widget.is_some()));
@@ -277,7 +277,7 @@ impl Workbench {
             let mut result = None;
             for (_, args) in calls {
                 match call("ExtHostLanguageFeatures", "$provideRenameEdits", args).await {
-                    Ok(Ok(Value::Null)) => rejects.push("No result.".to_owned()),
+                    Ok(Ok(Value::Null)) => rejects.push(crate::nls::localize_key(Some("vs/editor/contrib/rename/browser/rename#no result"), "No result.").into_owned()),
                     Ok(Ok(edit)) if edit["rejectReason"].is_string() => rejects.push(edit["rejectReason"].as_str().unwrap_or_default().to_owned()),
                     Ok(Ok(edit)) => {
                         result = Some(Ok(edit));
@@ -296,10 +296,10 @@ impl Workbench {
                     None => {
                         workbench.notify(Notification::new(Severity::Info, rejects.join("\n")));
                     }
-                    Some(Err(())) => workbench.notify_error("Rename failed to compute edits"),
+                    Some(Err(())) => workbench.notify_error(crate::nls::localize_key(Some("vs/editor/contrib/rename/browser/rename#rename.failed"), "Rename failed to compute edits")),
                     Some(Ok(edit)) => {
                         // rename.ts: the undo element's `quotableLabel`.
-                        let label = format!("Renaming {} to {new_name}", widget.current_name);
+                        let label = crate::nls::localize_args("vs/editor/contrib/rename/browser/rename#quotableLabel", "Renaming {0} to {1}", &[&widget.current_name, &new_name]);
                         workbench.apply_rename_edit(edit, show_preview, widget.model_id, label, window, cx)
                     }
                 }
@@ -329,7 +329,7 @@ impl Workbench {
             };
             if let Err(error) = apply_workspace_edit(&workbench, cx, &edit, Some(&label)).await {
                 eprintln!("rename: {error}");
-                let _ = workbench.update(cx, |workbench, _| workbench.notify_error("Rename failed to apply edits"));
+                let _ = workbench.update(cx, |workbench, _| workbench.notify_error(crate::nls::localize_key(Some("vs/editor/contrib/rename/browser/rename#rename.failedApply"), "Rename failed to apply edits")));
             }
         })
         .detach();
@@ -361,7 +361,7 @@ impl Workbench {
             let mut rejects = Vec::new();
             for args in calls {
                 match call("ExtHostLanguageFeatures", "$provideRenameEdits", args).await {
-                    Ok(Ok(Value::Null)) => rejects.push("No result.".to_owned()),
+                    Ok(Ok(Value::Null)) => rejects.push(crate::nls::localize_key(Some("vs/editor/contrib/rename/browser/rename#no result"), "No result.").into_owned()),
                     Ok(Ok(edit)) if edit["rejectReason"].is_string() => rejects.push(edit["rejectReason"].as_str().unwrap_or_default().to_owned()),
                     Ok(result) => {
                         let _ = sender.send(result);
@@ -418,7 +418,7 @@ impl Workbench {
         // (none below) and the 18.2px label.
         let preview_label = self.rename_supports_preview().then(|| {
             let label = |command: &str| self.keybindings.resolver.lookup_keybindings(command).first().map(|item| crate::keybindings::label(&item.keybinding)).unwrap_or_default();
-            format!("{} to Rename, {} to Preview", label("acceptRenameInput"), label("acceptRenameInputWithPreview"))
+            crate::nls::localize_args("vs/editor/contrib/rename/browser/renameWidget#label", "{0} to Rename, {1} to Preview", &[&label("acceptRenameInput"), &label("acceptRenameInputWithPreview")])
         });
         let (width, height) = if preview_label.is_some() { (210., 50.2) } else { (202., 28.) };
         let below_available = window_size.height - (editor_bounds.origin.y + line_top);

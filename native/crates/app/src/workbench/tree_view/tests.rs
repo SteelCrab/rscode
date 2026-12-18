@@ -427,3 +427,117 @@ fn a_remote_windows_local_host_tree_asks_the_local_host(cx: &mut TestAppContext)
     let to_remote: Vec<&str> = remote.try_iter().map(|message| message.method).filter(|method| ["$hasResolve", "$setVisible", "$getChildren"].contains(method)).collect();
     assert!(to_remote.is_empty(), "{to_remote:?}");
 }
+
+/// mainThreadTreeViews.test.ts: a failed group has no children, and other groups keep their indices.
+#[gpui::test]
+fn get_children_batch_only_fails_the_parents_whose_children_could_not_be_fetched(cx: &mut TestAppContext) {
+    let children = [
+        (Value::Null, json!([[0, item("p1", None, 2), item("p2", None, 2), item("p3", None, 2), item("canceled", None, 2)]])),
+        (json!(["p1", "p2", "p3", "canceled"]), json!([[0, item("child1", Some("p1"), 0)], {"index": 1, "message": "Expected failure"}, [2, item("child3", Some("p3"), 0)]])),
+    ];
+    let (workbench, cx, _) = shown_tree("batch", json!({}), &children, false, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let children = &workbench.tree_views.trees[VIEW].children;
+        assert_eq!(children["p1"], ["child1"]);
+        assert!(children["p2"].is_empty());
+        assert_eq!(children["p3"], ["child3"]);
+        assert!(children["canceled"].is_empty());
+        assert_eq!(workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect::<Vec<_>>(), ["Expected failure"]);
+    });
+}
+
+/// treeview.test.ts #307375: show the view before registration, then drop on the empty tree.
+#[gpui::test]
+fn an_empty_tree_shown_before_its_drop_controller_accepts_drops(cx: &mut TestAppContext) {
+    for message in [None, Some("Drop files here")] {
+        let (workbench, cx, receiver) = workbench_with(if message.is_some() { "drop-message" } else { "drop-empty" }, cx);
+        workbench.update(cx, |workbench, cx| {
+            workbench.tree_views.views.iter_mut().find(|view| view.id == "test.hidden").unwrap().when = None;
+            cx.notify();
+        });
+        draw(cx); // Lay out the second pane before expanding it as the drag source.
+        workbench.update(cx, |workbench, cx| {
+            for view in [VIEW, "test.hidden"] {
+                workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, view, cx);
+            }
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("tree-message-test.tree").is_some());
+        if let Some(message) = message {
+            request(&workbench, cx, "$setMessage", json!([VIEW, message]));
+        }
+        request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {"hasHandleDrop": true, "dropMimeTypes": ["text/uri-list"]}]));
+        request(&workbench, cx, "$registerTreeViewDataProvider", json!(["test.hidden", {"hasHandleDrag": true, "dragMimeTypes": ["text/uri-list"]}]));
+        let fetched = sent_with(&receiver, cx, |method, args| match method {
+            "$getChildren" if args[0] == VIEW => json!([[0]]),
+            "$getChildren" => json!([[0, item("source", None, 0)]]),
+            _ => Value::Null,
+        });
+        assert_eq!(cx.debug_bounds("tree-message-test.tree").is_some(), message.is_some());
+        draw(cx);
+        let source = cx.debug_bounds("tree-row-source").unwrap_or_else(|| panic!("{fetched:?}")).center();
+        let target = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle(VIEW).bounds().center());
+        cx.simulate_mouse_down(source, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(source + gpui::point(gpui::px(0.), gpui::px(5.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+        sent_with(&receiver, cx, |_, _| Value::Null);
+        cx.simulate_mouse_move(target, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(target, gpui::MouseButton::Left, gpui::Modifiers::none());
+        let dropped = sent_with(&receiver, cx, |_, _| Value::Null);
+        let [("$handleDrop", args)] = dropped.as_slice() else { panic!("{dropped:?}") };
+        assert_eq!(args[0], VIEW);
+        assert!(args[3].is_null());
+    }
+}
+
+/// viewsExtensionPoint.ts descriptor validation.
+#[test]
+fn view_registration_messages_follow_the_display_language_pack() {
+    use super::validate_view_descriptors;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/viewsExtensionPoint": {
+            "ViewContainerDoesnotExist": "Unbekannter Container: {0}",
+            "requirearray": "Array erwartet",
+            "requirestring": "{0} fehlt",
+            "optstring": "{0} muss eine Zeichenfolge sein",
+            "optenum": "{0} muss einer dieser Werte sein: {1}",
+        },
+    }));
+    let extension = exthost::scan::ScannedExtension {
+        id: "test.translated-views".into(),
+        location: "/x".into(),
+        description: json!({ "contributes": { "views": { "missing": [{ "id": "test.translated", "name": "Test" }] } } }).into(),
+    };
+    let views = super::contributed_views(&[extension]);
+    assert_eq!(views[0].container, "explorer");
+    assert_eq!(crate::perf::messages("test.translated-views"), [(crate::notifications::Severity::Warning, "Unbekannter Container: missing".to_owned())]);
+    assert_eq!(validate_view_descriptors(&json!({})).unwrap_err(), "Array erwartet");
+    assert_eq!(validate_view_descriptors(&json!([{}])).unwrap_err(), "id fehlt");
+    assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","when":true}])).unwrap_err(), "when muss eine Zeichenfolge sein");
+    assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","visibility":"other"}])).unwrap_err(), "visibility muss einer dieser Werte sein: visible, hidden, collapsed");
+}
+
+/// treeView.ts `TreeRenderer.renderElement`: the file icon theme draws a `folder`/`file` theme icon only with a resource; without one it is the codicon.
+#[gpui::test]
+fn a_folder_theme_icon_without_a_resource_draws_the_codicon(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with("folder-icon", cx);
+    let item = |dto: Value| crate::custom_tree::TreeItem { handle: "a".into(), parent: None, collapsible: crate::custom_tree::Collapsible::None, dto, resolved: false };
+    let foreground = gpui::rgba(0xffffffff);
+    let drawn = |dto: Value, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.tree_item_icon(&item(dto), foreground).is_some());
+    assert!(drawn(json!({ "themeIcon": { "id": "folder" } }), cx));
+    assert!(drawn(json!({ "themeIcon": { "id": "file" } }), cx));
+}
+
+/// treeView.ts `URI.revive(icon)`: a file icon URI is opened through its `fsPath`, other schemes keep their `path`.
+#[test]
+fn a_file_icon_uri_is_opened_through_its_fs_path() {
+    let file = json!({ "scheme": "file", "authority": "server", "path": "/share/icon.svg" });
+    assert_eq!(super::icon_file_path(&file).unwrap(), crate::uri::json_fs_path(&file));
+    assert_ne!(super::icon_file_path(&file).unwrap(), "/share/icon.svg");
+    let windows = json!({ "scheme": "file", "path": "/c:/dir/icon.svg" });
+    if cfg!(windows) {
+        assert_eq!(super::icon_file_path(&windows).unwrap(), "c:\\dir\\icon.svg");
+    }
+    assert_eq!(super::icon_file_path(&json!({ "scheme": "https", "path": "/icon.svg" })).unwrap(), "/icon.svg");
+    assert_eq!(super::icon_file_path(&json!({ "scheme": "file" })), None);
+}

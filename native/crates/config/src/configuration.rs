@@ -20,6 +20,9 @@ pub struct Configuration {
     pub workspace: ConfigurationModel,
     /// Each workspace folder and its `.vscode` settings; a folder window has one.
     pub folders: Vec<(PathBuf, ConfigurationModel)>,
+    /// `_layoutConfiguration` (1.151.0): the settings of the named layout active in the window, over user, workspace
+    /// and folder settings. A write to it goes through `compare_and_update_layout`.
+    pub layout: ConfigurationModel,
     /// The values policies force (`PolicyConfiguration`), over every other layer.
     pub policy: ConfigurationModel,
     /// `WorkbenchState` is not EMPTY: a folder or a workspace file is open, so the workspace layer counts.
@@ -28,7 +31,7 @@ pub struct Configuration {
     /// the merged model per folder and language. A write to a layer field must call `layers_changed`.
     pub(crate) consolidated: RefCell<HashMap<FolderAndLanguage, ConfigurationModel>>,
     /// `context_keys`, dropped with the merged models.
-    pub(crate) context_keys: RefCell<Option<HashMap<String, Value>>>,
+    pub(crate) context_keys: RefCell<Option<Arc<HashMap<String, Value>>>>,
     /// Precomputed `config.*` context keys for `defaults` when all override layers are empty.
     pub(crate) default_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
@@ -52,6 +55,8 @@ pub struct Inspected {
     pub user_local: Layer,
     pub workspace: Layer,
     pub workspace_folder: Layer,
+    /// `layoutValue`: a named layout has no language specific values.
+    pub layout: Layer,
 }
 
 /// One layer's value for a key, and its value inside the `[language]` block asked for.
@@ -70,6 +75,7 @@ impl Configuration {
             && self.local_user.keys.is_empty()
             && self.workspace.keys.is_empty()
             && self.policy.keys.is_empty()
+            && self.layout.keys.is_empty()
             && folder.and_then(|folder| self.folders.iter().find(|(path, _)| path == folder)).is_none_or(|(_, model)| model.keys.is_empty())
         {
             return self.defaults.get_value(section);
@@ -86,11 +92,12 @@ impl Configuration {
     }
 
     /// contextKeyService.ts `ConfigAwareContextValuesContainer`: `config.<setting>` is the setting's value, one key per
-    /// value that is not an object. Kept until a layer changes: the workbench asks for them several times a frame.
-    pub fn context_keys(&self) -> HashMap<String, Value> {
-        let empty_overrides = self.application.keys.is_empty() && self.local_user.keys.is_empty() && self.workspace.keys.is_empty() && self.policy.keys.is_empty();
+    /// value that is not an object. Kept until a layer changes, and shared: the workbench asks for them several times a
+    /// frame, and they are thousands.
+    pub fn context_keys(&self) -> Arc<HashMap<String, Value>> {
+        let empty_overrides = self.application.keys.is_empty() && self.local_user.keys.is_empty() && self.workspace.keys.is_empty() && self.policy.keys.is_empty() && self.layout.keys.is_empty();
         if empty_overrides && let Some(keys) = &self.default_context_keys {
-            return (**keys).clone();
+            return keys.clone();
         }
         let mut cached = self.context_keys.borrow_mut();
         cached
@@ -104,7 +111,7 @@ impl Configuration {
                     let model = consolidated.entry(key).or_insert_with(|| self.consolidated(&Overrides::default()));
                     insert_context_keys("config", &model.contents, &mut keys);
                 }
-                keys
+                Arc::new(keys)
             })
             .clone()
     }
@@ -128,14 +135,17 @@ impl Configuration {
             user_local: layer(Some(&self.local_user)),
             workspace: layer(self.has_workspace.then_some(&self.workspace)),
             workspace_folder: layer(self.folder_model_for(overrides.resource)),
+            layout: layer(Some(&self.layout)),
         }
     }
 
-    /// `getConsolidatedConfigurationModel`: defaults, then application, user, workspace and the folder the resource is in,
-    /// then the `[language]` block, then the policy values.
+    /// `getConsolidatedConfigurationModel`: defaults, then application, user, workspace, the folder the resource is in and
+    /// the active named layout, then the `[language]` block, then the policy values. Upstream merges the layout into the
+    /// workspace model and again over a folder's (`getLayoutConfigurationBelowMemory`): it wins over both, and the
+    /// memory layer over it, which the port has not.
     fn consolidated(&self, overrides: &Overrides) -> ConfigurationModel {
         let folder = self.folder_model_for(overrides.resource);
-        let mut layers = Vec::with_capacity(4);
+        let mut layers = Vec::with_capacity(5);
         if !self.application.keys.is_empty() {
             layers.push(self.application.clone());
         }
@@ -147,6 +157,9 @@ impl Configuration {
         }
         if let Some(folder) = folder.filter(|folder| !folder.keys.is_empty()) {
             layers.push(folder.clone());
+        }
+        if !self.layout.keys.is_empty() {
+            layers.push(self.layout.clone());
         }
         let merged = if layers.is_empty() { self.defaults.clone() } else { self.defaults.merge(&layers) };
         let mut merged = match overrides.override_identifier {
@@ -222,6 +235,16 @@ impl Configuration {
         change
     }
 
+    /// `compareAndUpdateLayoutConfiguration`.
+    pub fn compare_and_update_layout(&mut self, layout: ConfigurationModel) -> Change {
+        let change = compare(Some(&self.layout), Some(&layout));
+        if !change.keys.is_empty() {
+            self.layout = layout;
+            self.layers_changed();
+        }
+        change
+    }
+
     /// `toData()`: the `IConfigurationData` `$initializeConfiguration` and `$acceptConfigurationChanged` carry.
     pub fn to_data(&self) -> Value {
         let empty = ConfigurationModel::default().to_json();
@@ -234,6 +257,7 @@ impl Configuration {
             "userRemote": empty,
             "workspace": self.workspace.to_json(),
             "folders": folders,
+            "layout": self.layout.to_json(),
         })
     }
 }

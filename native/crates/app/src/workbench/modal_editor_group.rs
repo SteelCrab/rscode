@@ -1,7 +1,6 @@
-//! The modal editor part (modalEditorPart.ts) for text and diff editors, the Settings, Keyboard Shortcuts, Profiles and Workspace Trust editors and Images
-//! Preview: preferencesService.ts opens those editors and the settings and keybindings JSON files, and image_carousel.rs its editor, in `MODAL_GROUP` unless `workbench.editor.useModal` is `off`. The group lives outside the grid
-//! like the panel's; the part shows its active editor without tabs, breadcrumbs or editor actions (`showTabs: none`,
-//! `editorActionsLocation: hidden`) under the header with the editor's label, and closes with its last editor.
+//! The modal editor part (modalEditorPart.ts) holds a group outside the grid. It shows the active editor under
+//! a header with the resource label, without tabs or editor actions (`showTabs: none`, `editorActionsLocation: hidden`).
+//! The part closes with its last editor.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +20,14 @@ mod tests;
 /// has none, so the Keyboard Shortcuts editor's is the port's, in the same scheme, as are the Profiles and Workspace
 /// Trust editors'.
 pub const PREFERENCES_EDITOR_SCHEME: &str = "vscode-settings";
+/// editorService.ts `MODAL_GROUP`, as a `viewColumn` or an open's `position`.
+pub(super) const MODAL_GROUP_POSITION: i64 = -4;
 pub(super) const SETTINGS_EDITOR_PATH: &str = "/settingseditor";
 pub(super) const KEYBINDINGS_EDITOR_PATH: &str = "/keybindingseditor";
 pub(super) const PROFILES_EDITOR_PATH: &str = "/profileseditor";
 pub(super) const WORKSPACE_TRUST_EDITOR_PATH: &str = "/workspacetrusteditor";
-const PREFERENCES_EDITOR_PATHS: [&str; 4] = [SETTINGS_EDITOR_PATH, KEYBINDINGS_EDITOR_PATH, PROFILES_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH];
+pub(super) const APPEARANCE_EDITOR_PATH: &str = "/appearanceeditor";
+const PREFERENCES_EDITOR_PATHS: [&str; 5] = [SETTINGS_EDITOR_PATH, KEYBINDINGS_EDITOR_PATH, PROFILES_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH, APPEARANCE_EDITOR_PATH];
 
 impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
@@ -44,6 +46,7 @@ impl Workbench {
         // and Workspace Trust `RequiresModal`; editorGroupFinder.ts lets `useModal: off` win over the last two.
         let modal = match path {
             SETTINGS_EDITOR_PATH => self.uses_modal_group(),
+            APPEARANCE_EDITOR_PATH => true,
             _ => self.setting("workbench.editor.useModal") != json!("off"),
         };
         match modal {
@@ -71,7 +74,17 @@ impl Workbench {
         true
     }
 
-    fn enter_modal_group(&mut self, window: &Window, cx: &App) {
+    /// editorGroupFinder.ts `doFindGroup`: an open that asks for `MODAL_GROUP` (`position` -4) goes to the modal part
+    /// unless `workbench.editor.useModal` is `off`. Returns whether it does.
+    pub(super) fn enter_requested_modal_group(&mut self, position: &Value, window: &Window, cx: &App) -> bool {
+        if position.as_i64() != Some(MODAL_GROUP_POSITION) || self.setting("workbench.editor.useModal") == json!("off") {
+            return false;
+        }
+        self.enter_modal_group(window, cx);
+        true
+    }
+
+    pub(super) fn enter_modal_group(&mut self, window: &Window, cx: &App) {
         if !self.modal_group_open() {
             self.editor_groups.modal_previous_focus = window.focused(cx);
         }
@@ -83,7 +96,7 @@ impl Workbench {
     /// its state (`EditorInput.dispose`), and the focus a closed one had goes to the modal's new active editor, or back
     /// to where it was before the modal opened.
     pub(super) fn sync_preferences_editors(&mut self, cx: &mut Context<Self>) {
-        let alive = self.settings_editor.open || self.keybindings_editor.open || self.user_data_profiles.editor.open || self.trust_editor.open;
+        let alive = self.settings_editor.open || self.keybindings_editor.open || self.user_data_profiles.editor.open || self.trust_editor.open || self.appearance_editor.open;
         let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| alive) else { return };
         let workbench = cx.entity();
         cx.defer(move |cx| {
@@ -104,6 +117,9 @@ impl Workbench {
         }
         if self.trust_editor.open && !self.preferences_editor_open(WORKSPACE_TRUST_EDITOR_PATH) {
             self.dispose_workspace_trust_editor(cx);
+        }
+        if self.appearance_editor.open && !self.preferences_editor_open(APPEARANCE_EDITOR_PATH) {
+            self.dispose_appearance_editor(cx);
         }
         let active = self.modal_active_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
         let Some((scheme, path)) = active else {
@@ -129,7 +145,8 @@ impl Workbench {
             SETTINGS_EDITOR_PATH => self.settings_editor_focused(window),
             KEYBINDINGS_EDITOR_PATH => self.keybindings_editor_focused(window),
             PROFILES_EDITOR_PATH => self.profiles_editor_focused(window),
-            _ => self.workspace_trust_editor_focused(window),
+            WORKSPACE_TRUST_EDITOR_PATH => self.workspace_trust_editor_focused(window),
+            _ => self.appearance_editor_focused(window),
         }
     }
 
@@ -138,7 +155,8 @@ impl Workbench {
             SETTINGS_EDITOR_PATH => self.focus_settings_search(false, window, cx),
             KEYBINDINGS_EDITOR_PATH => self.focus_keybindings_search(window, cx),
             PROFILES_EDITOR_PATH => self.focus_profiles_editor(window, cx),
-            _ => self.focus_workspace_trust_editor(window, cx),
+            WORKSPACE_TRUST_EDITOR_PATH => self.focus_workspace_trust_editor(window, cx),
+            _ => self.focus_appearance_editor(window, cx),
         }
     }
 
@@ -166,7 +184,8 @@ impl Workbench {
             return self.preferences_editor_focused(path, window);
         }
         // A webview editor's keys come from its native view, which GPUI's focus does not see.
-        self.editors.id == MODAL_GROUP && (self.editor_focus.is_focused(window) || self.editors.active().is_some_and(|editor| self.shows_webview(editor)))
+        self.editors.id == MODAL_GROUP
+            && (self.editor_focus.is_focused(window) || self.notebook_views.list_focus.is_focused(window) || self.editors.active().is_some_and(|editor| self.shows_webview(editor)))
     }
 
     /// Whether the modal part shows the Settings or Keyboard Shortcuts editor (`path`), which may also be open in a
@@ -226,20 +245,38 @@ impl Workbench {
     }
 
     /// The modal context keys while focus is in the modal part.
-    pub(super) fn modal_group_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn modal_group_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.modal_group_focused(window) {
             return;
         }
         context.insert("editorPartModal".into(), json!(true));
         context.insert("editorPartModalVisible".into(), json!(true));
-        context.insert("editorPartModalMaximized".into(), json!(self.keybindings_editor.maximized));
-        // Only the removed sessions workspace editor sets `canMaximize: false` (1.150.0).
-        context.insert("editorPartModalCanMaximize".into(), json!(true));
+        context.insert("editorPartModalMaximized".into(), json!(self.modal_can_maximize() && self.keybindings_editor.maximized));
+        context.insert("editorPartModalCanMaximize".into(), json!(self.modal_can_maximize()));
         context.insert("editorPartModalCanMoveToEditorArea".into(), json!(self.modal_can_move_to_editor_area()));
     }
 
-    /// mediaPlayerEditorInput.ts `getModalEditorOptions`: an expanded video goes back inline, not to the editor area.
+    /// `IModalEditorOptions.canMaximize`: false for the Appearance editor.
+    pub(super) fn modal_can_maximize(&self) -> bool {
+        !self.modal_shows(APPEARANCE_EDITOR_PATH)
+    }
+
+    /// `IModalEditorOptions.compactHeader`: true for the Appearance editor.
+    pub(super) fn modal_compact_header(&self) -> bool {
+        self.modal_shows(APPEARANCE_EDITOR_PATH)
+    }
+
+    /// `IModalEditorOptions.fitToContent`: preferred content `(width, height)` for the Appearance editor.
+    pub(super) fn modal_fit_content_size(&self) -> Option<(f32, f32)> {
+        self.modal_shows(APPEARANCE_EDITOR_PATH).then(|| self.appearance_editor_content_size())
+    }
+
+    /// mediaPlayerEditorInput.ts / appearanceEditor.ts `getModalEditorOptions`: an expanded video or the Appearance
+    /// editor never moves to the editor area.
     pub(super) fn modal_can_move_to_editor_area(&self) -> bool {
+        if self.modal_shows(APPEARANCE_EDITOR_PATH) {
+            return false;
+        }
         let Some(modal) = self.modal_active_editor() else { return true };
         !self.webview_panels.panels.iter().any(|panel| panel.media.as_ref().is_some_and(|media| media.expanded) && panel.shows(modal))
     }
@@ -255,14 +292,20 @@ impl Workbench {
                 Some(SETTINGS_EDITOR_PATH) => Some(self.settings_editor_widget(window, cx)),
                 Some(PROFILES_EDITOR_PATH) => Some(self.profiles_editor_widget(window, cx)),
                 Some(WORKSPACE_TRUST_EDITOR_PATH) => Some(self.workspace_trust_editor_widget(window, cx)),
+                Some(APPEARANCE_EDITOR_PATH) => Some(self.appearance_editor_widget(window, cx)),
                 _ => Some(self.keybindings_editor_widget(window, cx)),
             };
         }
-        let (resource, (json_title, json_command, json_args), uri) = self.with_group(MODAL_GROUP, |workbench| {
-            // An inline custom diff has no code editor, so no `active`.
-            let editor = workbench.editors.active().or(workbench.editors.active_tab()).expect("an open modal group has an active editor");
+        let (resource, (json_title, json_command, json_args), uri, notebook_scheme) = self.with_group(MODAL_GROUP, |workbench| {
+            // A notebook's active code editor is a cell. Its tab supplies the notebook label and resource.
+            let tab = workbench.editors.active_tab().expect("an open modal group has an active editor");
+            let notebook = workbench.active_notebook_resource();
+            let editor = if notebook.is_some() { tab } else { workbench.editors.active().unwrap_or(tab) };
             let document = editor.document();
-            (workbench.modal_resource_label(editor), workbench.modal_editor_title_action(&document.scheme, &document.path), document.uri())
+            let path = notebook.as_ref().map_or(document.path.as_path(), |(_, path)| path.as_path());
+            let label = workbench.modal_resource_label(editor, path);
+            let action = workbench.modal_editor_title_action(&document.scheme, &document.path);
+            (label, action, document.uri(), notebook.map(|(scheme, _)| scheme))
         });
         let header = ModalHeader { icon: "", title: "", json_title, json_command, json_args, resource: Some(resource), args: vec![uri] };
         let focus = self.editor_focus.clone();
@@ -270,6 +313,11 @@ impl Workbench {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if let Some(custom) = workbench.editors.active_diff().and_then(|diff| diff.custom.as_ref()) {
                     return div().flex_1().min_h_0().flex().flex_col().child(workbench.custom_editor_diff_body(custom.inline, cx));
+                }
+                if let Some(scheme) = &notebook_scheme {
+                    let tab = workbench.editors.active_tab().expect("a notebook tab");
+                    let breadcrumbs = (scheme != "untitled" && workbench.setting("breadcrumbs.enabled") != false).then(|| workbench.breadcrumbs(tab, cx));
+                    return div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs).child(workbench.notebook_editor_body(window, cx));
                 }
                 let secondary = workbench.side_by_side_secondary(window, cx);
                 let editor = workbench.editors.active().expect("an open modal group has an active editor");
@@ -321,9 +369,8 @@ impl Workbench {
     }
 
     /// The header's `ResourceLabel`: file icon, name and the folder as the medium description.
-    fn modal_resource_label(&self, editor: &crate::editor::OpenEditor) -> AnyElement {
+    fn modal_resource_label(&self, editor: &OpenEditor, path: &Path) -> AnyElement {
         let foreground = self.foreground_or("titleBar.activeForeground");
-        let path = &editor.document().path;
         // `EditorInput.getDescription` of an Images Preview is empty; sideBySideEditorInput.ts `getDescription`: none
         // for two different sides; a webview input's (an expanded video's) none either.
         let folder = path

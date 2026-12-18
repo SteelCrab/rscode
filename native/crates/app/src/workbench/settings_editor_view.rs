@@ -7,7 +7,7 @@ mod search_suggest;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -44,7 +44,6 @@ const EDITOR_MIN_WIDTH: f32 = 500.;
 const NARROW_TOTAL_WIDTH: f32 = TOC_RESET_WIDTH + EDITOR_MIN_WIDTH;
 const SPLIT_VIEW_WIDTH_KEY: &str = "settingsEditor2.splitViewWidth";
 const TOC_ROW_HEIGHT: f32 = 22.;
-const SEARCH_BOX_LABEL: &str = "Search settings";
 const SEARCH_HISTORY_KEY: &str = "settingsEditor2.searchHistory";
 
 /// settingsSearchMenu.ts `getActions`: id, label, the query word, and how it applies (`Append` triggers suggest upstream).
@@ -53,24 +52,24 @@ enum FilterKind {
     Append,
     Exclusive(&'static [&'static str]),
 }
-const FILTER_ACTIONS: &[(&str, &str, &str, FilterKind)] = &[
-    ("modifiedSettingsSearch", "Modified", "@modified", FilterKind::Toggle),
-    ("", "", "", FilterKind::Append),
-    ("extSettingsSearch", "Extension ID...", "@ext:", FilterKind::Append),
-    ("featuresSettingsSearch", "Feature...", "@feature:", FilterKind::Append),
-    ("tagSettingsSearch", "Tag...", "@tag:", FilterKind::Append),
-    ("langSettingsSearch", "Language...", "@lang:", FilterKind::Append),
-    ("idSettingsSearch", "Setting ID...", "@id:", FilterKind::Append),
-    ("", "", "", FilterKind::Append),
-    ("onlineSettingsSearch", "Online services", "@tag:usesOnlineServices", FilterKind::Toggle),
-    ("policySettingsSearch", "Organization policies", "@hasPolicy", FilterKind::Toggle),
-    ("", "", "", FilterKind::Append),
-    ("stableSettingsSearch", "Stable", "@stable", FilterKind::Exclusive(&["@tag:preview", "@tag:experimental"])),
-    ("previewSettingsSearch", "Preview", "@tag:preview", FilterKind::Exclusive(&["@stable", "@tag:experimental"])),
-    ("experimentalSettingsSearch", "Experimental", "@tag:experimental", FilterKind::Exclusive(&["@stable", "@tag:preview"])),
-    ("", "", "", FilterKind::Append),
-    ("advancedSettingsSearch", "Advanced", "@tag:advanced", FilterKind::Toggle),
-    ("expAssignmentSettingsSearch", "ExP Assigned", "@tag:expassigned", FilterKind::Toggle),
+const FILTER_ACTIONS: &[(&str, fn() -> String, &str, FilterKind)] = &[
+    ("modifiedSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#modifiedSettingsSearch"), "Modified").into_owned(), "@modified", FilterKind::Toggle),
+    ("", String::new, "", FilterKind::Append),
+    ("extSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#extSettingsSearch"), "Extension ID...").into_owned(), "@ext:", FilterKind::Append),
+    ("featuresSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#featureSettingsSearch"), "Feature...").into_owned(), "@feature:", FilterKind::Append),
+    ("tagSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#tagSettingsSearch"), "Tag...").into_owned(), "@tag:", FilterKind::Append),
+    ("langSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#langSettingsSearch"), "Language...").into_owned(), "@lang:", FilterKind::Append),
+    ("idSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#idSettingsSearch"), "Setting ID...").into_owned(), "@id:", FilterKind::Append),
+    ("", String::new, "", FilterKind::Append),
+    ("onlineSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#onlineSettingsSearch"), "Online services").into_owned(), "@tag:usesOnlineServices", FilterKind::Toggle),
+    ("policySettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#policySettingsSearch"), "Organization policies").into_owned(), "@hasPolicy", FilterKind::Toggle),
+    ("", String::new, "", FilterKind::Append),
+    ("stableSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#stableSettings"), "Stable").into_owned(), "@stable", FilterKind::Exclusive(&["@tag:preview", "@tag:experimental"])),
+    ("previewSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#previewSettings"), "Preview").into_owned(), "@tag:preview", FilterKind::Exclusive(&["@stable", "@tag:experimental"])),
+    ("experimentalSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#experimental"), "Experimental").into_owned(), "@tag:experimental", FilterKind::Exclusive(&["@stable", "@tag:preview"])),
+    ("", String::new, "", FilterKind::Append),
+    ("advancedSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#advancedSettingsSearch"), "Advanced").into_owned(), "@tag:advanced", FilterKind::Toggle),
+    ("expAssignmentSettingsSearch", || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsSearchMenu#expAssignmentSettingsSearch"), "ExP Assigned").into_owned(), "@tag:expassigned", FilterKind::Toggle),
 ];
 
 pub struct SettingsEditor {
@@ -115,6 +114,9 @@ pub struct SettingsEditor {
     sash_hover: Option<Task<()>>,
     searching: Option<Task<()>>,
     writing: Option<Task<()>>,
+    /// `ISettingUpdateDestination.layoutResource`: the named layout active when the pending value was typed, whose
+    /// settings it is written to, also if another layout or none becomes active before it is written.
+    writing_layout: Option<String>,
 }
 
 impl SettingsEditor {
@@ -156,6 +158,7 @@ impl SettingsEditor {
             sash_hover: None,
             searching: None,
             writing: None,
+            writing_layout: None,
         }
     }
 
@@ -177,7 +180,7 @@ pub fn filter_menu_actions(query: &str) -> Vec<MenuAction> {
             continue;
         }
         let checked = !matches!(kind, FilterKind::Append) && words.contains(word);
-        actions.push(MenuAction::Command { id: id.to_string(), title: title.to_string(), enabled: true, checked, alt: None });
+        actions.push(MenuAction::Command { id: id.to_string(), title: title(), enabled: true, checked, alt: None });
     }
     actions
 }
@@ -209,10 +212,10 @@ pub fn parse_typed_value(schema: &Value, kind: ValueType, text: &str) -> Result<
     if nullable && text.is_empty() {
         return Ok(Value::Null);
     }
-    let number = || js_string_to_number(text).ok_or_else(|| "Value must be a number.".to_string());
+    let number = || js_string_to_number(text).ok_or_else(|| crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesValidation#validations.expectedNumeric"), "Value must be a number.").into_owned());
     match kind {
         ValueType::Integer | ValueType::NullableInteger => Ok(Value::from(number()?.trunc() as i64)),
-        ValueType::Number | ValueType::NullableNumber => serde_json::Number::from_f64(number()?).map(Value::Number).ok_or_else(|| "Value must be a number.".to_string()),
+        ValueType::Number | ValueType::NullableNumber => serde_json::Number::from_f64(number()?).map(Value::Number).ok_or_else(|| crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesValidation#validations.expectedNumeric"), "Value must be a number.").into_owned()),
         _ => Ok(Value::String(text.to_string())),
     }
 }
@@ -406,7 +409,9 @@ impl Workbench {
         }
         if let Some((target, folder)) = target {
             let has_workspace = self.settings.lock().unwrap().workspace.is_some();
-            if target == Target::UserLocal || has_workspace {
+            // `toAvailableSettingsTarget`: the user settings for the settings of a named layout while none is active.
+            let target = if target == Target::Layout && self.active_layout_settings_id().is_none() { Target::UserLocal } else { target };
+            if target == Target::UserLocal || target == Target::Layout || has_workspace {
                 self.settings_editor.target = target;
                 self.settings_editor.folder = folder;
             }
@@ -448,7 +453,7 @@ impl Workbench {
     }
 
     /// The context keys of the Settings editor (`inSettingsEditor` and its widgets').
-    pub(super) fn settings_editor_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn settings_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.settings_editor_focused(window) {
             return;
         }
@@ -497,6 +502,10 @@ impl Workbench {
         if !self.settings_editor.open {
             return;
         }
+        // `onLayoutSettingsChanged`: the Layout tab hides once no named layout is active, and the User tab shows.
+        if self.settings_editor.target == Target::Layout && self.active_layout_settings_id().is_none() {
+            self.settings_editor.target = Target::UserLocal;
+        }
         self.refresh_settings_model();
         self.render_settings(cx);
     }
@@ -514,6 +523,14 @@ impl Workbench {
         editor.results = model::search(&editor.model, &editor.groups, &filters, value_of, |language| languages.is_registered(language));
         editor.toc = model::toc_rows(&editor.model, editor.results.as_deref(), editor.target, &editor.expanded);
         editor.rows = tree_rows(&editor.model, editor.results.as_deref(), editor.category.as_deref(), editor.target);
+        // SettingsEditor2: a target can filter out the entire selected group,
+        // e.g. Commonly Used has no settings that a layout can override.
+        if editor.results.is_none() && editor.rows.is_empty() && let Some(first) = editor.toc.first() {
+            editor.category = Some(first.id.clone());
+            editor.toc_focused = Some(0);
+            editor.focused = None;
+            editor.rows = tree_rows(&editor.model, None, editor.category.as_deref(), editor.target);
+        }
         editor.focused = editor.focused.filter(|&index| index < editor.rows.len());
         editor.toc_focused = editor.toc_focused.filter(|&index| index < editor.toc.len());
         editor.tree.reset(editor.rows.len());
@@ -651,6 +668,7 @@ impl Workbench {
         if input.value == before {
             return;
         }
+        self.settings_editor.writing_layout = self.active_layout_settings_id();
         self.settings_editor.writing = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(SLOW_UPDATE_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| workbench.settings_write_now(cx));
@@ -677,21 +695,61 @@ impl Workbench {
 
     /// `updateChangedSetting`: the default value in the user tab resets the setting instead of writing it.
     fn write_setting_value(&mut self, index: usize, value: Option<Value>, manual_reset: bool, cx: &mut Context<Self>) {
+        let layout = self.settings_editor.writing_layout.take().or_else(|| self.active_layout_settings_id());
         let editor = &self.settings_editor;
         let key = editor.model.settings[index].key.clone();
         let (target, folder) = (editor.target, editor.folder.clone());
         let language = parse_query(&editor.search.value).language_filter;
         let workspace_target = matches!(target, Target::Workspace | Target::WorkspaceFolder);
-        let manual = workspace_target || language.is_some();
+        // A value in the layout is kept also if it equals the default value, so that it takes precedence over the values
+        // of other scopes.
+        let manual = workspace_target || target == Target::Layout || language.is_some();
+        // A change of the settings of a named layout is dropped if another named layout, or none, became active meanwhile.
+        if target == Target::Layout && layout != self.active_layout_settings_id() {
+            return;
+        }
         let primitive = value.as_ref().is_some_and(|value| !value.is_object() && !value.is_array());
         let value = if !manual && !manual_reset && primitive && value.as_ref() == Some(&editor.inspections[index].default_value) { None } else { value };
-        let before = self.model_creation_options();
         let overrides: Vec<String> = language.into_iter().collect();
+        if target == Target::Layout {
+            let Some(id) = layout else { return };
+            let path = PathBuf::from(config::service::layout::layout_settings_path(&id));
+            let scheme = config::service::layout::LAYOUT_SETTINGS_SCHEME;
+            // settingsEditor2.ts updateChangedSetting requests handleDirtyFile: 'save'.
+            // Parse before saving and keep the original destination through format-on-save.
+            if let Some(model) = self.editors.model(scheme, &path).filter(|model| model.is_dirty()) {
+                let content = model.document().lines.join("\n");
+                if let Err(error) = config::service::layout::validate_layout_content(&content) {
+                    self.layout_write_error(&id, error);
+                    return;
+                }
+                let saved = self.save_model(scheme.into(), path, super::auto_save::SaveReason::Explicit, cx);
+                cx.spawn(async move |workbench, cx| {
+                    if saved.await == Ok(true) {
+                        let _ = workbench.update(cx, |workbench, cx| workbench.write_layout_setting(&id, &key, value.as_ref(), &overrides, cx));
+                    }
+                })
+                .detach();
+                return;
+            }
+            return self.write_layout_setting(&id, &key, value.as_ref(), &overrides, cx);
+        }
+        let before = self.model_creation_options();
         let result = self.settings.lock().unwrap().update_value(&key, value.as_ref(), target, folder.as_deref(), &overrides);
         match result {
             Ok(change) if !change.is_empty() => self.configuration_changed(&change, before, cx),
             Ok(_) => {}
             Err(error) => eprintln!("writing {key}: {error}"),
+        }
+    }
+
+    fn write_layout_setting(&mut self, id: &str, key: &str, value: Option<&Value>, overrides: &[String], cx: &mut Context<Self>) {
+        let before = self.model_creation_options();
+        let result = self.settings.lock().unwrap().update_layout_value(key, value, Some(id), overrides);
+        match result {
+            Ok(change) if !change.is_empty() => self.configuration_changed(&change, before, cx),
+            Ok(_) => {}
+            Err(error) => self.layout_write_error(id, error),
         }
     }
 
@@ -830,11 +888,11 @@ impl Workbench {
 
     fn show_setting_context_menu(&mut self, index: usize, anchor: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = vec![
-            MenuAction::Command { id: "settings.resetSetting".into(), title: "Reset Setting".into(), enabled: true, checked: false, alt: None },
+            MenuAction::Command { id: "settings.resetSetting".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#resetSettingLabel"), "Reset Setting").into_owned(), enabled: true, checked: false, alt: None },
             MenuAction::Separator,
-            MenuAction::Command { id: "settings.copySettingId".into(), title: "Copy Setting ID".into(), enabled: true, checked: false, alt: None },
-            MenuAction::Command { id: "settings.copySettingAsJSON".into(), title: "Copy Setting as JSON".into(), enabled: true, checked: false, alt: None },
-            MenuAction::Command { id: "settings.copySettingAsURL".into(), title: "Copy Setting as URL".into(), enabled: true, checked: false, alt: None },
+            MenuAction::Command { id: "settings.copySettingId".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#copySettingIdLabel"), "Copy Setting ID").into_owned(), enabled: true, checked: false, alt: None },
+            MenuAction::Command { id: "settings.copySettingAsJSON".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#copySettingAsJSONLabel"), "Copy Setting as JSON").into_owned(), enabled: true, checked: false, alt: None },
+            MenuAction::Command { id: "settings.copySettingAsURL".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#copySettingAsURLLabel"), "Copy Setting as URL").into_owned(), enabled: true, checked: false, alt: None },
         ];
         let context = self.key_context(window);
         let key = self.settings_editor.model.settings[index].key.clone();
@@ -868,7 +926,8 @@ impl Workbench {
     }
 
     pub(super) fn settings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", json_args: Vec::new(), resource: None, args: Vec::new() };
+        let json_command = if self.settings_editor.target == Target::Layout { super::preferences::OPEN_LAYOUT_SETTINGS } else { "workbench.action.openSettingsJson" };
+        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command, json_args: Vec::new(), resource: None, args: Vec::new() };
         let focus = self.settings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.settings_editor_pane(width, height, window, cx))
     }
@@ -879,7 +938,7 @@ impl Workbench {
         let body_width = width.min(1400.);
         let no_results = self.settings_editor.results.as_ref().is_some_and(Vec::is_empty);
         let body = if no_results {
-            div().mt(px(20.)).px(px(24.)).child("No Settings Found").into_any_element()
+            div().mt(px(20.)).px(px(24.)).child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditor2#noResults"), "No Settings Found").into_owned()).into_any_element()
         } else if narrow {
             div().flex_1().min_h_0().flex().mt(px(14.)).child(self.settings_tree(narrow, window, cx)).into_any_element()
         } else {
@@ -924,9 +983,9 @@ impl Workbench {
         let has_value = !editor.search.value.is_empty();
         let foreground = self.foreground_or("icon.foreground");
         let count = editor.results.as_ref().map(|results| match results.len() {
-            0 => "No Settings Found".to_string(),
-            1 => "1 Setting Found".to_string(),
-            count => format!("{count} Settings Found"),
+            0 => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditor2#noResults"), "No Settings Found").into_owned(),
+            1 => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditor2#oneResult"), "1 Setting Found").into_owned(),
+            count => crate::nls::localize_args("vs/workbench/contrib/preferences/browser/settingsEditor2#moreThanOneResult", "{0} Settings Found", &[&count.to_string()]),
         });
         // actionbar.css: a disabled codicon action-label takes disabledForeground.
         let clear_color = if has_value { foreground } else { self.color("disabledForeground") };
@@ -980,7 +1039,7 @@ impl Workbench {
             // suggestEnabledInput.ts `getSuggestEnabledInputOptions`: fontSize 13.
             .child(div().flex_1().h(px(20.)).pl(px(6.)).mr(px(160.)).flex().text_size(px(13.)).child(self.input_text(
                 InputId::SettingsSearch,
-                InputLook { password: false, placeholder: Some(SEARCH_BOX_LABEL.into()), focused },
+                InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditor2#SearchSettings.AriaLabel"), "Search settings").into_owned()), focused },
                 cx,
             )))
             .child(widgets)
@@ -994,6 +1053,8 @@ impl Workbench {
         let workspace = settings.workspace.as_ref();
         let has_workspace = workspace.is_some();
         let multi_root = workspace.is_some_and(|workspace| workspace.file.is_some() && !workspace.folders.is_empty());
+        // Shown only while a named layout is active, whose settings take precedence over all other scopes.
+        let layout_name = settings.layout_settings().map(|layout| layout.name.clone());
         drop(settings);
         let count = editor.results.as_ref().map(Vec::len).filter(|&count| count > 0);
         let label = |name: &str, target: Target| match count.filter(|_| editor.target == target) {
@@ -1020,16 +1081,16 @@ impl Workbench {
         div()
             .mt(px(10.))
             .flex()
-            .child(tab("settings-tab-user", label("User", Target::UserLocal), editor.target == Target::UserLocal).on_click(cx.listener(|workbench, _, _, cx| {
+            .child(tab("settings-tab-user", label(&crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesWidgets#userSettings"), "User"), Target::UserLocal), editor.target == Target::UserLocal).on_click(cx.listener(|workbench, _, _, cx| {
                 workbench.set_settings_target(Target::UserLocal, None, cx)
             })))
             .when(has_workspace, |tabs| {
-                tabs.child(tab("settings-tab-workspace", label("Workspace", Target::Workspace), editor.target == Target::Workspace).on_click(cx.listener(|workbench, _, _, cx| {
+                tabs.child(tab("settings-tab-workspace", label(&crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesWidgets#workspaceSettings"), "Workspace"), Target::Workspace), editor.target == Target::Workspace).on_click(cx.listener(|workbench, _, _, cx| {
                     workbench.set_settings_target(Target::Workspace, None, cx)
                 })))
             })
             .when(multi_root, |tabs| {
-                tabs.child(tab("settings-tab-folder", label("Folder", Target::WorkspaceFolder), editor.target == Target::WorkspaceFolder).on_mouse_down(
+                tabs.child(tab("settings-tab-folder", label(&crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesWidgets#folderSettings"), "Folder"), Target::WorkspaceFolder), editor.target == Target::WorkspaceFolder).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
@@ -1038,6 +1099,24 @@ impl Workbench {
                     }),
                 ))
             })
+            .when_some(layout_name, |tabs, name| {
+                let tooltip = crate::nls::localize_args(
+                    "vs/workbench/contrib/preferences/browser/preferencesWidgets#layoutSettingsTooltip",
+                    "Settings of the active layout {0}. They take precedence over user and workspace settings in this window.",
+                    &[&name],
+                );
+                let title = crate::nls::localize_args("vs/workbench/contrib/preferences/browser/preferencesWidgets#layoutSettingsWithName", "Layout [{0}]", &[&name]);
+                let layout = tab("settings-tab-layout", label(&title, Target::Layout), editor.target == Target::Layout)
+                    .relative()
+                    .child(self.hover_target("settings-tab-layout-hover", HoverContent::Text(tooltip), HoverOptions::mouse()))
+                    .on_click(cx.listener(|workbench, _, _, cx| workbench.set_settings_target(Target::Layout, None, cx)));
+                tabs.child(layout)
+            })
+    }
+
+    /// `layoutSettings.resource`: the named layout whose settings the Layout tab shows.
+    fn active_layout_settings_id(&self) -> Option<String> {
+        self.settings.lock().unwrap().layout_settings().map(|layout| layout.id.clone())
     }
 
     /// `.settings-toc-wrapper`: the TOC tree at the split's first view width, rows 22px with their counts in search mode.
@@ -1320,7 +1399,7 @@ impl Workbench {
                     .w(px(6.))
                     .border_l_2()
                     .border_color(self.color("settings.modifiedItemIndicator"))
-                    .child(self.hover_target(("setting-modified-hover", index), HoverContent::Text("The setting has been configured in the current scope.".into()), HoverOptions::mouse())),
+                    .child(self.hover_target(("setting-modified-hover", index), HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#modified"), "The setting has been configured in the current scope.").into_owned()), HoverOptions::mouse())),
             );
         }
         if focused || hovered {
@@ -1361,23 +1440,23 @@ impl Workbench {
     /// settingsEditorSettingIndicators.ts: Preview or Experimental, Advanced, then the parenthesized scope notes.
     fn setting_indicators(&self, setting: &crate::default_settings::Setting, inspection: &Inspection) -> Vec<AnyElement> {
         let mut indicators = Vec::new();
-        let badge = |label: &'static str| {
+        let badge = |label: String| {
             div().mr(px(4.)).px(px(4.)).pb(px(2.)).rounded(px(4.)).italic().bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(label).into_any_element()
         };
         if model::has_tag(setting, "preview") {
-            indicators.push(badge("Preview"));
+            indicators.push(badge(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#previewLabel"), "Preview").into_owned()));
         } else if model::has_tag(setting, "experimental") {
-            indicators.push(badge("Experimental"));
+            indicators.push(badge(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#experimentalLabel"), "Experimental").into_owned()));
         }
         if model::has_tag(setting, model::ADVANCED_SETTING_TAG) {
-            indicators.push(badge("Advanced"));
+            indicators.push(badge(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#advancedLabel"), "Advanced").into_owned()));
         }
         let mut notes: Vec<AnyElement> = Vec::new();
         if setting.restricted {
-            notes.push(div().child("Requires workspace trust").into_any_element());
+            notes.push(div().child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#workspaceUntrustedLabel"), "Requires workspace trust").into_owned()).into_any_element());
         }
         if inspection.has_policy_value {
-            let hover = HoverContent::Policy("This setting is managed by your organization and its actual value cannot be changed.".into());
+            let hover = HoverContent::Policy(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#policyDescription"), "This setting is managed by your organization and its actual value cannot be changed.").into_owned());
             notes.push(
                 div()
                     .debug_selector(|| format!("setting-policy-{}", setting.key))
@@ -1392,11 +1471,11 @@ impl Workbench {
             );
         } else if !inspection.overridden_scopes.is_empty() {
             let scopes: Vec<String> = inspection.overridden_scopes.iter().map(|scope| scope_label(scope)).collect();
-            let prefix = if inspection.is_configured { "Also modified in" } else { "Modified in" };
+            let prefix = if inspection.is_configured { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#alsoConfiguredIn"), "Also modified in").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#configuredIn"), "Modified in").into_owned() };
             notes.push(div().child(format!("{prefix}: {}", scopes.join(", "))).into_any_element());
         }
         if !inspection.overridden_default_languages.is_empty() {
-            notes.push(div().child("Default value changed").into_any_element());
+            notes.push(div().child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#defaultOverriddenLabel"), "Default value changed").into_owned()).into_any_element());
         }
         // `render`: the parenthesized indicators between "(" and ")", joined by " • ".
         if !notes.is_empty() {
@@ -1574,9 +1653,10 @@ impl Workbench {
             .text_color(self.color("textLink.foreground"))
             .cursor_pointer()
             .hover(|link| link.underline().text_color(self.color("textLink.activeForeground")))
-            .child("Edit in settings.json")
+            .child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsTree#editInSettingsJson"), "Edit in settings.json").into_owned())
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 let command = match workbench.settings_editor.target {
+                    Target::Layout => super::preferences::OPEN_LAYOUT_SETTINGS,
                     Target::Workspace => "workbench.action.openWorkspaceSettingsFile",
                     _ => "workbench.action.openSettingsJson",
                 };
@@ -1831,11 +1911,15 @@ fn is_list_control(kind: ValueType) -> bool {
     matches!(kind, ValueType::Array | ValueType::Exclude | ValueType::Include | ValueType::Object | ValueType::BooleanObject)
 }
 
-/// `getLabel` of an overridden scope: `User`, `Workspace`, or `<language> > <scope>`.
+/// `getLabel` of an overridden scope: `User`, `Workspace`, `Layout`, or `<language> > <scope>`.
 fn scope_label(scope: &str) -> String {
     let (target, language) = scope.split_once(':').unwrap_or((scope, ""));
-    let target = if target == "workspace" { "Workspace" } else { "User" };
-    if language.is_empty() { target.to_string() } else { format!("{language} > {target}") }
+    let target = match target {
+        "workspace" => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#workspace"), "Workspace"),
+        "layout" => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#layout"), "Layout"),
+        _ => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators#user"), "User"),
+    };
+    if language.is_empty() { target.into_owned() } else { format!("{language} > {target}") }
 }
 
 fn transparent() -> Rgba {

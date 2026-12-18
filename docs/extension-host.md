@@ -4,10 +4,10 @@ Extensions run in VS Code's own extension host, unchanged. The port is the other
 
 ## The host process
 
-- The code is upstream's `src/vs/workbench/api/node` tree. `port/tools/build-exthost` copies upstream's `src`, applies `port/patches`, and bundles it into `out-exthost/`. The entry is `bootstrap-exthost.js`, added by `port/patches/src-bootstrap-exthost.patch`.
+- The code is upstream's `src/vs/workbench/api/node` tree. `port/tools/build/build-exthost` copies upstream's `src`, applies `port/patches`, and bundles it into `out-exthost/`. The entry is `bootstrap-exthost.js`, added by `port/patches/src-bootstrap-exthost.patch`.
 - The patches are small and each has one reason. Most make the host run on Bun (`port/patches/src-extHostExtensionService.patch`, `port/patches/src-extensionHostProcess.patch`). `port/patches/src-extHostInertModules.patch` gives extensions inert telemetry modules. `port/patches/src-uncFsGuard.patch` adds the UNC allowlist check that Electron's Node has. `port/notes.md` ("Bun (1.4.5) as the extension host runtime") explains each Bun change.
 - The runtime is Bun. `--node` starts the same bundle on Node, which is the control when a problem can come from Bun. `exthost/src/lib.rs::Runtime` selects the executable.
-- One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process. On Linux `exthost/src/lib.rs::host_command` also has the kernel kill the host when the app is killed and no drop runs (`port/notes.md`, "Bun (1.4.5) as the extension host runtime").
+- One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process. If the app dies before drop runs, the kernel kills the host through `exthost/src/lib.rs::background_command` on Linux with setpriv and `exthost/src/job.rs::spawn` on Windows (`port/notes.md`, "Bun (1.4.5) as the extension host runtime").
 
 **Do not** edit files in `upstream/`. To change host code, edit the file there, write the diff to `port/patches`, and restore the file (`port/notes.md`, "Layout").
 
@@ -19,7 +19,7 @@ Three layers, each a port of one upstream file, so a byte on the wire means what
 2. Frames: `exthost/src/frame.rs` is `PersistentProtocol` of `ipc.net.ts`: a 13-byte header with type, id and ack.
 3. Messages: `exthost/src/rpc.rs` is `rpcProtocol.ts`: requests, replies, errors and cancel, with JSON and binary buffer arguments.
 
-A call names a proxy and a method. A proxy is a number on the wire. `exthost/src/proxy_ids.rs` lists them in the order upstream creates them, and `port/tools/gen-proxy-ids.ts` writes that file from upstream's `extHost.protocol.ts`. Run the generator again after an upstream update.
+A call names a proxy and a method. A proxy is a number on the wire. `exthost/src/proxy_ids.rs` lists them in the order upstream creates them, and `port/tools/generate/gen-proxy-ids.ts` writes that file from upstream's `extHost.protocol.ts`. Run the generator again after an upstream update.
 
 The handshake is in `exthost/src/lib.rs::start`: the host sends Ready, the parent sends the init data (`exthost/src/session.rs::init_data`), the host sends Initialized. Then `exthost/src/session.rs::start` makes the calls upstream's main thread classes make in their constructors, and starts the extensions.
 
@@ -70,7 +70,7 @@ The workbench does not need a running host to know what extensions contribute. `
 
 ## Check a change
 
-- `port/tools/cargo-test -p exthost` runs the protocol and session tests without a host.
+- `port/tools/checks/cargo-test -p exthost` runs the protocol and session tests without a host.
 - `exthost/src/bin/exthost-probe.rs` starts a real host without a window, activates every built-in extension and prints a report.
-- `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. This is the check for any change to a main thread class.
-- `port/tools/extension-tests` runs the integration tests of one built-in extension.
+- `port/tools/extensions/api-tests` runs upstream's `vscode-api-tests` against the port. This is the check for any change to a main thread class.
+- `port/tools/extensions/extension-tests` runs the integration tests of one built-in extension.

@@ -210,7 +210,7 @@ impl Breakpoint {
     /// `message`: a modified file's breakpoints are unverified until the session restarts.
     pub fn message(&self, dirty: bool) -> Option<String> {
         match dirty {
-            true => Some("Unverified breakpoint. File is modified, please restart debug session.".into()),
+            true => Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#breakpointDirtydHover"), "Unverified breakpoint. File is modified, please restart debug session.").into_owned()),
             false => self.base.message().map(str::to_owned),
         }
     }
@@ -378,6 +378,9 @@ pub struct BreakpointsChange {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub changed: Vec<String>,
+    /// The files the removed source breakpoints were in: debugService.ts `removeBreakpoints` sends each one again, so a
+    /// file whose last breakpoint went reaches the adapter with none.
+    pub removed_uris: Vec<String>,
     /// A change only the sessions see (verification), which the host does not hear about.
     pub session_only: bool,
 }
@@ -464,9 +467,16 @@ impl DebugModel {
     }
 
     pub fn remove_breakpoints(&mut self, ids: &[String]) -> BreakpointsChange {
-        let removed: Vec<String> = self.breakpoints.iter().filter(|breakpoint| ids.iter().any(|id| id == breakpoint.id())).map(|breakpoint| breakpoint.id().to_owned()).collect();
+        let mut removed = Vec::new();
+        let mut removed_uris = Vec::new();
+        for breakpoint in self.breakpoints.iter().filter(|breakpoint| ids.iter().any(|id| id == breakpoint.id())) {
+            removed.push(breakpoint.id().to_owned());
+            if !removed_uris.contains(&breakpoint.uri_string()) {
+                removed_uris.push(breakpoint.uri_string());
+            }
+        }
         self.breakpoints.retain(|breakpoint| !removed.iter().any(|id| id == breakpoint.id()));
-        BreakpointsChange { removed, ..Default::default() }
+        BreakpointsChange { removed, removed_uris, ..Default::default() }
     }
 
     /// `updateBreakpoints`: data keyed by breakpoint id.

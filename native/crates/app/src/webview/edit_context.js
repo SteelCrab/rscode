@@ -1,7 +1,8 @@
 // An EditContext (https://w3c.github.io/edit-context/) for the extension frames of the host page on WebKit, which has
-// none: the Markdown Editor (`isEditContextSupported`) needs it. Runs in the top frame before index.html's script and
-// puts `install` at the head of each document `toContentHtml` parses, ahead of the extension's CSP meta, as index.html
-// puts `acquireVsCodeApi` there. port/notes.md "EditContext polyfill" names the editors this follows.
+// none: the Markdown Editor (`isEditContextSupported`) needs it; and Chromium's `isComposing` on an IME commit's keydown.
+// Runs in the top frame before index.html's script and puts both at the head of each document `toContentHtml` parses,
+// ahead of the extension's CSP meta, as index.html puts `acquireVsCodeApi` there. port/notes.md "EditContext polyfill"
+// names the editors this follows.
 (() => {
   if (window.EditContext) {
     return;
@@ -289,12 +290,24 @@
     };
     Object.assign(window, { EditContext, TextUpdateEvent, TextFormat, TextFormatUpdateEvent, CharacterBoundsUpdateEvent });
   };
+  // WebKit fires `compositionend` before the keydown that commits an IME candidate (WebKit bug 165004), so that keydown
+  // has keyCode 229 and `isComposing` false where Chromium has true: a composer checking only it sends on Enter (rscode#1045).
+  const composingKeydown = () => {
+    const isComposing = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'isComposing').get;
+    Object.defineProperty(KeyboardEvent.prototype, 'isComposing', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return isComposing.call(this) || (this.type === 'keydown' && this.keyCode === 229);
+      },
+    });
+  };
   const parseFromString = DOMParser.prototype.parseFromString;
   DOMParser.prototype.parseFromString = function (text, type) {
     const parsed = parseFromString.call(this, text, type);
     if (type === 'text/html') {
       const script = parsed.createElement('script');
-      script.textContent = `(${install})();`;
+      script.textContent = `(${install})();(${composingKeydown})();`;
       parsed.head.prepend(script);
     }
     return parsed;

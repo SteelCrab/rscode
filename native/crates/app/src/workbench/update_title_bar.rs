@@ -114,7 +114,7 @@ impl Workbench {
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let progress = self.color("progressBar.background");
         let label_color = (look == Look::Disabled).then(|| self.color("disabledForeground"));
-        let mut text = div().relative().text_size(px(12.)).when_some(label_color, |text, color| text.text_color(color)).child(label);
+        let mut text = div().relative().text_size(px(12.)).when_some(label_color, |text, color| text.text_color(color)).child(label.clone());
         match look {
             Look::Indefinite if !self.is_motion_reduced() => text = text.child(shimmer(progress)),
             Look::Indefinite => text = text.child(div().absolute().left_0().bottom(px(1.)).h(px(1.)).w_full()),
@@ -218,11 +218,15 @@ impl Workbench {
     }
 
     /// The button bar: Release Notes for the update's version, else the running one's, then the state's action.
-    fn update_tooltip_buttons(&self) -> Vec<(&'static str, &'static str, Vec<Value>)> {
+    fn update_tooltip_buttons(&self) -> Vec<(String, &'static str, Vec<Value>)> {
         let version = update_of(&self.update_state).map_or_else(crate::product::display_version, |update| update.product_version.clone());
         let mut buttons = Vec::new();
         if !version.is_empty() {
-            buttons.push(("Release Notes", "update.showCurrentReleaseNotes", vec![json!(version)]));
+            buttons.push((
+                crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.viewReleaseNotes"), "Release Notes").into_owned(),
+                "update.showCurrentReleaseNotes",
+                vec![json!(version)],
+            ));
         }
         if let Some((label, command)) = self.update_tooltip_action() {
             buttons.push((label, command, Vec::new()));
@@ -230,11 +234,17 @@ impl Workbench {
         buttons
     }
 
-    fn update_tooltip_action(&self) -> Option<(&'static str, &'static str)> {
+    fn update_tooltip_action(&self) -> Option<(String, &'static str)> {
         match self.update_state {
-            State::AvailableForDownload { .. } => Some(("Download", "update.downloadNow")),
-            State::Downloaded { .. } => Some(("Install", "update.install")),
-            State::Ready { .. } if self.setting("update.mode") == json!("manual") => Some(("Restart", "update.restart")),
+            State::AvailableForDownload { .. } => {
+                Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.downloadButton"), "Download").into_owned(), "update.downloadNow"))
+            }
+            State::Downloaded { .. } => {
+                Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.installButton"), "Install").into_owned(), "update.install"))
+            }
+            State::Ready { .. } if self.setting("update.mode") == json!("manual") => {
+                Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.restartButton"), "Restart").into_owned(), "update.restart"))
+            }
             _ => None,
         }
     }
@@ -266,18 +276,18 @@ impl Workbench {
         let mut details = div().flex_1().min_w_0().flex().flex_col().justify_center().child(div().mb(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(foreground).child(crate::product::name_long().to_owned()));
         let mut details_height = LINE + 4.;
         if !product.is_empty() {
-            let (label, copy) = version_label("Current Version", &product, &commit);
+            let (label, copy) = version_label(true, &product, &commit);
             details_height += version_row_lines(&label, window) * LINE;
             details = details.child(self.version_row("current-version", label, copy, cx));
         }
         if let Some(update) = update.filter(|update| !update.product_version.is_empty()) {
-            let (label, copy) = version_label("Latest Version", &update.product_version, &update.version);
+            let (label, copy) = version_label(false, &update.product_version, &update.version);
             details_height += version_row_lines(&label, window) * LINE;
             details = details.child(self.version_row("latest-version", label, copy, cx));
         }
         let released = update.map(|update| update.timestamp).filter(|timestamp| *timestamp > 0).or_else(product_date).and_then(format_date);
         if let Some(date) = released {
-            details = details.child(div().child(format!("Released {date}")));
+            details = details.child(div().child(crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.releasedLabel", "Released {0}", &[&date])));
             details_height += LINE;
         }
         tooltip = tooltip.child(div().flex().gap(px(LOGO_GAP)).child(div().id("update-tooltip-logo").flex_none().size(px(48.)).p(px(5.)).role(gpui::Role::Image).aria_label(crate::product::name_long().to_owned()).child(img(self.app_logo.clone()).size_full())).child(details));
@@ -317,7 +327,7 @@ impl Workbench {
                 .debug_selector(move || id.into())
                 .flex_none()
                 .role(gpui::Role::Button)
-                .aria_label("Copy")
+                .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.copyVersion"), "Copy").into_owned())
                 .mt(px(-2.))
                 .cursor_pointer()
                 .opacity(0.)
@@ -344,7 +354,7 @@ impl Workbench {
     }
 
     /// `.button-bar`: Release Notes on the left, the action on the right; the focused one has the focus outline.
-    fn update_tooltip_button_bar(&self, buttons: Vec<(&'static str, &'static str, Vec<Value>)>, cx: &mut Context<Self>) -> Div {
+    fn update_tooltip_button_bar(&self, buttons: Vec<(String, &'static str, Vec<Value>)>, cx: &mut Context<Self>) -> Div {
         let focus_border = self.color("focusBorder");
         let focused = self.update_title_bar.focused_button;
         let mut bar = div().flex().items_center().justify_end().gap(px(8.));
@@ -393,14 +403,25 @@ fn update_of(state: &State) -> Option<&Update> {
 }
 
 /// `UpdateTitleBarEntry.onStateChange`.
-fn entry_label(state: &State) -> (&'static str, Look) {
+fn entry_label(state: &State) -> (gpui::SharedString, Look) {
     match state {
-        State::Disabled(_) => ("Update", Look::Disabled),
-        State::CheckingForUpdates { .. } => ("Checking...", Look::Indefinite),
-        State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => ("Update", Look::Prominent),
-        State::Downloading { downloaded_bytes, total_bytes, .. } => ("Downloading...", progress_percent(*downloaded_bytes, *total_bytes).map_or(Look::Indefinite, |percent| Look::Percent(percent as f32))),
-        State::Restarting { .. } => ("Restarting...", Look::Indefinite),
-        State::Uninitialized | State::Idle { .. } => ("Update", Look::Plain),
+        State::Disabled(_) => (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned().into(), Look::Disabled),
+        State::CheckingForUpdates { .. } => {
+            (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.checking"), "Checking...").into_owned().into(), Look::Indefinite)
+        }
+        State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => {
+            (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned().into(), Look::Prominent)
+        }
+        State::Downloading { downloaded_bytes, total_bytes, .. } => (
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.downloading"), "Downloading...").into_owned().into(),
+            progress_percent(*downloaded_bytes, *total_bytes).map_or(Look::Indefinite, |percent| Look::Percent(percent as f32)),
+        ),
+        State::Restarting { .. } => {
+            (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.restarting"), "Restarting...").into_owned().into(), Look::Indefinite)
+        }
+        State::Uninitialized | State::Idle { .. } => {
+            (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned().into(), Look::Plain)
+        }
     }
 }
 
@@ -422,54 +443,130 @@ struct Progress {
 
 /// `renderState`'s title, message and download progress of a state.
 fn tooltip_content(state: &State, mode: &str) -> TooltipContent {
-    let content = |title: &str, message: Option<(&str, Option<&'static str>)>| TooltipContent { title: title.into(), message: message.map(|(text, icon)| (text.into(), icon)), progress: None };
+    let content = |title: std::borrow::Cow<'_, str>, message: Option<(std::borrow::Cow<'_, str>, Option<&'static str>)>| TooltipContent {
+        title: title.into(),
+        message: message.map(|(text, icon)| (text.into(), icon)),
+        progress: None,
+    };
     match state {
-        State::Uninitialized => content("Initializing", Some(("Initializing update service...", None))),
+        State::Uninitialized => content(
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.initializingTitle"), "Initializing"),
+            Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.initializingMessage"), "Initializing update service..."), None)),
+        ),
         State::Disabled(reason) => content(
-            "Updates Disabled",
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.updatesDisabledTitle"), "Updates Disabled"),
             Some(match reason {
-                DisablementReason::NotBuilt => ("Updates are not available for this build.", Some("info")),
-                DisablementReason::ManuallyDisabled => ("Updates are manually disabled. Change the \"update.mode\" setting to enable.", Some("warning")),
-                DisablementReason::MissingConfiguration => ("Updates are disabled because no update URL is configured.", Some("info")),
+                DisablementReason::NotBuilt => {
+                    (crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.disabledNotBuilt"), "Updates are not available for this build."), Some("info"))
+                }
+                DisablementReason::ManuallyDisabled => (
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.disabledManually"),
+                        "Updates are manually disabled. Change the \"update.mode\" setting to enable.",
+                    ),
+                    Some("warning"),
+                ),
+                DisablementReason::MissingConfiguration => (
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.disabledMissingConfig"),
+                        "Updates are disabled because no update URL is configured.",
+                    ),
+                    Some("info"),
+                ),
             }),
         ),
-        State::Idle { error: Some(error), .. } => TooltipContent { title: "Update Error".into(), message: Some((error.clone(), Some("error"))), progress: None },
-        State::Idle { not_available: true, .. } => content("No Update Available", Some(("There are no updates currently available.", Some("info")))),
+        State::Idle { error: Some(error), .. } => TooltipContent {
+            title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.updateErrorTitle"), "Update Error").into(),
+            message: Some((error.clone(), Some("error"))),
+            progress: None,
+        },
+        State::Idle { not_available: true, .. } => content(
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.noUpdateAvailableTitle"), "No Update Available"),
+            Some((
+                crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.noUpdateAvailableMessage"), "There are no updates currently available."),
+                Some("info"),
+            )),
+        ),
         State::Idle { .. } => content(
-            "Up to Date",
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.upToDateTitle"), "Up to Date"),
             match mode {
-                "none" => Some(("Automatic updates are disabled.", Some("warning"))),
-                "manual" => Some(("Automatic updates will be checked but not installed automatically.", None)),
-                "start" => Some(("Updates will be applied on restart.", None)),
-                "default" => Some(("Automatic updates are enabled. Happy Coding!", Some("smiley"))),
+                "none" => Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.autoUpdateNone"), "Automatic updates are disabled."), Some("warning"))),
+                "manual" => Some((
+                    crate::nls::localize_key(
+                        Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.autoUpdateManual"),
+                        "Automatic updates will be checked but not installed automatically.",
+                    ),
+                    None,
+                )),
+                "start" => Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.autoUpdateStart"), "Updates will be applied on restart."), None)),
+                "default" => Some((
+                    crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.autoUpdateDefault"), "Automatic updates are enabled. Happy Coding!"),
+                    Some("smiley"),
+                )),
                 _ => None,
             },
         ),
-        State::CheckingForUpdates { .. } => content("Checking for Updates", Some(("Checking for updates, please wait...", None))),
-        State::AvailableForDownload { .. } => content("Update Available", None),
+        State::CheckingForUpdates { .. } => content(
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.checkingForUpdatesTitle"), "Checking for Updates"),
+            Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.checkingPleaseWait"), "Checking for updates, please wait..."), None)),
+        ),
+        State::AvailableForDownload { .. } => content(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.updateAvailableTitle"), "Update Available"), None),
         State::Downloading { downloaded_bytes, total_bytes: Some(total), started_at, .. } if *total > 0 => {
             let elapsed = started_at.elapsed();
             let progress = Progress {
                 percent: progress_percent(*downloaded_bytes, Some(*total)).unwrap_or(0),
                 size: format!("{} / {}", format_bytes(*downloaded_bytes as f64), format_bytes(*total as f64)),
-                speed: download_speed(*downloaded_bytes, elapsed).map(|speed| format!("{}/s", format_bytes(speed))).unwrap_or_default(),
-                time_remaining: time_remaining(*downloaded_bytes, *total, elapsed).filter(|seconds| *seconds > 0).map(|seconds| format!("~{} remaining", format_time_remaining(seconds))).unwrap_or_default(),
+                speed: download_speed(*downloaded_bytes, elapsed)
+                    .map(|speed| crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.downloadSpeed", "{0}/s", &[&format_bytes(speed)]))
+                    .unwrap_or_default(),
+                time_remaining: time_remaining(*downloaded_bytes, *total, elapsed)
+                    .filter(|seconds| *seconds > 0)
+                    .map(|seconds| {
+                        format!("~{} {}", format_time_remaining(seconds), crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.timeRemaining"), "remaining"))
+                    })
+                    .unwrap_or_default(),
             };
-            TooltipContent { title: "Downloading Update".into(), message: None, progress: Some(progress) }
+            TooltipContent {
+                title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.downloadingUpdateTitle"), "Downloading Update").into(),
+                message: None,
+                progress: Some(progress),
+            }
         }
-        State::Downloading { .. } => content("Downloading Update", Some(("Downloading update, please wait...", None))),
-        State::Downloaded { .. } => content("Update is Ready to Install", None),
-        State::Ready { .. } if mode == "manual" => content("Update Installed", None),
-        State::Ready { .. } => content("Restart to Update", None),
-        State::Restarting { .. } => content(&format!("Restarting {}", crate::product::name_short()), Some(("Restarting to update, please wait...", None))),
+        State::Downloading { .. } => content(
+            crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.downloadingUpdateTitle"), "Downloading Update"),
+            Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.downloadingPleaseWait"), "Downloading update, please wait..."), None)),
+        ),
+        State::Downloaded { .. } => content(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.updateReadyTitle"), "Update is Ready to Install"), None),
+        State::Ready { .. } if mode == "manual" => {
+            content(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.updateInstalledTitle"), "Update Installed"), None)
+        }
+        State::Ready { .. } => content(crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.restartToUpdateTitle"), "Restart to Update"), None),
+        State::Restarting { .. } => content(
+            crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.restartingTitle", "Restarting {0}", &[crate::product::name_short()]).into(),
+            Some((crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.restartingPleaseWait"), "Restarting to update, please wait..."), None)),
+        ),
     }
 }
 
 /// "Current Version: 1.148.0 (abcdef1)" and the text its copy button copies, with the whole commit.
-fn version_label(prefix: &str, version: &str, commit: &str) -> (String, String) {
+fn version_label(current: bool, version: &str, commit: &str) -> (String, String) {
     match commit.get(..7) {
-        Some(short) => (format!("{prefix}: {version} ({short})"), format!("{version} ({commit})")),
-        None => (format!("{prefix}: {version}"), version.to_owned()),
+        Some(short) => (
+            if current {
+                crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.currentVersionLabelWithCommit", "Current Version: {0} ({1})", &[version, short])
+            } else {
+                crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.latestVersionLabelWithCommit", "Latest Version: {0} ({1})", &[version, short])
+            },
+            format!("{version} ({commit})"),
+        ),
+        None => (
+            if current {
+                crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.currentVersionLabel", "Current Version: {0}", &[version])
+            } else {
+                crate::nls::localize_args("vs/workbench/contrib/update/browser/updateTooltip#updateTooltip.latestVersionLabel", "Latest Version: {0}", &[version])
+            },
+            version.to_owned(),
+        ),
     }
 }
 
@@ -503,27 +600,32 @@ fn format_time_remaining(seconds: u64) -> String {
     let hours = seconds as f64 / 3600.;
     if hours >= 1. {
         let hours = format_decimal(hours);
-        return if hours == "1" { format!("{hours} hour") } else { format!("{hours} hours") };
+        return if hours == "1" {
+            crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.timeRemainingHour", "{0} hour", &[&hours])
+        } else {
+            crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.timeRemainingHours", "{0} hours", &[&hours])
+        };
     }
     match seconds / 60 {
-        0 => format!("{seconds}s"),
-        minutes => format!("{minutes} min"),
+        0 => crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.timeRemainingSeconds", "{0}s", &[&seconds.to_string()]),
+        minutes => crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.timeRemainingMinutes", "{0} min", &[&minutes.to_string()]),
     }
 }
 
 /// `formatBytes`.
 fn format_bytes(bytes: f64) -> String {
     if bytes < 1024. {
-        return format!("{bytes} B");
+        return crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.bytes", "{0} B", &[&bytes.to_string()]);
     }
     let mut value = bytes / 1024.;
-    for unit in ["KB", "MB"] {
-        if value < 1024. {
-            return format!("{} {unit}", format_decimal(value));
-        }
-        value /= 1024.;
+    if value < 1024. {
+        return crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.kilobytes", "{0} KB", &[&format_decimal(value)]);
     }
-    format!("{} GB", format_decimal(value))
+    value /= 1024.;
+    if value < 1024. {
+        return crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.megabytes", "{0} MB", &[&format_decimal(value)]);
+    }
+    crate::nls::localize_args("vs/workbench/contrib/update/common/updateUtils#update.gigabytes", "{0} GB", &[&format_decimal(value / 1024.)])
 }
 
 /// `formatDecimal`: one decimal, without ".0".

@@ -47,7 +47,7 @@ impl Workbench {
         }
         let index = row.index;
         let has_code = model.cells[index..=index + length].iter().any(|cell| cell.kind == CODE);
-        let label = if length == 1 { "1 cell hidden".to_owned() } else { format!("{length} cells hidden") };
+        let label = if length == 1 { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/foldedCellHint#hiddenCellsLabel"), "1 cell hidden").into_owned() } else { crate::nls::localize_args("vs/workbench/contrib/notebook/browser/view/cellParts/foldedCellHint#hiddenCellsLabelPlural", "{0} cells hidden", &[&length.to_string()]) };
         let font_size = match self.setting("notebook.output.fontSize").as_f64() {
             Some(size) if size > 0. => size,
             _ => self.setting(FONT_SIZE.key).as_f64().unwrap_or(12.),

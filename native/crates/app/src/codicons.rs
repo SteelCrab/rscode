@@ -42,7 +42,7 @@ pub fn svg_path(app_root: &Path, name: &str) -> PathBuf {
 }
 
 /// iconRegistry.ts `_resolveIconDefinition`'s walk: `id`, then each registered default after it, ending at a codicon
-/// with a font character. The defaults come from port/tools/gen-icon-registry.ts. A ThemeIcon id's `~modifier`
+/// with a font character. The defaults come from port/tools/generate/gen-icon-registry.ts. A ThemeIcon id's `~modifier`
 /// (`sync~spin`) is a CSS class of its own upstream, not part of the glyph's id.
 pub fn icon_ids(id: &str) -> Vec<&str> {
     static DEFAULTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icon_registry.json")).expect("icon_registry.json is a map of ids"));

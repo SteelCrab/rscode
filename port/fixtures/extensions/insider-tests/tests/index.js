@@ -1,4 +1,4 @@
-// Runs in a pre-release (Insiders) build from port/tools/update-check: the host sees VS Code Insiders' version and
+// Runs in a pre-release (Insiders) build from port/tools/release/update-check: the host sees VS Code Insiders' version and
 // quality, an Open VSX extension whose engines.vscode is an `-insider` range installs and activates, and so does the
 // pre-release of rust-analyzer the gallery installed before.
 const assert = require('assert');

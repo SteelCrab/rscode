@@ -64,6 +64,8 @@ pub enum Accept {
     /// An `edt ` pick: the editor and its group.
     Editor { group: u32, model_id: u32 },
     Symbol(goto_symbol::SymbolTarget),
+    /// A symbol of a custom editor's outline (customEditorOutline.ts).
+    OutlineSymbol(super::custom_editor_outline::OutlineSymbolTarget),
     WorkspaceSymbol(workspace_symbols::WorkspaceSymbol),
     /// A `view ` pick.
     View(views::ViewTarget),
@@ -73,29 +75,29 @@ pub enum Accept {
 
 /// `getHelpPicks`: the help entries with a `commandCenterOrder`, by that order, of the providers the port has
 /// (Search for Text, Go to Symbol and Run Task wait for theirs), with `commandCenterLabel`.
-const HELP_ENTRIES: [(&str, Provider, Option<&str>); 5] = [
-    ("Go to File", Provider::Files, Some("workbench.action.quickOpen")),
-    ("Show and Run Commands", Provider::Commands, Some("workbench.action.showCommands")),
-    ("Go to Symbol in Editor", Provider::Symbols, Some("workbench.action.gotoSymbol")),
-    ("Start Debugging", Provider::Debug, Some("workbench.action.debug.selectandstart")),
-    ("More", Provider::Help, None),
+const HELP_ENTRIES: [(&str, &str, Provider, Option<&str>); 5] = [
+    ("vs/workbench/contrib/search/browser/searchQuickAccess.contribution#anythingQuickAccess", "Go to File", Provider::Files, Some("workbench.action.quickOpen")),
+    ("vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#commandsQuickAccess", "Show and Run Commands", Provider::Commands, Some("workbench.action.showCommands")),
+    ("vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#gotoSymbolQuickAccess", "Go to Symbol in Editor", Provider::Symbols, Some("workbench.action.gotoSymbol")),
+    ("vs/workbench/contrib/debug/browser/debug.contribution#startDebuggingHelp", "Start Debugging", Provider::Debug, Some("workbench.action.debug.selectandstart")),
+    ("vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#more", "More", Provider::Help, None),
 ];
 
 /// The `helpEntries` of each provider the port has, as the `?` picker lists them: prefix, description, command.
-const PROVIDER_HELP: [(&str, &str, Option<&str>); 13] = [
-    ("", "Go to File", Some("workbench.action.quickOpen")),
-    (goto_line::GO_TO_LINE_PREFIX, "Go to Line/Column", Some("workbench.action.gotoLine")),
-    (goto_line::GO_TO_OFFSET_PREFIX, "Go to Offset", Some("workbench.action.gotoOffset")),
-    (COMMANDS_PREFIX, "Show and Run Commands", Some("workbench.action.showCommands")),
-    (goto_symbol::PREFIX, "Go to Symbol in Editor", Some("workbench.action.gotoSymbol")),
-    (goto_symbol::PREFIX_BY_CATEGORY, "Go to Symbol in Editor by Category", None),
-    (workspace_symbols::PREFIX, "Go to Symbol in Workspace", Some("workbench.action.showAllSymbols")),
-    (views::PREFIX, "Open View", Some("workbench.action.openView")),
-    (start_debug::PREFIX, "Start Debugging", Some("workbench.action.debug.selectandstart")),
-    (terminal_quick_access::TERMINAL_PREFIX, "Show All Opened Terminals", Some("workbench.action.quickOpenTerm")),
-    (editor_quick_access::ACTIVE_GROUP_PREFIX, "Show Editors in Active Group by Most Recently Used", Some("workbench.action.showEditorsInActiveGroup")),
-    (editor_quick_access::ALL_PREFIX, "Show All Opened Editors By Appearance", Some("workbench.action.showAllEditors")),
-    (editor_quick_access::MRU_PREFIX, "Show All Opened Editors By Most Recently Used", Some("workbench.action.showAllEditorsByMostRecentlyUsed")),
+const PROVIDER_HELP: [(&str, &str, &str, Option<&str>); 13] = [
+    ("", "vs/workbench/contrib/search/browser/searchQuickAccess.contribution#anythingQuickAccess", "Go to File", Some("workbench.action.quickOpen")),
+    (goto_line::GO_TO_LINE_PREFIX, "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoLineQuickAccess#gotoLineQuickAccess", "Go to Line/Column", Some("workbench.action.gotoLine")),
+    (goto_line::GO_TO_OFFSET_PREFIX, "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoLineQuickAccess#gotoOffsetQuickAccess", "Go to Offset", Some("workbench.action.gotoOffset")),
+    (COMMANDS_PREFIX, "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#commandsQuickAccess", "Show and Run Commands", Some("workbench.action.showCommands")),
+    (goto_symbol::PREFIX, "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#gotoSymbolQuickAccess", "Go to Symbol in Editor", Some("workbench.action.gotoSymbol")),
+    (goto_symbol::PREFIX_BY_CATEGORY, "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#gotoSymbolByCategoryQuickAccess", "Go to Symbol in Editor by Category", None),
+    (workspace_symbols::PREFIX, "vs/workbench/contrib/search/browser/searchQuickAccess.contribution#symbolsQuickAccess", "Go to Symbol in Workspace", Some("workbench.action.showAllSymbols")),
+    (views::PREFIX, "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#viewQuickAccess", "Open View", Some("workbench.action.openView")),
+    (start_debug::PREFIX, "vs/workbench/contrib/debug/browser/debug.contribution#startDebuggingHelp", "Start Debugging", Some("workbench.action.debug.selectandstart")),
+    (terminal_quick_access::TERMINAL_PREFIX, "vs/workbench/contrib/terminalContrib/quickAccess/browser/terminal.quickAccess.contribution#tasksQuickAccessHelp", "Show All Opened Terminals", Some("workbench.action.quickOpenTerm")),
+    (editor_quick_access::ACTIVE_GROUP_PREFIX, "vs/workbench/browser/parts/editor/editor.contribution#activeGroupEditorsByMostRecentlyUsedQuickAccess", "Show Editors in Active Group by Most Recently Used", Some("workbench.action.showEditorsInActiveGroup")),
+    (editor_quick_access::ALL_PREFIX, "vs/workbench/browser/parts/editor/editor.contribution#allEditorsByAppearanceQuickAccess", "Show All Opened Editors By Appearance", Some("workbench.action.showAllEditors")),
+    (editor_quick_access::MRU_PREFIX, "vs/workbench/browser/parts/editor/editor.contribution#allEditorsByMostRecentlyUsedQuickAccess", "Show All Opened Editors By Most Recently Used", Some("workbench.action.showAllEditorsByMostRecentlyUsed")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -153,16 +155,16 @@ impl Provider {
 
     fn placeholder(self) -> Option<String> {
         match self {
-            Provider::Commands => Some("Type the name of a command to run.".into()),
-            Provider::Files => Some(quick_open::PLACEHOLDER.into()),
-            Provider::GotoLine | Provider::GotoOffset => Some(goto_line::PLACEHOLDER.into()),
-            Provider::Help => Some("Type '?' to get help on the actions you can take from here.".into()),
-            Provider::Terminal => Some(terminal_quick_access::PLACEHOLDER.into()),
-            Provider::Editors(_) => Some(editor_quick_access::PLACEHOLDER.into()),
-            Provider::Symbols => Some(goto_symbol::PLACEHOLDER.into()),
-            Provider::WorkspaceSymbols => Some(workspace_symbols::PLACEHOLDER.into()),
-            Provider::Views => Some(views::PLACEHOLDER.into()),
-            Provider::Debug => Some(start_debug::PLACEHOLDER.into()),
+            Provider::Commands => Some(crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#commandsQuickAccessPlaceholder"), "Type the name of a command to run.").into_owned()),
+            Provider::Files => Some(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchQuickAccess.contribution#anythingQuickAccessPlaceholder", quick_open::PLACEHOLDER, &[goto_line::GO_TO_LINE_PREFIX, goto_symbol::PREFIX])),
+            Provider::GotoLine | Provider::GotoOffset => Some(crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/quickaccess/gotoLineQuickAccess#gotoLineQuickAccessPlaceholder"), goto_line::PLACEHOLDER).into_owned()),
+            Provider::Help => Some(crate::nls::localize_args("vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#helpQuickAccessPlaceholder", "Type '{0}' to get help on the actions you can take from here.", &[HELP_PREFIX])),
+            Provider::Terminal => Some(terminal_quick_access::placeholder()),
+            Provider::Editors(_) => Some(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#editorQuickAccessPlaceholder"), editor_quick_access::PLACEHOLDER).into_owned()),
+            Provider::Symbols => Some(crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#gotoSymbolQuickAccessPlaceholder"), goto_symbol::PLACEHOLDER).into_owned()),
+            Provider::WorkspaceSymbols => Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchQuickAccess.contribution#symbolsQuickAccessPlaceholder"), workspace_symbols::PLACEHOLDER).into_owned()),
+            Provider::Views => Some(crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#viewQuickAccessPlaceholder"), views::PLACEHOLDER).into_owned()),
+            Provider::Debug => Some(start_debug::placeholder()),
         }
     }
 }
@@ -363,11 +365,11 @@ impl Workbench {
             return;
         }
         let context = self.key_context(window);
-        for (label, provider, command) in HELP_ENTRIES {
+        for (key, label, provider, command) in HELP_ENTRIES {
             let keybinding = command.and_then(|command| self.keybindings.resolver.lookup_primary_keybinding(command, &context));
             entries.push(Entry::Item(Item {
                 handle: accepts.len() as i64,
-                label: label.into(),
+                label: crate::nls::localize_key(Some(key), label).into_owned(),
                 description: Some(provider.prefix().into()).filter(|prefix: &String| !prefix.is_empty()),
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 ..Item::default()
@@ -383,7 +385,7 @@ impl Workbench {
         let mut providers = PROVIDER_HELP.to_vec();
         providers.sort_by(|a, b| command_palette::locale_compare(a.0, b.0));
         let (mut entries, mut accepts) = (Vec::new(), Vec::new());
-        for (prefix, description, command) in providers {
+        for (prefix, key, description, command) in providers {
             let label = if prefix.is_empty() { "\u{2026}" } else { prefix };
             if !label.contains(filter) {
                 continue;
@@ -392,7 +394,7 @@ impl Workbench {
             entries.push(Entry::Item(Item {
                 handle: accepts.len() as i64,
                 label: label.into(),
-                description: Some(description.into()),
+                description: Some(crate::nls::localize_key(Some(key), description).into_owned()),
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 ..Item::default()
             }));
@@ -414,15 +416,15 @@ impl Workbench {
         for entry in command_palette::command_picks(&commands, filter, &self.quick_access.history, &mut self.quick_access.tf_idf) {
             let pick = match entry {
                 PaletteEntry::Separator(label) => {
-                    entries.push(Entry::Separator(Some(label.to_owned())));
+                    entries.push(Entry::Separator(Some(label)));
                     continue;
                 }
                 PaletteEntry::Pick(pick) => pick,
             };
             let keybinding = self.keybindings.resolver.lookup_primary_keybinding(&pick.id, &context);
-            let mut buttons = vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Configure Keybinding".into()), ..Button::default() }];
+            let mut buttons = vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#configure keybinding"), "Configure Keybinding").into_owned()), ..Button::default() }];
             if pick.recently_used {
-                buttons.push(Button { handle: 1, codicon: Some("close".into()), tooltip: Some("Remove from Recently Used".into()), ..Button::default() });
+                buttons.push(Button { handle: 1, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#removeFromRecentlyUsed"), "Remove from Recently Used").into_owned()), ..Button::default() });
             }
             entries.push(Entry::Item(Item {
                 handle: accepts.len() as i64,
@@ -437,7 +439,7 @@ impl Workbench {
             accepts.push(Accept::Command { id: pick.id, label: pick.label });
         }
         if accepts.is_empty() && !filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching commands".into(), ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#noCommandResults"), "No matching commands").into_owned(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         (entries, accepts)
@@ -516,7 +518,7 @@ impl Workbench {
                     let when = self.quick_access.menu.iter().find(|item| item.id == command).and_then(|item| item.precondition.as_ref()).map(|when| format!(" +when:{}", when.serialize()));
                     let query = format!("@command:{command}{}", when.unwrap_or_default());
                     let outcome = self.execute_command(super::keybindings_editor_view::OPEN_COMMAND, vec![Value::String(query)], window, cx);
-                    show_failure("Open Keyboard Shortcuts".into(), outcome, window, cx);
+                    show_failure(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openGlobalKeybindings"), "Open Keyboard Shortcuts").into_owned(), outcome, window, cx);
                     return;
                 }
                 self.quick_access.history.remove(&command);
@@ -562,6 +564,8 @@ impl Workbench {
             Accept::Terminal(terminal) => return self.accept_terminal_pick(terminal, in_background, window, cx),
             Accept::Editor { group, model_id } => return self.accept_editor_pick(group, model_id, in_background, window, cx),
             Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, false, window, cx),
+            // `outline.reveal(element.element, {}, false, false)`.
+            Accept::OutlineSymbol(target) => return self.reveal_custom_outline_symbol(&target, false, false, window, cx),
             Accept::WorkspaceSymbol(symbol) => return self.open_workspace_symbol(symbol, in_background, window, cx),
             Accept::View(target) => return self.accept_view_pick(target, window, cx),
             Accept::Debug(pick) => return self.accept_debug_pick(pick, window, cx),
@@ -579,9 +583,9 @@ impl Workbench {
             window,
             crate::dialog::InTests::Confirm,
             PromptLevel::Warning,
-            "Do you want to clear the history of recently used commands?",
-            Some("This action is irreversible!"),
-            &["Clear", "Cancel"],
+            &crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#confirmClearMessage"), "Do you want to clear the history of recently used commands?"),
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#confirmClearDetail"), "This action is irreversible!")),
+            &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#clearButtonLabel"), "&&Clear")), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")],
             None,
             cx,
         );
@@ -634,10 +638,10 @@ pub(super) fn show_failure(label: String, outcome: Outcome, window: &mut Window,
 
 /// `dialogService.error(localize('canNotRun', ...), toErrorMessage(error))`.
 fn show_command_error(label: &str, error: &Value, window: &mut Window, cx: &mut gpui::App) {
-    let message = format!("Command '{label}' resulted in an error");
+    let message = crate::nls::localize_args("vs/platform/quickinput/browser/commandsQuickAccess#canNotRun", "Command '{0}' resulted in an error", &[label]);
     let detail = error["message"].as_str().unwrap_or_default().to_owned();
     // The only button closes the dialog, so the answer is not needed.
-    drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &message, Some(&detail), &["OK"], None, cx));
+    drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &message, Some(&detail), &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK"))], None, cx));
 }
 
 mod goto_line;

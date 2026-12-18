@@ -17,6 +17,16 @@ pub fn last_descendant(depths: &[usize], index: usize) -> usize {
     index + depths[index + 1..].iter().take_while(|child| **child > depth).count()
 }
 
+/// listCommands.ts `expandMultiSelection` for a tree, after Shift+Arrow moved the focus from `previous` to `focus`:
+/// an unselected `previous` starts a new selection, else moving back into the selection drops `previous`, else `focus` joins.
+pub fn expand_multi_selection<T: PartialEq + Clone>(selection: &mut Vec<T>, previous: Option<&T>, focus: &T) {
+    match previous {
+        Some(previous) if !selection.contains(previous) => *selection = vec![previous.clone(), focus.clone()],
+        Some(previous) if selection.contains(focus) => selection.retain(|item| item != previous),
+        _ => selection.push(focus.clone()),
+    }
+}
+
 /// The rows' scroll position as listView.ts sees it: `count` rows of `row_height`, `viewport` tall, `scroll_top` in.
 #[derive(Clone, Copy)]
 pub struct ListScroll {

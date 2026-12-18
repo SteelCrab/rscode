@@ -93,6 +93,7 @@ struct SashDrag {
     alt: bool,
     snap_before: Option<SnapState>,
     snap_after: Option<SnapState>,
+    before: Vec<(f32, bool)>,
 }
 
 pub struct SplitView {
@@ -286,21 +287,24 @@ impl SplitView {
                 SnapState { index: snap, limit_delta: if view.visible { limit_max + half } else { limit_max - half }, size: view.size }
             });
         }
-        self.drag = Some(SashDrag { index, start, current: start, sizes, min_delta, max_delta, alt, snap_before, snap_after });
+        self.drag = Some(SashDrag { index, start, current: start, sizes, min_delta, max_delta, alt, snap_before, snap_after, before: Vec::with_capacity(self.views.len()) });
     }
 
     /// `onSashChange`; pressing or releasing Alt mid-drag starts the drag over from where the sash is.
-    pub fn drag_sash(&mut self, current: f32, alt: bool) {
-        let Some(drag) = &self.drag else { return };
+    /// Returns whether any view changed size or visibility, after clamping and snapping.
+    pub fn drag_sash(&mut self, current: f32, alt: bool) -> bool {
+        let Some(drag) = &self.drag else { return false };
         if drag.alt != alt {
             let (index, from) = (drag.index, drag.current);
             self.start_sash_drag(index, from, alt);
         }
-        let drag = self.drag.as_mut().expect("a sash drag runs");
+        let mut drag = self.drag.take().expect("a sash drag runs");
         drag.current = current;
-        let (index, start, min_delta, max_delta, alt, snap_before, snap_after) = (drag.index, drag.start, drag.min_delta, drag.max_delta, drag.alt, drag.snap_before, drag.snap_after);
-        let sizes = drag.sizes.clone();
-        let delta = self.resize(index, current - start, &sizes, &[], &[], min_delta, max_delta, snap_before, snap_after);
+        let geometry = |view: &View| (view.size, view.visible);
+        drag.before.clear();
+        drag.before.extend(self.views.iter().map(geometry));
+        let index = drag.index;
+        let delta = self.resize(index, current - drag.start, &drag.sizes, &[], &[], drag.min_delta, drag.max_delta, drag.snap_before, drag.snap_after);
         if alt {
             let is_last_sash = index == self.views.len() - 2;
             let view = self.views[if is_last_sash { index } else { index + 1 }];
@@ -310,6 +314,9 @@ impl SplitView {
         }
         self.distribute_empty_space(None);
         self.update_content_size();
+        let changed = self.views.iter().map(geometry).ne(drag.before.iter().copied());
+        self.drag = Some(drag);
+        changed
     }
 
     pub fn end_sash_drag(&mut self) {

@@ -108,3 +108,22 @@ fn exclude_options_follow_the_reference_order_and_writes() {
         ]
     );
 }
+
+#[test]
+fn polish_exclusions_keep_the_code_point_and_setting_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter": {
+            "unicodeHighlight.allowCommonCharactersInLanguage": "Zezwalaj na znaki języka {0}.",
+            "unicodeHighlight.excludeCharFromBeingHighlighted": "Nie wyróżniaj znaku {0}",
+            "unicodeHighlight.excludeInvisibleCharFromBeingHighlighted": "Nie wyróżniaj niewidocznego znaku {0}",
+            "action.unicodeHighlight.disableHighlightingOfAmbiguousCharacters": "Wyłącz wyróżnianie niejednoznacznych znaków"
+        }
+    }));
+    let args = json!({ "codePoint": 0x430, "reason": { "kind": 0, "notAmbiguousInLocales": ["ru"] } });
+    let options = unicode_exclude_options(&args, None, Value::Null).unwrap();
+    assert_eq!(options[0].0, "Zezwalaj na znaki języka ru.");
+    assert_eq!(options[1].0, "Nie wyróżniaj znaku U+0430 \"\u{430}\"");
+    assert_eq!(options[2], ("Wyłącz wyróżnianie niejednoznacznych znaków".into(), "editor.unicodeHighlight.ambiguousCharacters", json!(false)));
+    let args = json!({ "codePoint": 0x200b, "reason": { "kind": 1 } });
+    assert_eq!(unicode_exclude_options(&args, None, Value::Null).unwrap()[0].0, "Nie wyróżniaj niewidocznego znaku U+200b");
+}

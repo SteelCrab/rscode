@@ -26,7 +26,7 @@ impl Workbench {
 
     /// The first start with the default user data and no settings of its own offers the import once.
     pub(crate) fn offer_settings_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let default_user_data = !std::env::args().any(|arg| arg == "--user-data-dir");
+        let default_user_data = crate::argv::user_data_dir(&std::env::args().skip(1).collect::<Vec<_>>()).is_none();
         let settings_file = self.settings.lock().unwrap().user_files().settings.clone();
         let offered = self.application_storage.lock().unwrap().get(OFFERED_KEY).is_some();
         if !default_user_data || offered || settings_file.exists() || self.skip_dialogs || import_sources().is_empty() {
@@ -68,12 +68,12 @@ impl Workbench {
     fn pick_settings_import_contents(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         let import = settings_import::read(&source);
         let parts = [
-            ("Settings", import.settings.len()),
-            ("Keyboard Shortcuts", import.keybindings.len()),
-            ("Snippets", import.snippets.len()),
-            ("Extensions", import.extensions.len()),
-            ("UI State", import.ui_state.len()),
-            ("Recently Opened", import.recently_opened.len()),
+            (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/settingsResource#settings"), "Settings").into_owned(), import.settings.len()),
+            (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/keybindingsResource#keybindings"), "Keyboard Shortcuts").into_owned(), import.keybindings.len()),
+            (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/snippetsResource#snippets"), "Snippets").into_owned(), import.snippets.len()),
+            (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/extensionsResource#extensions"), "Extensions").into_owned(), import.extensions.len()),
+            (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/globalStateResource#globalState"), "UI State").into_owned(), import.ui_state.len()),
+            ("Recently Opened".to_owned(), import.recently_opened.len()),
         ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(format!("Import from {}", source.name));
@@ -83,7 +83,7 @@ impl Workbench {
             .iter()
             .enumerate()
             .filter(|(_, (_, count))| *count > 0)
-            .map(|(handle, (label, count))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some(count.to_string()), picked: true, ..Item::default() }))
+            .map(|(handle, (label, count))| Entry::Item(Item { handle: handle as i64, label: label.clone(), description: Some(count.to_string()), picked: true, ..Item::default() }))
             .collect();
         if items.is_empty() {
             self.notify_error(format!("{} has nothing to import.", source.name));
