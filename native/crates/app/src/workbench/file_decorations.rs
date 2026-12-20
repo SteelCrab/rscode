@@ -22,7 +22,8 @@ impl Workbench {
             "$registerDecorationProvider" => decorations.register(handle),
             "$unregisterDecorationProvider" => decorations.unregister(handle),
             "$onDidChange" => {
-                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| path.to_string_lossy().into_owned()).collect());
+                let authority = self.remote.authority.as_deref();
+                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| decoration_key(authority, &path).to_string_lossy().into_owned()).collect());
                 decorations.changed(handle, paths);
             }
             _ => {}
@@ -38,7 +39,7 @@ impl Workbench {
     pub(super) fn send_decoration_requests(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let requests = self.decorations.borrow_mut().take_requests();
         for (handle, requests) in requests {
-            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": crate::editor::uri_value("file", Path::new(path)) })).collect();
+            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": self.decoration_uri(path) })).collect();
             let reply = self.host.call_cancellable("ExtHostDecorations", "$provideDecorations", vec![json!(handle), Value::Array(dtos)]);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(reply)) = reply.await else { return };
@@ -48,6 +49,14 @@ impl Workbench {
                 });
             })
             .detach();
+        }
+    }
+
+    /// The resource a decoration key stands for: in a remote window the server's file at that path.
+    fn decoration_uri(&self, path: &str) -> Value {
+        match &self.remote.authority {
+            Some(authority) => crate::editor::uri_value(remote::fs::SCHEME, Path::new(&format!("//{authority}{path}"))),
+            None => crate::editor::uri_value("file", Path::new(path)),
         }
     }
 
@@ -98,6 +107,7 @@ impl Workbench {
 
     /// `getDecoration(uri, includeChildren)` for a file label; a folder includes its bubbling descendants.
     pub(super) fn file_decoration(&self, path: &Path, is_dir: bool) -> Option<Decoration> {
+        let path = &*decoration_key(self.remote.authority.as_deref(), path);
         let mut decorations = self.decorations.borrow_mut();
         // explorerDecorationsProvider.ts `provideDecorations`: a workspace root that failed to resolve.
         if let Some(folder) = self.folder.as_ref().filter(|folder| folder.is_root(path)) {
@@ -130,6 +140,16 @@ impl Workbench {
         }
         let letter = decoration.letter.clone()?;
         Some(div().flex_none().ml(px(5.)).mr(px(8.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter))
+    }
+}
+
+/// The key a resource is decorated by: its path, as the Explorer shows the window's folders (`fsPath`). A resource of
+/// the window's remote, which `uri_parts` gives as `//authority/path`, is keyed at its path too.
+fn decoration_key<'a>(authority: Option<&str>, path: &'a Path) -> std::borrow::Cow<'a, Path> {
+    let local = authority.and_then(|authority| path.to_str()?.strip_prefix("//")?.strip_prefix(authority)).filter(|rest| rest.starts_with('/'));
+    match local {
+        Some(rest) => std::borrow::Cow::Owned(std::path::PathBuf::from(rest)),
+        None => std::borrow::Cow::Borrowed(path),
     }
 }
 
