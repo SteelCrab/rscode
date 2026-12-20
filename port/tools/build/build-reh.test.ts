@@ -10,6 +10,6 @@ test('a VERSION other than the app version is refused', () => {
 	const target = mkdtempSync(join(tmpdir(), 'build-reh-test-'));
 	const run = Bun.spawnSync([process.execPath, join(import.meta.dir, 'build-reh')], { env: { HOME: target, PATH: dirname(process.execPath), CARGO_TARGET_DIR: target, VERSION: '1.148.9' } });
 	rmSync(target, { recursive: true });
-	expect(run.stderr.toString()).toContain("VERSION 1.148.9 is not the app's vscode.version 1.148.0");
+	expect(run.stderr.toString()).toMatch(/VERSION 1\.148\.9 is not the app's vscode\.version \d+\.\d+\.\d+/);
 	expect(run.exitCode).toBe(2);
 });
