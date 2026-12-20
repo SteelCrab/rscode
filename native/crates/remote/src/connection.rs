@@ -310,7 +310,9 @@ mod tests {
     fn a_reconnection_attempt_waits_for_the_window_to_resolve_again() {
         let provider = AddressProvider::new(address(1000));
         let (asked, requests) = std::sync::mpsc::channel();
-        provider.on_reconnecting(move || drop(asked.send(())));
+        provider.on_reconnecting(move || {
+            let _ = asked.send(());
+        });
         let window = {
             let provider = provider.clone();
             std::thread::spawn(move || {
