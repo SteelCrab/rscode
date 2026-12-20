@@ -287,6 +287,22 @@ fn local_window_has_no_remote_state(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("status-bar-entry-status.host").is_none());
 }
 
+/// tunnelView.ts's Forward a Port is in the Command Palette once the connection can forward ports, not before.
+#[gpui::test]
+fn forward_a_port_is_in_the_palette_of_a_connected_remote_window(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let palette_has_forward = |workbench: &Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            crate::command_palette::enabled_commands(&workbench.quick_access.menu, &context, &workbench.commands).iter().any(|pick| pick.id == "remote.tunnel.forwardCommandPalette")
+        })
+    };
+    assert!(!palette_has_forward(&workbench, cx), "no connection yet");
+    let address = remote::connection::AddressProvider::new(remote::connection::Address { host: "127.0.0.1".into(), port: 1, connection_token: None });
+    workbench.update(cx, |workbench, _| *workbench.remote.ports_slot.lock().unwrap() = Some(remote::tunnel::PortForwarder::new(address, remote::connection::Client::default())));
+    assert!(palette_has_forward(&workbench, cx));
+}
+
 /// labelService.ts `findFormatting`: the longest matching authority glob, an extension's registered formatter
 /// (`priority`) winning over an earlier one of the same length.
 #[gpui::test]

@@ -323,6 +323,13 @@ impl Workbench {
             (Some(_), ConnectionState::Disconnected) => "disconnected",
         };
         context.insert("remoteConnectionState".into(), json!(state));
+        // tunnelModel.ts `forwardedPortsViewEnabled` ('forwardedPortsViewOnlyEnabled'), the `when` of tunnelView.ts's
+        // Forward a Port and Stop Forwarding Port palette items. Upstream sets it for an extension
+        // activated `onTunnel` (the built-in tunnel-forwarding, removed here) or a resolver's tunnel factory; here, once
+        // the window's connection can forward ports.
+        if self.remote.ports_slot.lock().unwrap().is_some() {
+            context.insert("forwardedPortsViewOnlyEnabled".into(), json!(true));
+        }
     }
 
     /// nativeExtensionService.ts `_resolveExtensions` of a remote window, once the local host runs: resolve with
