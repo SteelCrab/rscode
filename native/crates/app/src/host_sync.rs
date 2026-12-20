@@ -562,6 +562,17 @@ impl HostSync {
         }
     }
 
+    /// `call` for a handler that outlives a borrow of the workbench. Not `caller`: rpcProtocol.ts gives a cancellable
+    /// request a `CancellationToken` as its last argument, which `$executeContributedCommand` hands to the command.
+    pub fn plain_caller(&self) -> impl Fn(&'static str, &'static str, Vec<Value>) -> oneshot::Receiver<Result<Value, Value>> + use<> {
+        let sender = self.sender.clone();
+        move |proxy, method, args| {
+            let (reply, receiver) = oneshot::channel();
+            let _ = sender.send(HostMessage { proxy, method, args, reply: Some(reply), cancellable: false, files: None, extensions: None });
+            receiver
+        }
+    }
+
     pub(crate) fn send(&self, proxy: &'static str, method: &'static str, args: Vec<Value>) {
         // The session thread is gone once the host exits; the workbench keeps working without it.
         let _ = self.sender.send(HostMessage { proxy, method, args, reply: None, cancellable: false, files: None, extensions: None });
