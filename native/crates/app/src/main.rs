@@ -554,6 +554,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         let described: Vec<(&str, &serde_json::Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), user_data_profile::user_files(&profile.current, &default_profile), workspace.clone());
         settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::BUNDLE_IDENTIFIER));
+        // configurationService.ts `getLocalUserConfigurationScopes`: a remote window's machine settings are the server's.
+        if remote_authority.is_some() {
+            settings.set_remote();
+        }
         settings
     };
     perf::mark("code/willInitWorkspaceService");

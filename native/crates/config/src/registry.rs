@@ -49,9 +49,12 @@ impl Scope {
     }
 }
 
-/// `APPLICATION_SCOPES`, `WORKSPACE_SCOPES` and `FOLDER_SCOPES` of workbench/services/configuration/common/configuration.ts.
+/// The scopes each layer reads, of workbench/services/configuration/common/configuration.ts.
 pub const APPLICATION_SCOPES: [Scope; 2] = [Scope::Application, Scope::ApplicationMachine];
 pub const PROFILE_SCOPES: [Scope; 5] = [Scope::Machine, Scope::Window, Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
+pub const LOCAL_MACHINE_PROFILE_SCOPES: [Scope; 3] = [Scope::Window, Scope::Resource, Scope::LanguageOverridable];
+pub const LOCAL_MACHINE_SCOPES: [Scope; 4] = [Scope::Application, Scope::Window, Scope::Resource, Scope::LanguageOverridable];
+pub const REMOTE_MACHINE_SCOPES: [Scope; 6] = [Scope::Machine, Scope::ApplicationMachine, Scope::Window, Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
 pub const WORKSPACE_SCOPES: [Scope; 4] = [Scope::Window, Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
 pub const FOLDER_SCOPES: [Scope; 3] = [Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
 

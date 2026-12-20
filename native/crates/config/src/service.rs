@@ -14,7 +14,7 @@ use crate::json::{self, ParseOptions, Segment};
 use crate::json_edit::{FormattingOptions, set_property};
 use crate::policy::{PolicyValues, policy_model};
 use crate::model::{Change, ConfigurationModel, ParseFilter, compare, is_override_key, key_from_override_identifiers, merge_changes, parse_content, parse_raw, to_values_tree};
-use crate::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, PROFILE_SCOPES, Registry, Scope, WORKSPACE_SCOPES};
+use crate::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, LOCAL_MACHINE_PROFILE_SCOPES, LOCAL_MACHINE_SCOPES, PROFILE_SCOPES, REMOTE_MACHINE_SCOPES, Registry, Scope, WORKSPACE_SCOPES};
 use crate::workspace::Workspace;
 
 pub mod layout;
@@ -51,7 +51,10 @@ impl Target {
     }
 }
 
-/// `EditableConfigurationTarget`, without the remote user settings the port has no remote for.
+/// What a write whose target is the remote user settings answers: the port does not write the server's file yet.
+pub const REMOTE_WRITE_ERROR: &str = "Unable to write into remote user settings: RSCode does not write the server's settings yet.";
+
+/// `EditableConfigurationTarget`, without the remote user settings, which the port reads but does not write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Editable {
     UserLocal,
@@ -112,6 +115,8 @@ pub struct Settings {
     /// The application storage of the named layouts, where their settings are read and written.
     layout_store: Option<std::sync::Arc<dyn layout::LayoutSettingsStore>>,
     layout_files: HashMap<String, layout::LayoutFile>,
+    /// `RemoteUserConfiguration`: in a remote window, the text of the server's machine settings, empty until read.
+    remote: Option<String>,
 }
 
 impl Settings {
@@ -127,7 +132,7 @@ impl Settings {
         let default_context_keys = registry.cached_context_keys();
         let has_workspace = workspace.is_some();
         let configuration = Configuration { defaults, has_workspace, default_context_keys, ..Configuration::default() };
-        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new(), layout: None, layout_store: None, layout_files: HashMap::new() };
+        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new(), layout: None, layout_store: None, layout_files: HashMap::new(), remote: None };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
         // `FolderConfiguration` reads a folder's files through the file service: a folder of another scheme has no
@@ -142,6 +147,7 @@ impl Settings {
 
     /// `onDefaultConfigurationChanged` after extensions were added or removed: the defaults of the new registry.
     pub fn set_registry(&mut self, registry: Registry) -> Change {
+        let user_values = self.remote.is_some().then(|| self.user_layer_values());
         let defaults = registry.default_model();
         let default_context_keys = registry.cached_context_keys();
         let change = compare(Some(&self.configuration.defaults), Some(&defaults));
@@ -159,7 +165,54 @@ impl Settings {
         if self.layout.is_some() {
             changes.push(self.reload_layout_settings());
         }
+        // A remote window reparses both user layers against the scopes the registry now knows. Their raw text is
+        // unchanged, so the change names the keys whose value moved.
+        if let Some(before) = user_values {
+            let local = self.load_user();
+            self.configuration.compare_and_update_local_user(local);
+            let remote = self.load_remote_user();
+            self.configuration.compare_and_update_remote_user(remote);
+            changes.push(Change { keys: self.moved_user_keys(&before), overrides: Vec::new() });
+        }
         merge_changes(&changes)
+    }
+
+    /// `getLocalUserConfigurationScopes(profile, hasRemote)` of a remote window: the local user settings lose the
+    /// machine scoped settings, which the server's file holds.
+    pub fn set_remote(&mut self) -> Change {
+        let before = self.user_layer_values();
+        self.remote.get_or_insert_with(String::new);
+        let local = self.load_user();
+        self.configuration.compare_and_update_local_user(local);
+        Change { keys: self.moved_user_keys(&before), overrides: Vec::new() }
+    }
+
+    /// `RemoteUserConfiguration` of a remote window: the server's machine settings, `content` its settings.json.
+    pub fn set_remote_user_settings(&mut self, content: String) -> Change {
+        self.remote = Some(content);
+        let remote = self.load_remote_user();
+        self.configuration.compare_and_update_remote_user(remote)
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// The value of each key the user layers set.
+    fn user_layer_values(&self) -> Vec<(String, Option<Value>)> {
+        let configuration = &self.configuration;
+        let mut keys: Vec<&String> = configuration.application.keys.iter().chain(&configuration.local_user.keys).chain(&configuration.remote_user.keys).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.into_iter().map(|key| (key.clone(), self.get_value(Some(key), &Overrides::default()))).collect()
+    }
+
+    /// The keys of `before` whose value moved, and the keys the user layers set now and did not before.
+    fn moved_user_keys(&self, before: &[(String, Option<Value>)]) -> Vec<String> {
+        let now = self.user_layer_values();
+        let moved = before.iter().filter(|(key, value)| self.get_value(Some(key), &Overrides::default()) != *value).map(|(key, _)| key.clone());
+        let added = now.into_iter().filter(|(key, _)| !before.iter().any(|(was, _)| was == key)).map(|(key, _)| key);
+        moved.chain(added).collect()
     }
 
     /// `PolicyConfiguration.onDidChangePolicies`: the policy service's values, applied to the settings that
@@ -330,6 +383,9 @@ impl Settings {
     /// `updateValue(key, value, overrides, target)` with a target, as MainThreadConfiguration calls it:
     /// writes the value (`None` removes it) into that target's file, reloads the file and returns what changed.
     pub fn update_value(&mut self, key: &str, value: Option<&Value>, target: Target, resource: Option<&Path>, override_identifiers: &[String]) -> Result<Change, String> {
+        if self.writes_remote(key, target) {
+            return Err(REMOTE_WRITE_ERROR.into());
+        }
         let editable = match target {
             Target::Application | Target::User | Target::UserLocal => Editable::UserLocal,
             Target::Workspace => Editable::Workspace,
@@ -342,6 +398,22 @@ impl Settings {
         let path = operation.path.as_ref().ok_or_else(|| self.error(Error::InvalidFolderTarget, editable, key))?;
         self.write(path, &operation, value, editable)?;
         Ok(self.reload_after_write(editable))
+    }
+
+    /// `toEditableConfigurationTarget` gives USER_REMOTE: a remote window's remote target, or its user target for a
+    /// machine scoped key or one the server's file sets.
+    fn writes_remote(&self, key: &str, target: Target) -> bool {
+        if self.remote.is_none() {
+            return false;
+        }
+        match target {
+            Target::UserRemote => true,
+            Target::User => {
+                let scope = self.registry.property(key).map(|property| property.scope);
+                matches!(scope, Some(Scope::Machine | Scope::MachineOverridable | Scope::ApplicationMachine)) || self.configuration.remote_user.get_value(Some(key)).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// `updateValue(key, value)` without a target, as the workbench calls it: into the active named layout when it can
@@ -362,6 +434,9 @@ impl Settings {
         }
         if inspected.workspace.value.is_some() {
             targets.push(Target::Workspace);
+        }
+        if inspected.user_remote.value.is_some() {
+            targets.push(Target::UserRemote);
         }
         if inspected.user_local.value.is_some() {
             targets.push(Target::UserLocal);
@@ -517,15 +592,29 @@ impl Settings {
     }
 
     /// `UserConfiguration`: the profile's settings.json, every scope in the default profile and PROFILE_SCOPES less
-    /// the settings applied to all profiles in another, plus tasks.json and mcp.json.
+    /// the settings applied to all profiles in another, plus tasks.json and mcp.json. A remote window reads
+    /// LOCAL_MACHINE_SCOPES and LOCAL_MACHINE_PROFILE_SCOPES instead (`getLocalUserConfigurationScopes`).
     fn load_user(&self) -> ConfigurationModel {
+        let scopes = match (self.remote.is_some(), self.user_files.default_settings.is_some()) {
+            (false, false) => None,
+            (false, true) => Some(PROFILE_SCOPES.to_vec()),
+            (true, false) => Some(LOCAL_MACHINE_SCOPES.to_vec()),
+            (true, true) => Some(LOCAL_MACHINE_PROFILE_SCOPES.to_vec()),
+        };
         let filter = match self.user_files.default_settings {
-            Some(_) => ParseFilter { scopes: Some(PROFILE_SCOPES.to_vec()), exclude: string_list(self.configuration.application.get_value(Some(APPLY_ALL_PROFILES_SETTING))), ..ParseFilter::default() },
-            None => ParseFilter::default(),
+            Some(_) => ParseFilter { scopes, exclude: string_list(self.configuration.application.get_value(Some(APPLY_ALL_PROFILES_SETTING))), ..ParseFilter::default() },
+            None => ParseFilter { scopes, ..ParseFilter::default() },
         };
         let settings = parse_content(&read_or_empty(&self.user_files.settings), Some(&self.registry), &filter).model;
         let standalone = [("tasks", &self.user_files.tasks), ("mcp", &self.user_files.mcp)].map(|(name, path)| standalone_model(name, path));
         settings.merge(&standalone.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    /// `RemoteUserConfiguration`: the server's settings.json with REMOTE_MACHINE_SCOPES; empty in a local window.
+    fn load_remote_user(&self) -> ConfigurationModel {
+        let Some(content) = &self.remote else { return ConfigurationModel::default() };
+        let filter = ParseFilter { scopes: Some(REMOTE_MACHINE_SCOPES.to_vec()), ..ParseFilter::default() };
+        parse_content(content, Some(&self.registry), &filter).model
     }
 
     /// `FolderConfiguration` of each of FOLDER_CONFIG_DIRS, the later winning per key.
@@ -887,6 +976,9 @@ mod profile_tests;
 
 #[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+mod remote_tests;
 
 #[cfg(test)]
 mod tests {

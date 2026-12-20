@@ -1,6 +1,5 @@
 //! The `Configuration` of platform/configuration/common/configurationModels.ts: the layers of one window and
-//! the merged view `getValue` reads. The port has no remote or in-memory values, so those layers are empty and
-//! left out; `to_data` still sends them as upstream's `toData` does.
+//! the merged view `getValue` reads. The port has no in-memory values, so that layer is empty and left out.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,6 +16,8 @@ pub struct Configuration {
     /// `ApplicationConfiguration`: the default profile's application settings in a profile with its own settings.
     pub application: ConfigurationModel,
     pub local_user: ConfigurationModel,
+    /// `RemoteUserConfiguration`: the server's machine settings in a remote window, over the local user settings.
+    pub remote_user: ConfigurationModel,
     pub workspace: ConfigurationModel,
     /// Each workspace folder and its `.vscode` settings; a folder window has one.
     pub folders: Vec<(PathBuf, ConfigurationModel)>,
@@ -53,6 +54,7 @@ pub struct Inspected {
     pub policy_value: Option<Value>,
     pub application: Layer,
     pub user_local: Layer,
+    pub user_remote: Layer,
     pub workspace: Layer,
     pub workspace_folder: Layer,
     /// `layoutValue`: a named layout has no language specific values.
@@ -73,6 +75,7 @@ impl Configuration {
         if overrides.override_identifier.is_none()
             && self.application.keys.is_empty()
             && self.local_user.keys.is_empty()
+            && self.remote_user.keys.is_empty()
             && self.workspace.keys.is_empty()
             && self.policy.keys.is_empty()
             && self.layout.keys.is_empty()
@@ -95,7 +98,7 @@ impl Configuration {
     /// value that is not an object. Kept until a layer changes, and shared: the workbench asks for them several times a
     /// frame, and they are thousands.
     pub fn context_keys(&self) -> Arc<HashMap<String, Value>> {
-        let empty_overrides = self.application.keys.is_empty() && self.local_user.keys.is_empty() && self.workspace.keys.is_empty() && self.policy.keys.is_empty() && self.layout.keys.is_empty();
+        let empty_overrides = self.application.keys.is_empty() && self.local_user.keys.is_empty() && self.remote_user.keys.is_empty() && self.workspace.keys.is_empty() && self.policy.keys.is_empty() && self.layout.keys.is_empty();
         if empty_overrides && let Some(keys) = &self.default_context_keys {
             return keys.clone();
         }
@@ -133,24 +136,28 @@ impl Configuration {
             policy_value: self.policy.get_value(Some(key)),
             application: layer((!self.application.keys.is_empty()).then_some(&self.application)),
             user_local: layer(Some(&self.local_user)),
+            user_remote: layer(Some(&self.remote_user)),
             workspace: layer(self.has_workspace.then_some(&self.workspace)),
             workspace_folder: layer(self.folder_model_for(overrides.resource)),
             layout: layer(Some(&self.layout)),
         }
     }
 
-    /// `getConsolidatedConfigurationModel`: defaults, then application, user, workspace, the folder the resource is in and
+    /// `getConsolidatedConfigurationModel`: defaults, then application, local and remote user, workspace, the folder the resource is in and
     /// the active named layout, then the `[language]` block, then the policy values. Upstream merges the layout into the
     /// workspace model and again over a folder's (`getLayoutConfigurationBelowMemory`): it wins over both, and the
     /// memory layer over it, which the port has not.
     fn consolidated(&self, overrides: &Overrides) -> ConfigurationModel {
         let folder = self.folder_model_for(overrides.resource);
-        let mut layers = Vec::with_capacity(5);
+        let mut layers = Vec::with_capacity(6);
         if !self.application.keys.is_empty() {
             layers.push(self.application.clone());
         }
         if !self.local_user.keys.is_empty() {
             layers.push(self.local_user.clone());
+        }
+        if !self.remote_user.keys.is_empty() {
+            layers.push(self.remote_user.clone());
         }
         if !self.workspace.keys.is_empty() {
             layers.push(self.workspace.clone());
@@ -210,6 +217,14 @@ impl Configuration {
         change
     }
 
+    /// `compareAndUpdateRemoteUserConfiguration`.
+    pub fn compare_and_update_remote_user(&mut self, user: ConfigurationModel) -> Change {
+        let change = compare(Some(&self.remote_user), Some(&user));
+        self.remote_user = user;
+        self.layers_changed();
+        change
+    }
+
     /// `compareAndUpdateFolderConfiguration`; in a folder window (`single_folder`) the folder model is also the
     /// workspace model, as `onWorkspaceFolderConfigurationChanged` does for WorkbenchState.FOLDER.
     pub fn compare_and_update_folder(&mut self, folder: &Path, folder_model: ConfigurationModel, single_folder: bool) -> Change {
@@ -247,14 +262,13 @@ impl Configuration {
 
     /// `toData()`: the `IConfigurationData` `$initializeConfiguration` and `$acceptConfigurationChanged` carry.
     pub fn to_data(&self) -> Value {
-        let empty = ConfigurationModel::default().to_json();
         let folders: Vec<Value> = self.folders.iter().map(|(folder, model)| json!([file_uri(folder), model.to_json()])).collect();
         json!({
             "defaults": self.defaults.to_json(),
             "policy": self.policy.to_json(),
             "application": self.application.to_json(),
             "userLocal": self.local_user.to_json_with_raw(),
-            "userRemote": empty,
+            "userRemote": self.remote_user.to_json_with_raw(),
             "workspace": self.workspace.to_json(),
             "folders": folders,
             "layout": self.layout.to_json(),

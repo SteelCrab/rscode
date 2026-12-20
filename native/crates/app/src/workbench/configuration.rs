@@ -222,6 +222,10 @@ impl Workbench {
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        // A connected remote window's local host (the resolver's) sees the same settings.
+        if let Some(local) = &self.remote.local_host {
+            local.send_configuration_change(&self.settings.lock().unwrap(), change);
+        }
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
             tree.invalidate_rows();
