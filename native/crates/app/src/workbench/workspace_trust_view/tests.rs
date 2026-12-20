@@ -61,6 +61,32 @@ fn trusting_the_window_starts_the_extensions_it_enables_without_a_reload(cx: &mu
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A remote window's host started without the server's extensions Restricted Mode turns off; trusting restarts it
+/// with them, and does not send it this machine's extensions.
+#[gpui::test]
+fn trusting_a_remote_window_restarts_its_remote_host(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (local_sender, _local) = std::sync::mpsc::channel();
+    let (remote_sender, remote) = std::sync::mpsc::channel();
+    let untrusting = ScannedExtension { id: "port.untrusting".into(), location: PathBuf::from("/extensions/untrusting"), description: json!({ "main": "./extension.js" }).into() };
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(local_sender), cx);
+        workbench.extensions_viewlet.builtins = vec![untrusting.clone()];
+        workbench.workspace_trust = trust_on(&workbench, Arc::new(Mutex::new(storage::Storage::in_memory())), None);
+        workbench.remote.authority = Some("ssh-remote+test".into());
+        let local_host = std::mem::replace(&mut workbench.host, HostSync::new(remote_sender));
+        workbench.remote.local_host = Some(local_host);
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_workspace_trust(true, window, cx));
+    cx.run_until_parked();
+    let sent: Vec<_> = remote.try_iter().collect();
+    assert!(sent.iter().all(|message| message.extensions.is_none()), "no delta of this machine's extensions");
+    let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
+    assert!(methods.contains(&"stopExtensionHost"), "{methods:?}");
+}
+
 /// A window on `folder` with workspace trust on and one stored entry, the shared storage and what the host is sent.
 fn trust_window<'a>(folder: &str, stored: Value, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Arc<Mutex<storage::Storage>>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

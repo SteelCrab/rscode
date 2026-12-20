@@ -271,7 +271,19 @@ impl Workbench {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
-        if trusted {
+        // The remote host started without the server's extensions Restricted Mode turns off (extension_host_start.rs
+        // `start`), which the delta below, made of this machine's extensions, does not hold: it restarts with them.
+        if trusted && self.remote.local_host.is_some() {
+            self.configuration_changed(&change, before, cx);
+            self.restart_extension_host(
+                &crate::nls::localize_key(
+                    Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),
+                    "Changing workspace trust",
+                ),
+                window,
+                cx,
+            );
+        } else if trusted {
             // Before the extensions trust enables: this configuration lacks their defaults, so sent after the delta it
             // would replace the one the host sends with them, and `git` would read `git.enabled` as unset.
             self.configuration_changed(&change, before, cx);
