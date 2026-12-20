@@ -751,3 +751,55 @@ fn a_search_editor_searches_the_remote_folders_through_the_remote_host(cx: &mut 
     assert!(text.starts_with("1 result - 1 file"), "{text}");
     assert!(text.contains("x.rs:") && text.contains("  1: let needle = 1;"), "{text}");
 }
+
+/// The server's machine settings file as `allow_unsigned_extensions` sees it: what a read answers, and what was written.
+struct MachineSettings {
+    read: files::Result<Vec<u8>>,
+    written: Option<Vec<u8>>,
+}
+
+impl files::FileSystem for MachineSettings {
+    fn capabilities(&mut self, _: &str) -> Option<u32> {
+        Some(0)
+    }
+    fn stat(&mut self, _: &files::Resource) -> files::Result<files::Stat> {
+        Err(files::plain_error("not used"))
+    }
+    fn read_dir(&mut self, _: &files::Resource) -> files::Result<Vec<(String, u32)>> {
+        Err(files::plain_error("not used"))
+    }
+    fn read_file(&mut self, _: &files::Resource, _: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
+        self.read.clone()
+    }
+    fn write_file(&mut self, _: &files::Resource, content: &[u8], _: bool, _: bool) -> files::Result<()> {
+        self.written = Some(content.to_vec());
+        Ok(())
+    }
+    fn mkdir(&mut self, _: &files::Resource) -> files::Result<()> {
+        Ok(())
+    }
+    fn delete(&mut self, _: &files::Resource, _: bool, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+    fn rename(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+    fn copy(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+}
+
+/// A machine settings file that could not be read is not written over with only `extensions.verifySignature`; a missing
+/// one is created with it, and one that has other settings keeps them.
+#[test]
+fn the_servers_machine_settings_are_written_only_when_read() {
+    let settings = files::Resource { scheme: "vscode-remote".into(), authority: "ssh-remote+h".into(), path: "/home/a/.rscode-server/data/Machine/settings.json".into(), query: String::new() };
+    let written = |read: files::Result<Vec<u8>>| {
+        let mut fs = MachineSettings { read, written: None };
+        super::allow_unsigned_extensions(&mut fs, &settings);
+        fs.written.map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    assert_eq!(written(Err(files::provider_error(files::UNAVAILABLE, "Connection closed"))), None);
+    assert_eq!(written(Err(files::provider_error(files::FILE_NOT_FOUND, "missing"))), Some(json!({ "extensions.verifySignature": false })));
+    assert_eq!(written(Ok(br#"{ "a.b": 1 }"#.to_vec())), Some(json!({ "a.b": 1, "extensions.verifySignature": false })));
+}

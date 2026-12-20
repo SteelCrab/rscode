@@ -1023,9 +1023,13 @@ impl Workbench {
 /// The OSS server has no `@vscode/vsce-sign`: without `extensions.verifySignature: false` in its machine settings
 /// every gallery install fails with "Signature verification was not executed" (extensionManagementService.ts
 /// `downloadExtension`), as in VSCodium. The setting goes into the server's settings file unless it is set there.
-fn allow_unsigned_extensions(mut fs: remote::fs::RemoteFileSystem, settings: &files::Resource) {
-    use files::FileSystem;
-    let text = fs.read_file(settings, &|| false).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+fn allow_unsigned_extensions(fs: &mut impl files::FileSystem, settings: &files::Resource) {
+    // Only a missing file is empty: a file that could not be read is not written over.
+    let text = match fs.read_file(settings, &|| false) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if files::provider_code(&error) == files::FILE_NOT_FOUND => String::new(),
+        Err(error) => return eprintln!("[remote] reading the server's machine settings: {error}"),
+    };
     let mut value: Value = match text.trim() {
         "" => json!({}),
         text => match serde_json::from_str(text) {
@@ -1106,8 +1110,8 @@ impl Workbench {
                 // The running server reads its machine settings, its CLI (remoteExtensionHostAgentCli.ts) the default
                 // profile's settings beside them.
                 let user_settings = files::Resource { path: settings.path.replace("/Machine/settings.json", "/User/settings.json"), ..settings.clone() };
-                allow_unsigned_extensions(fs.clone(), &settings);
-                allow_unsigned_extensions(fs, &user_settings);
+                allow_unsigned_extensions(&mut fs.clone(), &settings);
+                allow_unsigned_extensions(&mut fs.clone(), &user_settings);
                 drop(sender.send(terminals.run(&executable, &args, None, &workspace_id)));
             })
             .expect("spawn the remote install thread");
