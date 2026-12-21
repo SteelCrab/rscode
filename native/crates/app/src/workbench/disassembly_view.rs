@@ -253,7 +253,7 @@ impl Workbench {
                 cx.notify();
             }));
         if view.model.entries.is_empty() {
-            let row = div().h(px(line_height)).flex().child(div().w(px(line_height)).flex_none()).child(self.disassembly_text("Disassembly not available."));
+            let row = div().h(px(line_height)).flex().child(div().w(px(line_height)).flex_none()).child(self.disassembly_text(instruction_not_available()));
             return body.child(row);
         }
         let rows = list(view.list.clone(), cx.processor(|workbench: &mut Workbench, index: usize, window, cx| workbench.disassembly_row(index, window, cx))).size_full();
@@ -330,7 +330,7 @@ impl Workbench {
     }
 
     /// list.contribution.ts `listFocus` and `listHasSelectionOrFocus` while the table has focus.
-    pub(super) fn disassembly_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn disassembly_list_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let view = &self.disassembly_view;
         if view.focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
@@ -466,6 +466,10 @@ fn list_offset(heights: &[f32], scroll_top: f32) -> ListOffset {
     ListOffset { item_ix: heights.len(), offset_in_item: px(0.) }
 }
 
+fn instruction_not_available() -> String {
+    crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/disassemblyView#instructionNotAvailable"), "Disassembly not available.").into_owned()
+}
+
 /// The address padded to 25 columns, the bytes to 30 (at least 10 spaces after each), then the instruction.
 fn instruction_text(instruction: &Value) -> String {
     let mut text = String::new();
@@ -484,11 +488,16 @@ fn instruction_text(instruction: &Value) -> String {
     text
 }
 
-/// `getUriFromSource` for a file: an absolute path or a `file:` URI.
+/// `getUriFromSource` for a file: a `file` URI string (`isUriString`, then `URI.parse` and its `fsPath`, which decodes
+/// `%XX` and makes `/c:/a` the drive path `c:\a` on Windows) or an absolute path.
 fn source_path(instruction: &Value) -> Option<PathBuf> {
     let path = instruction["location"]["path"].as_str()?;
-    let path = PathBuf::from(path.strip_prefix("file://").unwrap_or(path));
-    path.is_absolute().then_some(path)
+    if path.split_once(':').is_some_and(|(scheme, _)| crate::debug::session::is_uri_scheme(scheme)) {
+        let uri = crate::uri::Uri::parse(path).ok()?;
+        return (uri.scheme == "file").then(|| PathBuf::from(uri.fs_path()));
+    }
+    // path.isAbsolute: node's win32.isAbsolute counts a rooted `\a\b.c`, Path::is_absolute does not.
+    Path::new(path).has_root().then(|| PathBuf::from(path))
 }
 
 /// The lines of each source file the instructions name.
@@ -508,6 +517,31 @@ async fn read_sources(instructions: Vec<Value>) -> HashMap<PathBuf, Vec<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_unavailable_instruction_keeps_debug_adapter_text_unchanged() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/debug/browser/disassemblyView": { "instructionNotAvailable": "Dezasemblacja niedostępna." }
+        }));
+        assert_eq!(instruction_not_available(), "Dezasemblacja niedostępna.");
+        assert_eq!(instruction_text(&json!({ "instruction": "push rbp" })), "push rbp");
+    }
+
+    #[test]
+    fn an_instruction_source_is_a_file_uri_or_an_absolute_path() {
+        // debugSource.ts `getUriFromSource`: `URI.parse(path).fsPath` for a URI string, the path when absolute.
+        let source = |path: &str| source_path(&json!({ "location": { "path": path } }));
+        if cfg!(windows) {
+            assert_eq!(source("file:///c%3A/src/main%20loop.c"), Some(PathBuf::from(r"c:\src\main loop.c")));
+            assert_eq!(source("file:///C:/src/main.c"), Some(PathBuf::from(r"c:\src\main.c")));
+            assert_eq!(source(r"C:\src\main.c"), Some(PathBuf::from(r"C:\src\main.c")));
+        } else {
+            assert_eq!(source("file:///src/main%20loop.c"), Some(PathBuf::from("/src/main loop.c")));
+            assert_eq!(source("/src/main.c"), Some(PathBuf::from("/src/main.c")));
+        }
+        assert_eq!(source("vscode-remote://host/src/main.c"), None);
+        assert_eq!(source("src/main.c"), None);
+    }
 
     #[test]
     fn the_instruction_text_pads_the_address_and_the_bytes() {

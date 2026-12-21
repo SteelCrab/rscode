@@ -324,6 +324,8 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     pub(crate) xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+    /// When a frame starts before the refresh timer's next tick.
+    pub(crate) frame_demand: Rc<crate::fast::x11_frame_demand::FrameDemand>,
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -955,7 +957,10 @@ impl X11Window {
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
+        loop_handle: calloop::LoopHandle<'static, ()>,
     ) -> anyhow::Result<Self> {
+        let frame_demand =
+            crate::fast::x11_frame_demand::FrameDemand::new(loop_handle, client.clone(), x_window);
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
@@ -978,6 +983,7 @@ impl X11Window {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
             x_window,
+            frame_demand,
         };
 
         let state = ptr.state.borrow_mut();
@@ -1218,6 +1224,11 @@ impl X11WindowStatePtr {
         }
     }
 
+    /// A frame a lost GPU device left to draw again on the next request.
+    pub(crate) fn has_frame_to_redo(&self) -> bool {
+        self.state.borrow().force_render_after_recovery
+    }
+
     pub(crate) fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
         let callback = self.callbacks.borrow_mut().request_frame.take();
         if let Some(mut fun) = callback {
@@ -1225,7 +1236,8 @@ impl X11WindowStatePtr {
             // so every frame request must rebuild stale atlas references after recovery.
             request_frame_options.force_render |=
                 std::mem::take(&mut self.state.borrow_mut().force_render_after_recovery);
-            fun(request_frame_options);
+            self.frame_demand
+                .during_request(|| fun(request_frame_options));
             self.callbacks.borrow_mut().request_frame = Some(fun);
         }
     }
@@ -1749,6 +1761,15 @@ impl PlatformWindow for X11Window {
         self.0.callbacks.borrow_mut().request_frame = Some(callback);
     }
 
+    fn schedule_frame(&self) {
+        self.0.frame_demand.wake();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.0.frame_demand.clone();
+        Some(Rc::new(move || demand.wake()))
+    }
+
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
         self.0.callbacks.borrow_mut().input = Some(callback);
     }
@@ -1824,6 +1845,7 @@ impl PlatformWindow for X11Window {
         }
 
         renderer.draw(scene);
+        self.0.frame_demand.presented(std::time::Instant::now());
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
@@ -1831,7 +1853,8 @@ impl PlatformWindow for X11Window {
     }
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
-        crate::fast::composition::x11::draw_composed(self, scene)
+        crate::fast::composition::x11::draw_composed(self, scene);
+        self.0.frame_demand.presented(std::time::Instant::now());
     }
 
     fn enable_window_composition(&self) -> anyhow::Result<()> {

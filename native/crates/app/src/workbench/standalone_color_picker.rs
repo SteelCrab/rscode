@@ -41,7 +41,7 @@ impl Workbench {
     }
 
     /// `standaloneColorPickerVisible` and `standaloneColorPickerFocused`.
-    pub(super) fn standalone_color_picker_context(&self, context: &mut std::collections::HashMap<String, serde_json::Value>, window: &Window) {
+    pub(super) fn standalone_color_picker_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let visible = self.color_detector.standalone.is_some();
         context.insert("standaloneColorPickerVisible".into(), json!(visible));
         context.insert("standaloneColorPickerFocused".into(), json!(visible && self.standalone_color_picker_focus.is_focused(window)));

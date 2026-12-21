@@ -24,7 +24,7 @@ struct Spec {
     release: &'static str,
     layout: LayoutStorage,
     direction_key: &'static str,
-    failed: &'static str,
+    failed: (&'static str, &'static str),
 }
 
 const CALLS: Spec = Spec {
@@ -33,7 +33,7 @@ const CALLS: Spec = Spec {
     release: "$releaseCallHierarchy",
     layout: LayoutStorage { key: "callHierarchyPeekLayout", height_key: "height", default_height: 17. },
     direction_key: "callHierarchy/defaultDirection",
-    failed: "Failed to show call hierarchy",
+    failed: ("vs/workbench/contrib/callHierarchy/browser/callHierarchy.contribution#error", "Failed to show call hierarchy"),
 };
 
 const TYPES: Spec = Spec {
@@ -42,7 +42,7 @@ const TYPES: Spec = Spec {
     release: "$releaseTypeHierarchy",
     layout: LayoutStorage { key: "typeHierarchyPeekLayout", height_key: "height", default_height: 17. },
     direction_key: "typeHierarchy/defaultDirection",
-    failed: "Failed to show type hierarchy",
+    failed: ("vs/workbench/contrib/typeHierarchy/browser/typeHierarchy.contribution#error", "Failed to show type hierarchy"),
 };
 
 fn spec(kind: HierarchyKind) -> &'static Spec {
@@ -146,7 +146,7 @@ impl Workbench {
     }
 
     /// `editorHasCallHierarchyProvider`, `callHierarchyVisible` and `callHierarchyDirection`, and the type ones.
-    pub(super) fn hierarchy_peek_context(&self, editor: &OpenEditor, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn hierarchy_peek_context(&self, editor: &OpenEditor, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("editorHasCallHierarchyProvider".into(), json!(self.hierarchy_provider(HierarchyKind::Calls, editor).is_some()));
         context.insert("editorHasTypeHierarchyProvider".into(), json!(self.hierarchy_provider(HierarchyKind::Types, editor).is_some()));
         let Some(widget) = &self.hierarchy_peek.widget else { return };
@@ -209,12 +209,16 @@ impl Workbench {
         let roots: Vec<HierarchyItem> = match answer {
             Some(Ok(items)) => items.as_array().into_iter().flatten().filter_map(HierarchyItem::from_dto).collect(),
             _ => {
-                widget.state = State::Message(spec(widget.kind).failed.into());
+                let (key, message) = spec(widget.kind).failed;
+                widget.state = State::Message(crate::nls::localize_key(Some(key), message).into_owned());
                 return cx.notify();
             }
         };
         if roots.is_empty() {
-            widget.state = State::Message("No results".into());
+            widget.state = State::Message(match widget.kind {
+                HierarchyKind::Calls => crate::nls::localize_key(Some("vs/workbench/contrib/callHierarchy/browser/callHierarchy.contribution#no.item"), "No results").into_owned(),
+                HierarchyKind::Types => crate::nls::localize_key(Some("vs/workbench/contrib/typeHierarchy/browser/typeHierarchy.contribution#no.item"), "No results").into_owned(),
+            });
             return cx.notify();
         }
         // `CallHierarchyModel.create`: the session's first root.
@@ -443,7 +447,10 @@ impl Workbench {
     pub(super) fn hierarchy_peek_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let widget = self.hierarchy_peek.widget.as_ref().filter(|widget| widget.layout.model_id == editor.model_id)?;
         let label = match (&widget.state, &widget.tree) {
-            (State::Loading, _) => "Loading...".to_string(),
+            (State::Loading, _) => match widget.kind {
+                HierarchyKind::Calls => crate::nls::localize_key(Some("vs/workbench/contrib/callHierarchy/browser/callHierarchyPeek#title.loading"), "Loading...").into_owned(),
+                HierarchyKind::Types => crate::nls::localize_key(Some("vs/workbench/contrib/typeHierarchy/browser/typeHierarchyPeek#title.loading"), "Loading...").into_owned(),
+            },
             (State::Data, Some(tree)) => widget.direction.title(&tree.root().name),
             _ => String::new(),
         };

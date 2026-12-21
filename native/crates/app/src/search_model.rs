@@ -605,36 +605,48 @@ pub fn utf16_slice(text: &str, start: usize, end: usize) -> String {
 
 /// `buildResultCountMessage`.
 pub fn result_count_message(results: usize, files: usize) -> String {
-    let results_word = if results == 1 { "result" } else { "results" };
-    let files_word = if files == 1 { "file" } else { "files" };
-    format!("{results} {results_word} in {files} {files_word}")
+    match (results == 1, files == 1) {
+        (true, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#search.file.result", "{0} result in {1} file", &[&results.to_string(), &files.to_string()]),
+        (true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#search.files.result", "{0} result in {1} files", &[&results.to_string(), &files.to_string()]),
+        (false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#search.file.results", "{0} results in {1} file", &[&results.to_string(), &files.to_string()]),
+        (false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#search.files.results", "{0} results in {1} files", &[&results.to_string(), &files.to_string()]),
+    }
 }
 
-/// `buildReplaceAllConfirmationMessage`: the replace value cut to 10 lines.
+/// searchView.ts `buildReplaceAllConfirmationMessage` cuts the replacement to ten lines.
+/// The confirmation keys with a replacement use `removeAll`, unlike the completion keys.
 pub fn replace_all_confirmation_message(occurrences: usize, files: usize, replace_value: &str) -> String {
-    if replace_value.is_empty() {
-        return format!("Replace {}?", occurrences_across(occurrences, files));
-    }
-    let lines: Vec<&str> = replace_value.split('\n').collect();
-    let display = match lines.len() > 10 {
-        true => format!("{}\n...", lines[..10].join("\n")),
-        false => replace_value.to_string(),
+    let truncated;
+    let replace_value = if let Some((end, _)) = replace_value.match_indices('\n').nth(9) {
+        truncated = format!("{}\n...", &replace_value[..end]);
+        &truncated
+    } else {
+        replace_value
     };
-    format!("Replace {} with '{display}'?", occurrences_across(occurrences, files))
-}
-
-/// `buildAfterReplaceAllMessage`.
-pub fn after_replace_all_message(occurrences: usize, files: usize, replace_value: &str) -> String {
-    match replace_value.is_empty() {
-        true => format!("Replaced {}.", occurrences_across(occurrences, files)),
-        false => format!("Replaced {} with '{replace_value}'.", occurrences_across(occurrences, files)),
+    match (occurrences == 1, files == 1, replace_value.is_empty()) {
+        (true, true, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrence.file.confirmation.message", "Replace {0} occurrence across {1} file?", &[&occurrences.to_string(), &files.to_string()]),
+        (true, true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrence.file.confirmation.message", "Replace {0} occurrence across {1} file with '{2}'?", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (true, false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrence.files.confirmation.message", "Replace {0} occurrence across {1} files?", &[&occurrences.to_string(), &files.to_string()]),
+        (true, false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrence.files.confirmation.message", "Replace {0} occurrence across {1} files with '{2}'?", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (false, true, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrences.file.confirmation.message", "Replace {0} occurrences across {1} file?", &[&occurrences.to_string(), &files.to_string()]),
+        (false, true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrences.file.confirmation.message", "Replace {0} occurrences across {1} file with '{2}'?", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (false, false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrences.files.confirmation.message", "Replace {0} occurrences across {1} files?", &[&occurrences.to_string(), &files.to_string()]),
+        (false, false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrences.files.confirmation.message", "Replace {0} occurrences across {1} files with '{2}'?", &[&occurrences.to_string(), &files.to_string(), replace_value]),
     }
 }
 
-fn occurrences_across(occurrences: usize, files: usize) -> String {
-    let occurrence_word = if occurrences == 1 { "occurrence" } else { "occurrences" };
-    let file_word = if files == 1 { "file" } else { "files" };
-    format!("{occurrences} {occurrence_word} across {files} {file_word}")
+/// searchView.ts `buildAfterReplaceAllMessage`.
+pub fn after_replace_all_message(occurrences: usize, files: usize, replace_value: &str) -> String {
+    match (occurrences == 1, files == 1, replace_value.is_empty()) {
+        (true, true, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrence.file.message", "Replaced {0} occurrence across {1} file.", &[&occurrences.to_string(), &files.to_string()]),
+        (true, true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrence.file.message", "Replaced {0} occurrence across {1} file with '{2}'.", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (true, false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrence.files.message", "Replaced {0} occurrence across {1} files.", &[&occurrences.to_string(), &files.to_string()]),
+        (true, false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrence.files.message", "Replaced {0} occurrence across {1} files with '{2}'.", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (false, true, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrences.file.message", "Replaced {0} occurrences across {1} file.", &[&occurrences.to_string(), &files.to_string()]),
+        (false, true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrences.file.message", "Replaced {0} occurrences across {1} file with '{2}'.", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+        (false, false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#removeAll.occurrences.files.message", "Replaced {0} occurrences across {1} files.", &[&occurrences.to_string(), &files.to_string()]),
+        (false, false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#replaceAll.occurrences.files.message", "Replaced {0} occurrences across {1} files with '{2}'.", &[&occurrences.to_string(), &files.to_string(), replace_value]),
+    }
 }
 
 /// What a link of the search view's message line does (`SearchLinkButton`).
@@ -650,15 +662,15 @@ pub enum MessageLink {
 }
 
 impl MessageLink {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
-            MessageLink::SearchAgain => "Search again",
-            MessageLink::SearchAgainInAllFiles => "Search again in all files",
-            MessageLink::OpenSettings => "Open Settings",
-            MessageLink::EnableExcludes => "enable",
-            MessageLink::DisableOpenEditors => "disable",
-            MessageLink::OpenInEditor => "Open in editor",
-            MessageLink::OpenFolder => "Open Folder",
+            MessageLink::SearchAgain => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#rerunSearch.message"), "Search again"),
+            MessageLink::SearchAgainInAllFiles => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#rerunSearchInAll.message"), "Search again in all files"),
+            MessageLink::OpenSettings => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#openSettings.message"), "Open Settings"),
+            MessageLink::EnableExcludes => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#excludes.enable"), "enable"),
+            MessageLink::DisableOpenEditors => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#openEditors.disable"), "disable"),
+            MessageLink::OpenInEditor => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#openInEditor.message"), "Open in editor"),
+            MessageLink::OpenFolder => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#openFolder"), "Open Folder"),
         }
     }
 }
@@ -666,23 +678,23 @@ impl MessageLink {
 /// `onSearchComplete` without results: what was searched, and the link that follows the message.
 pub fn no_results_message(completed: bool, only_open_editors: bool, include: &str, exclude: &str) -> (String, MessageLink) {
     if !completed {
-        return ("Search was canceled before any results could be found - ".to_string(), MessageLink::SearchAgain);
+        return (crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#searchCanceled"), "Search was canceled before any results could be found - ").into_owned(), MessageLink::SearchAgain);
     }
     let link = if include.is_empty() && exclude.is_empty() { MessageLink::OpenSettings } else { MessageLink::SearchAgainInAllFiles };
     if only_open_editors {
         let message = match (include.is_empty(), exclude.is_empty()) {
-            (false, false) => format!("No results found in open editors matching '{include}' excluding '{exclude}' - "),
-            (false, true) => format!("No results found in open editors matching '{include}' - "),
-            (true, false) => format!("No results found in open editors excluding '{exclude}' - "),
-            (true, true) => "No results found in open editors. Review your configured exclusions and check your gitignore files - ".to_string(),
+            (false, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noOpenEditorResultsIncludesExcludes", "No results found in open editors matching '{0}' excluding '{1}' - ", &[include, exclude]),
+            (false, true) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noOpenEditorResultsIncludes", "No results found in open editors matching '{0}' - ", &[include]),
+            (true, false) => crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noOpenEditorResultsExcludes", "No results found in open editors excluding '{0}' - ", &[exclude]),
+            (true, true) => crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#noOpenEditorResultsFound"), "No results found in open editors. Review your configured exclusions and check your gitignore files - ").into_owned(),
         };
         return (message, link);
     }
     match (include.is_empty(), exclude.is_empty()) {
-        (false, false) => (format!("No results found in '{include}' excluding '{exclude}' - "), link),
-        (false, true) => (format!("No results found in '{include}' - "), link),
-        (true, false) => (format!("No results found excluding '{exclude}' - "), link),
-        (true, true) => ("No results found. Review your configured exclusions and check your gitignore files - ".to_string(), link),
+        (false, false) => (crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noResultsIncludesExcludes", "No results found in '{0}' excluding '{1}' - ", &[include, exclude]), link),
+        (false, true) => (crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noResultsIncludes", "No results found in '{0}' - ", &[include]), link),
+        (true, false) => (crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#noResultsExcludes", "No results found excluding '{0}' - ", &[exclude]), link),
+        (true, true) => (crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#noResultsFound"), "No results found. Review your configured exclusions and check your gitignore files - ").into_owned(), link),
     }
 }
 

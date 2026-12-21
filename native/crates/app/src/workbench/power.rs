@@ -97,10 +97,10 @@ impl Workbench {
                 entry_id: METERED_STATUS_ID.into(),
                 extension_id: None,
                 id: METERED_STATUS_ID.into(),
-                name: "Metered Connection".into(),
+                name: crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection"), "Metered Connection").into(),
                 text: "$(radio-tower)".into(),
-                tooltip: Some("Metered connection enabled. Some background network activity, including updates, Settings Sync, inline completions, telemetry, and automatic extension updates will be paused or reduced.".into()),
-                command: Some(json!({ "id": "workbench.action.configureMeteredConnection", "title": "Configure" })),
+                tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection.tooltip"), "Metered connection enabled. Some background network activity, including updates, Settings Sync, inline completions, telemetry, and automatic Git operations, is paused to reduce data usage.").into()),
+                command: Some(json!({ "id": "workbench.action.configureMeteredConnection", "title": crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection.configure"), "Configure") })),
                 color: None,
                 background_color: None,
                 kind: Some("warning"),
@@ -118,10 +118,38 @@ impl Workbench {
     fn show_metered_connection_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.setting(METERED_SETTING);
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Metered Connection Mode".into());
-        let items = METERED_PICKS.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some((*description).into()), ..Item::default() })).collect();
+        input.placeholder = Some(
+            crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.placeholder"), "Select Metered Connection Mode").into(),
+        );
+        let items = [
+            (
+                crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.auto"), "Auto"),
+                crate::nls::localize_key(
+                    Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.auto.description"),
+                    "Detect metered connections automatically",
+                ),
+            ),
+            (
+                crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.on"), "On"),
+                crate::nls::localize_key(
+                    Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.on.description"),
+                    "Always treat the connection as metered",
+                ),
+            ),
+            (
+                crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.off"), "Off"),
+                crate::nls::localize_key(
+                    Some("vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#meteredConnection.off.description"),
+                    "Never treat the connection as metered",
+                ),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(handle, (label, description))| Entry::Item(Item { handle: handle as i64, label: label.into(), description: Some(description.into()), ..Item::default() }))
+        .collect();
         input.set_items(items);
-        if let Some(active) = METERED_PICKS.iter().position(|(value, ..)| current == json!(value)) {
+        if let Some(active) = METERED_PICKS.iter().position(|value| current == json!(value)) {
             input.set_active_items(&[active as i64]);
         }
         let id = self.quick_inputs.add(input, Owner::MeteredConnection);
@@ -136,7 +164,7 @@ impl Workbench {
                 self.hide_quick_input_by_id(id, window, cx);
                 // `configurationService.updateValue(key, value)` without a target.
                 let mut settings = self.settings.lock().unwrap();
-                match settings.update_value_derived(METERED_SETTING, Some(&Value::from(METERED_PICKS[handle as usize].0))) {
+                match settings.update_value_derived(METERED_SETTING, Some(&Value::from(METERED_PICKS[handle as usize]))) {
                     Ok(change) if !change.is_empty() => self.host.send_configuration_change(&settings, &change),
                     Ok(_) => {}
                     Err(error) => eprintln!("writing {METERED_SETTING}: {error}"),
@@ -150,8 +178,4 @@ impl Workbench {
     }
 }
 
-const METERED_PICKS: [(&str, &str, &str); 3] = [
-    ("auto", "Auto", "Detect metered connections automatically"),
-    ("on", "On", "Always treat the connection as metered"),
-    ("off", "Off", "Never treat the connection as metered"),
-];
+const METERED_PICKS: [&str; 3] = ["auto", "on", "off"];

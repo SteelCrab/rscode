@@ -1,4 +1,4 @@
-// port/tools/memory-soak: repeats a workload and fails when the window process's footprint keeps growing (issue 116).
+// port/tools/perf/memory-soak: repeats a workload and fails when the window process's footprint keeps growing (issue 116).
 // browse: 40 files not opened before, each scrolled, then closed. typing: 300 edits in a file, reverted and closed.
 // all: Quick Open, Find in Files, and the same 60 files opened and closed.
 const assert = require('assert');

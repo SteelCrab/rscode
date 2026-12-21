@@ -84,7 +84,7 @@ impl Workbench {
         if insert.undo_stop_after {
             editor.push_undo_stop();
         }
-        self.model_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
     }
 
     fn move_snippet(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -180,7 +180,7 @@ impl Workbench {
     }
 
     /// The context keys of the controller.
-    pub(super) fn snippet_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn snippet_context(&self, context: &mut crate::contextkey::KeyContext) {
         let session = self.editors.active().and_then(|editor| editor.snippet_session.as_ref());
         context.insert("inSnippetMode".into(), json!(session.is_some()));
         context.insert("hasNextTabstop".into(), json!(session.is_some_and(|session| !session.is_at_last())));

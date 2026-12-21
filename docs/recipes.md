@@ -19,7 +19,7 @@ A gap is one entry of a unit's gaps cell: `[class size] where: what`. `port/ledg
 2. Class 1, stale: prove with a named test that the behavior is already right. Then delete the `shortcut:` comment the gap points to.
 3. Class 2, a platform limit: do not work around it. It is closed only by a line of the owner in `port/notes.md`, "Accepted platform differences".
 4. In the commit that closes the gap, remove the entry from the cell. When the last class 3 gap of a row goes, the row turns `verified` and its evidence cell names the check.
-5. Run `bun port/tools/ledger-check.ts`. After a status change, run `bun port/tools/readme-coverage.ts` too: it rewrites the coverage block of `README.md`.
+5. Run `bun port/tools/ledger/ledger-check.ts`. After a status change, run `bun port/tools/ledger/readme-coverage.ts` too: it rewrites the coverage block of `README.md`.
 
 A new difference you find and do not fix is a new gap entry in the same commit, with a `shortcut:` comment at the code. A difference with no entry is a bug in the ledger.
 
@@ -27,7 +27,7 @@ A new difference you find and do not fix is a new gap entry in the same commit, 
 
 1. Use upstream's command id. Find where upstream registers it (`rg "'<id>'" upstream/src/vs`) and read its precondition, its keybinding and its menus.
 2. Register the handler in `Workbench::new` with `app/src/commands.rs::register`.
-3. The default keybinding is already there if upstream has one: the tables in `app/src/keybindings` are generated from the reference by `port/tools/default-keybindings`. Do not edit them by hand and do not handle the key in an element.
+3. The default keybinding is already there if upstream has one: the tables in `app/src/keybindings` are generated from the reference by `port/tools/generate/default-keybindings`. Do not edit them by hand and do not handle the key in an element.
 4. A menu entry is data in `app/src/menus.rs`, under upstream's menu id, group and order.
 5. A `when` clause reads context keys. A new key is set in `app/src/workbench/keyboard.rs::key_context`, under upstream's name, from state that is already computed.
 6. Test it through `app/src/commands.rs::execute_command` in a `#[gpui::test]`, and through the key when the keybinding has a `when` clause.
@@ -40,7 +40,7 @@ A `MainThreadX.$method` that an extension reaches through the `vscode` API.
 2. Choose the path, as [extension-host.md](extension-host.md) explains, "Host calls the port answers": the session thread for state that needs no window, `Blocking` for an answer that depends on the document state at that moment, `Forwarded` for the rest.
 3. Add the arm in `app/src/main_thread_commands.rs::route`, or in the session for path 1. Replace the method's `not_ported` arm if it has one, and remove the method from the gaps of its main thread class in the ledger.
 4. Convert positions at the boundary only: chars in the port, UTF-16 units in the host.
-5. Check with `port/tools/api-tests`: the suite of `upstream/extensions/vscode-api-tests` that calls the method.
+5. Check with `port/tools/extensions/api-tests`: the suite of `upstream/extensions/vscode-api-tests` that calls the method.
 
 ## Hit every surface
 
@@ -57,7 +57,7 @@ A behavior has more than one way in. Before the report, go through the list and 
 ## Ship it
 
 1. The checks of [testing.md](testing.md), "Before a report or a commit".
-2. The ledger row, the gap entries and the documents change in the same commit as the code. After a rename or a move: `bun port/tools/docs-check.ts`.
+2. The ledger row, the gap entries and the documents change in the same commit as the code. After a rename or a move: `bun port/tools/ci/docs-check.ts`.
 3. Commit messages follow Conventional Commits, `type(scope): subject`, with the scopes of `git log --oneline -10`.
 4. A pull request goes through `.agents/skills/pr/SKILL.md`. The remote is `rscode`. A worker's branch lands through `.agents/skills/port-crew/SKILL.md`.
 5. The report pairs each requirement with the command that proves it and its real result. A number in the report is measured after the last edit.

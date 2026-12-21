@@ -132,9 +132,11 @@ fn paint_terminal_scrollbar(workbench: Entity<Workbench>, id: u32, bounds: Bound
     // roundedCorners.css: Modern UI rounds the xterm slider 4px too.
     window.paint_quad(fill(slider, color).corner_radii(px(4.)));
 
-    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+    // The view this paints in draws the slider's hover again, not the whole window.
+    let painted_in = window.current_view();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
         if phase == DispatchPhase::Bubble && !dragging && slider.contains(&event.position) != painted_hover {
-            window.refresh();
+            cx.notify(painted_in);
         }
     });
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

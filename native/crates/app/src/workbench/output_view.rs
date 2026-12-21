@@ -214,9 +214,9 @@ impl Workbench {
             entry_id: SHOW_QUIETLY_STATUS_ID.into(),
             extension_id: None,
             id: SHOW_QUIETLY_STATUS_ID.into(),
-            name: "Show Output".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadOutputService#status.showOutput"), "Show Output").into_owned(),
             text: "$(output)".into(),
-            tooltip: Some(format!("Show {label} Output Channel")),
+            tooltip: Some(crate::nls::localize_args("vs/workbench/api/browser/mainThreadOutputService#status.showOutputTooltip", "Show {0} Output Channel", &[label])),
             command: Some(json!(format!("workbench.action.output.show.{id}"))),
             color: None,
             background_color: None,
@@ -357,7 +357,7 @@ impl Workbench {
                 container: OUTPUT_VIEW_ID,
                 input: InputId::OutputFilter,
                 focused: self.output_view.filter_focus.is_focused(window),
-                placeholder: "Filter (e.g. text, !excludeText, text1,text2)",
+                placeholder: &crate::nls::localize_key(Some("vs/workbench/contrib/output/browser/outputView#outputView.filter.placeholder"), "Filter (e.g. text, !excludeText, text1,text2)"),
                 more_filters_checked: self.output.filters.more_filters(self.output.active.as_deref()),
                 badge: None,
                 menu_bounds: self.output_view.filter_menu_bounds.clone(),
@@ -431,7 +431,7 @@ impl Workbench {
     }
 
     fn output_more_actions(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let hover = super::hover::HoverContent::Text("Views and More Actions...".into());
+        let hover = super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/compositePart#viewsAndMoreActions"), "Views and More Actions...").into_owned());
         self.output_dropdown_action("toolbar-more", self.output_view.more_menu_bounds.clone(), Workbench::show_output_more_menu, cx).child(self.hover_target("output-more-actions-hover", hover, super::hover::HoverOptions::action_item()))
     }
 

@@ -27,6 +27,8 @@ const SORT_BY_DURATION: &str = "duration";
 
 /// The view state of the explorer and the results editor.
 pub struct TestingView {
+    /// The activity uses the view's command, but its label belongs to the container.
+    pub activity_title: &'static str,
     /// Rows the user collapsed; others below the roots start collapsed until expanded (`expanded`).
     pub collapsed: HashSet<String>,
     pub expanded: HashSet<String>,
@@ -64,6 +66,7 @@ pub struct TestingView {
 impl TestingView {
     pub fn new(cx: &mut gpui::App) -> Self {
         TestingView {
+            activity_title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#test"), "Testing")),
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             results_subject: None,
@@ -125,9 +128,9 @@ impl Workbench {
     /// testingExplorerView.ts `getLocalizedBadgeString`.
     pub(super) fn testing_badge_description(&self, count: u64) -> String {
         match self.setting("testing.countBadge").as_str() {
-            Some("passed") => format!("{count} passed tests"),
-            Some("skipped") => format!("{count} skipped tests"),
-            _ => format!("{count} failed tests"),
+            Some("passed") => crate::nls::localize_args("vs/workbench/contrib/testing/browser/testingExplorerView#testingCountBadgePassed", "{0} passed tests", &[&count.to_string()]),
+            Some("skipped") => crate::nls::localize_args("vs/workbench/contrib/testing/browser/testingExplorerView#testingCountBadgeSkipped", "{0} skipped tests", &[&count.to_string()]),
+            _ => crate::nls::localize_args("vs/workbench/contrib/testing/browser/testingExplorerView#testingCountBadgeFailed", "{0} failed tests", &[&count.to_string()]),
         }
     }
 
@@ -239,7 +242,7 @@ impl Workbench {
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.
     pub(super) fn run_or_notify(&mut self, ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_tests(ids, None, group, window, cx).is_none() {
-            self.notify_error("No tests found here");
+            self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#noTestsAtCursor"), "No tests found here").into_owned());
         }
         cx.notify();
     }
@@ -287,7 +290,7 @@ impl Workbench {
         self.register_panel_view(PanelView {
             id: TEST_RESULTS_VIEW_ID,
             view_id: "workbench.panel.testResults.view",
-            title: "Test Results",
+            title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#testResultsPanelName"), "Test Results")),
             open: |workbench, _, cx| workbench.open_panel_view(TEST_RESULTS_VIEW_ID, cx),
             render: |workbench, window, cx| workbench.test_results_body(window, cx).into_any_element(),
             actions: |_, _, _| gpui::Empty.into_any_element(),
@@ -374,8 +377,8 @@ impl Workbench {
         let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
-            body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));
-            body = body.child(div().px(px(20.)).child(self.testing_button("Install Additional Test Extensions...", "testing.searchForTestExtension", cx)));
+            body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#noTestProvidersRegistered"), "No tests have been found in this workspace yet.").into_owned()));
+            body = body.child(div().px(px(20.)).child(self.testing_button(&crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testing.contribution#searchForAdditionalTestExtensions"), "Install Additional Test Extensions..."), "testing.searchForTestExtension", cx)));
         } else {
             let mut rows = Vec::new();
             let visible = self.testing_filtered_tests().map(|(visible, _)| visible);
@@ -394,7 +397,7 @@ impl Workbench {
     /// testingExplorerView.ts `ResultSummaryView` while no result exists: "No test results yet." in its 27px
     /// container (testing.css `.result-summary-container`).
     fn result_summary(&self) -> Option<Div> {
-        self.testing.results.is_empty().then(|| div().h(px(27.)).flex_none().px(px(12.)).pb(px(8.)).child("No test results yet."))
+        self.testing.results.is_empty().then(|| div().h(px(27.)).flex_none().px(px(12.)).pb(px(8.)).child(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerView#noResults"), "No test results yet.").into_owned()))
     }
 
     /// The view title's "...": the `viewAs`, `sortBy` and `displayAction` groups of testExplorerActions.ts.
@@ -415,7 +418,7 @@ impl Workbench {
                     workbench.show_testing_more_menu(event.position(), window, cx);
                 }
             }))
-            .child(self.hover_target("testing-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::action_item()))
+            .child(self.hover_target("testing-more-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), super::hover::HoverOptions::action_item()))
     }
 
     pub(super) fn show_testing_more_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,15 +433,15 @@ impl Workbench {
         let sorting = self.testing_sorting();
         let command = |id: &str, title: &str, checked: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked, alt: None };
         vec![
-            command("testing.viewAsList", "View as List", list),
-            command("testing.viewAsTree", "View as Tree", !list),
+            command("testing.viewAsList", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.viewAsList"), "View as List"), list),
+            command("testing.viewAsTree", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.viewAsTree"), "View as Tree"), !list),
             MenuAction::Separator,
-            command("testing.sortByStatus", "Sort by Status", sorting == SORT_BY_STATUS),
-            command("testing.sortByLocation", "Sort by Location", sorting == SORT_BY_LOCATION),
-            command("testing.sortByDuration", "Sort by Duration", sorting == SORT_BY_DURATION),
+            command("testing.sortByStatus", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.sortByStatus"), "Sort by Status"), sorting == SORT_BY_STATUS),
+            command("testing.sortByLocation", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.sortByLocation"), "Sort by Location"), sorting == SORT_BY_LOCATION),
+            command("testing.sortByDuration", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.sortByDuration"), "Sort by Duration"), sorting == SORT_BY_DURATION),
             MenuAction::Separator,
-            command("testing.collapseAll", "Collapse All Tests", false),
-            command("testing.clearTestResults", "Clear All Results", false),
+            command("testing.collapseAll", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.collapseAll"), "Collapse All Tests"), false),
+            command("testing.clearTestResults", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.clearResults"), "Clear All Results"), false),
         ]
     }
 
@@ -483,7 +486,7 @@ impl Workbench {
                 children => stack.extend(children.iter().rev()),
             }
         }
-        leaves.sort_by(|a, b| crate::testing::compare_tests(&collection.items[a], &collection.items[b]));
+        crate::testing::sort_tests(&mut leaves, &collection.items);
         leaves
     }
 

@@ -16,8 +16,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_openssl::SslStream;
+use base64::Engine;
 use futures::channel::oneshot;
-use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use gpui::{
     AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
     Window, canvas, point, prelude::*, px, size,
@@ -36,17 +37,17 @@ use webkit2gtk::{
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain, reason};
+use super::{BRIDGE_SCRIPT, PAGE_KEY, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain, reason};
 
 /// The view of a webview, which `place` shows.
 pub type View = Rc<Offscreen>;
+
+mod pump;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
     /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
     static VIEWS: RefCell<Vec<Weak<Offscreen>>> = const { RefCell::new(Vec::new()) };
-    /// Set while a key the page left unhandled goes back through GPUI (`dispatch_page_keystroke`).
-    static PAGE_KEY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
@@ -77,25 +78,24 @@ pub fn pump_gtk(cx: &mut App) {
         }
     })
     .detach();
-    // shortcut: polls every 8 ms; hand glib's poll fds to GPUI's loop if the wakeups show up in power use.
+    // GTK's events run as soon as one of GLib's poll fds is ready, a GLib timeout is due, or GPUI hands
+    // GTK something (`pump::nudge_pump`); at least every 50 ms, and every 8 ms while there is no doorbell.
     cx.spawn(async move |cx| {
+        let mut pump = pump::Pump::new(Duration::from_millis(8));
         loop {
             if SUPPORTED.with(|supported| supported.get() == Some(&true)) {
                 let context = glib::MainContext::default();
-                while context.iteration(false) {}
+                let mut dispatched = false;
+                while context.iteration(false) {
+                    dispatched = true;
+                }
                 cx.update(upload_painted);
+                pump.ran(&context, dispatched);
             }
-            cx.background_executor().timer(Duration::from_millis(8)).await;
+            pump.wait(cx.background_executor()).await;
         }
     })
     .detach();
-}
-
-/// A key the host page left unhandled (`did-keydown`), dispatched in GPUI without going back to the view.
-pub fn dispatch_page_keystroke(window: &mut Window, keystroke: Keystroke, cx: &mut App) {
-    PAGE_KEY.set(true);
-    window.dispatch_keystroke(keystroke, cx);
-    PAGE_KEY.set(false);
 }
 
 /// Whether `keystroke`, which GPUI received in `window`, goes to the page of the webview with the keyboard there
@@ -154,7 +154,7 @@ fn live_views() -> Vec<Rc<Offscreen>> {
 fn upload_painted(cx: &mut App) {
     for view in live_views() {
         let Some(handle) = view.state.borrow().window.filter(|_| view.state.borrow().damage.is_some()) else { continue };
-        let _ = handle.update(cx, |_, window, _| view.upload(window));
+        let _ = handle.update(cx, |_, window, cx| view.upload(window, cx));
     }
 }
 
@@ -169,6 +169,8 @@ pub struct Offscreen {
 struct OffscreenState {
     /// The GPUI window the view was last placed in.
     window: Option<AnyWindowHandle>,
+    /// The GPUI view whose paint paints the texture, which draws again for a new texture.
+    painted_in: Option<gpui::EntityId>,
     /// GPUI's scale over GTK's: GTK pixels per GPUI pixel, the page's zoom.
     zoom: f64,
     /// The part of the view GPUI shows, in device pixels from the view's origin, and the texture holding it.
@@ -179,6 +181,14 @@ struct OffscreenState {
     keyboard: bool,
     hovered: bool,
     pressed: bool,
+}
+
+impl OffscreenState {
+    /// Whether this view gives up the keyboard when `taker` gets it: a window has one focused element, as upstream's
+    /// document has one focused iframe. A view not placed yet has no window to share.
+    fn loses_keyboard_to(&self, taker: &OffscreenState) -> bool {
+        self.keyboard && self.window.is_some() && self.window == taker.window
+    }
 }
 
 impl Drop for Offscreen {
@@ -215,31 +225,58 @@ impl Offscreen {
         view
     }
 
+    /// macos.rs `hide` (`setHidden:`), as a hidden webview's iframe stops rendering upstream: the offscreen window is
+    /// unmapped, so WebKit takes the page as not visible (WebKitWebViewBase's unmap drops `ActivityState::IsVisible`)
+    /// and stops its animation frames and painting until `show` maps it again. A view left mapped kept painting while
+    /// its panel was hidden: a spinner in a background tab woke GTK, the upload and GPUI's frames at the display's rate.
+    /// The view gives the keyboard back first, as a hidden view always did.
+    fn hide(self: &Rc<Self>) {
+        self.release_keyboard();
+        if self.window.is_visible() {
+            self.window.hide();
+            pump::nudge_pump();
+        }
+    }
+
     /// Sizes the view to `frame` and shows its part inside `clip`, all in GPUI window coordinates; the pointer reaches
     /// the view over `hit_rects` only, never over `hole`, which the view also leaves undrawn.
     fn show(self: &Rc<Self>, window: &mut Window, frame: Bounds<Pixels>, clip: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+        // A view `hide` unmapped is mapped again: WebKit paints it anew, into `damage`.
+        if !self.window.is_visible() {
+            self.window.show();
+            pump::nudge_pump();
+        }
         let scale = window.scale_factor();
         let zoom = f64::from(scale) / f64::from(self.window.scale_factor());
         let gtk_size = |pixels: Pixels| ((f64::from(f32::from(pixels)) * zoom).round() as i32).max(1);
         let (width, height) = (gtk_size(frame.size.width), gtk_size(frame.size.height));
         if self.window.size() != (width, height) {
+            pump::nudge_pump();
             self.web.set_size_request(width, height);
             self.window.resize(width, height);
         }
         let device = |pixels: Pixels| DevicePixels((f32::from(pixels) * scale).round() as i32);
         let visible = clip.intersect(&frame);
         let shown = Bounds::new(point(device(visible.origin.x - frame.origin.x), device(visible.origin.y - frame.origin.y)), size(device(visible.size.width), device(visible.size.height)));
-        {
+        let placed_with_keyboard = {
             let mut state = self.state.borrow_mut();
-            state.window = Some(Window::window_handle(window));
+            let handle = Some(Window::window_handle(window));
+            let moved = std::mem::replace(&mut state.window, handle) != handle;
             if state.zoom != zoom {
                 state.zoom = zoom;
                 self.web.set_zoom_level(zoom);
+                pump::nudge_pump();
             }
             if state.shown != shown {
                 state.shown = shown;
                 state.damage = Some(shown);
             }
+            moved && state.keyboard
+        };
+        // It took the keyboard before it was placed in this window (the first placement, or a move from another window), so
+        // a view here may still have it.
+        if placed_with_keyboard {
+            self.release_other_views();
         }
         let pieces = |rects: &[Bounds<Pixels>]| -> Vec<Bounds<Pixels>> { rects.iter().map(|rect| rect.intersect(&visible)).filter(|rect| !rect.is_empty()).flat_map(|rect| subtract(rect, hole)).collect() };
         let (painted, hit) = (pieces(&[visible]), pieces(&hit_rects));
@@ -247,6 +284,7 @@ impl Offscreen {
         let mut element = canvas(
             move |_, window, _| hit.iter().map(|rect| window.insert_hitbox(*rect, HitboxBehavior::BlockMouse)).collect::<Vec<Hitbox>>(),
             move |_, hitboxes, window, _| {
+                view.state.borrow_mut().painted_in = Some(window.current_view());
                 if let Some((texture, _)) = view.state.borrow().texture {
                     let shown = view.state.borrow().shown;
                     let logical = |pixels: DevicePixels| px(pixels.0 as f32 / scale);
@@ -322,7 +360,7 @@ impl Offscreen {
     }
 
     /// Copies what GTK painted inside the shown part into the texture.
-    fn upload(&self, window: &mut Window) {
+    fn upload(&self, window: &mut Window, cx: &mut App) {
         let mut state = self.state.borrow_mut();
         let Some(damage) = state.damage.take() else { return };
         let shown = state.shown;
@@ -340,7 +378,11 @@ impl Offscreen {
                 window.remove_dynamic_texture(texture);
             }
             state.texture = window.create_dynamic_texture(shown.size, &bytes, stride).ok().map(|texture| (texture, shown.size));
-            window.refresh();
+            // The view painting the texture paints the new one; the rest of the window is as it was.
+            match state.painted_in {
+                Some(view) => cx.notify(view),
+                None => window.refresh(),
+            }
             return;
         }
         let (texture, _) = state.texture.expect("not rebuilt");
@@ -383,8 +425,18 @@ impl Offscreen {
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, true) {
             return;
         }
+        self.release_other_views();
         self.send_focus(true);
         self.web.grab_focus();
+    }
+
+    /// Takes the keyboard from the window's other views: `keyboard_view` hands the keys to the first view that has it.
+    fn release_other_views(&self) {
+        for view in live_views() {
+            if !std::ptr::eq(&*view, self) && view.state.borrow().loses_keyboard_to(&self.state.borrow()) {
+                view.release_keyboard();
+            }
+        }
     }
 
     fn release_keyboard(&self) {
@@ -482,6 +534,7 @@ unsafe fn dispatch(event: *mut gdk::ffi::GdkEvent, keyboard: bool) {
         gtk::ffi::gtk_main_do_event(event);
         gdk::ffi::gdk_event_free(event);
     }
+    pump::nudge_pump();
 }
 
 fn gdk_button(button: MouseButton) -> u32 {
@@ -614,14 +667,15 @@ impl Native {
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
         let trusted = certificate.clone();
-        let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port });
+        let (proxy_token, proxy_auth) = proxy_credentials();
+        let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port, proxy_auth });
         proxy.connect_incoming(move |_, connection, _| {
             glib::MainContext::default().spawn_local(serve(connection.clone(), state.clone()));
             false
         });
         proxy.start();
         let mut settings = NetworkProxySettings::new(None, &[]);
-        settings.add_proxy_for_scheme("https", &format!("http://127.0.0.1:{port}"));
+        settings.add_proxy_for_scheme("https", &format!("http://rscode:{proxy_token}@127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
         // HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
         context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
@@ -643,6 +697,7 @@ impl Native {
         }
         reload_on_own_certificate(&web, context.clone(), trusted);
         load_with_http_rules(&web, &content, url);
+        pump::nudge_pump();
         Native { view: Offscreen::new(web), content, proxy }
     }
 
@@ -651,7 +706,7 @@ impl Native {
     }
 
     pub(super) fn hide(&self) {
-        self.release_keyboard();
+        self.view.hide();
     }
 
     /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
@@ -666,6 +721,7 @@ impl Native {
             _ => return,
         };
         self.view.web.execute_editing_command(command);
+        pump::nudge_pump();
     }
 
     /// Gives the view the keyboard, as a click into it does.
@@ -694,6 +750,7 @@ impl Native {
 
     pub(super) fn evaluate(&self, script: &str) {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+        pump::nudge_pump();
     }
 }
 
@@ -827,6 +884,39 @@ struct ProxyState {
     certificate: gio::TlsCertificate,
     tls: SslContext,
     port: u16,
+    proxy_auth: String,
+}
+
+/// Per-proxy random token and its expected `Proxy-Authorization` header value, used when a transparent local proxy
+/// (e.g. corporate AV) rewrites the loopback client socket UID so `/proc/net/tcp` no longer matches ours.
+fn proxy_credentials() -> (String, String) {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("rscode:{token}")));
+    (token, header)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProxyAuth {
+    Allowed,
+    Challenge,
+    Denied,
+}
+
+fn authorize_proxy_client(own_connection: bool, provided: Option<&str>, expected: &str) -> ProxyAuth {
+    if own_connection {
+        return ProxyAuth::Allowed;
+    }
+    match provided {
+        Some(value) if constant_time_eq(value.as_bytes(), expected.as_bytes()) => ProxyAuth::Allowed,
+        None => ProxyAuth::Challenge,
+        Some(_) => ProxyAuth::Denied,
+    }
 }
 
 /// One proxy connection: `CONNECT host:port`, then the host page or resources over TLS, or a tunnel to another host.
@@ -834,17 +924,31 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     let client = connection.remote_address().ok().and_then(|address| address.downcast::<gio::InetSocketAddress>().ok()).map(SocketAddr::from);
     let uid = std::fs::metadata("/proc/self").map(|metadata| metadata.uid());
     let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
-    // Any local user can reach a loopback port; only WebKit's network process, ours, gets an answer.
-    let (Some(SocketAddr::V4(client)), Ok(uid)) = (client, uid) else { return };
-    if !is_own_connection(&table, client, state.port, uid) {
-        return;
-    }
+    let own_connection = match (client, uid) {
+        (Some(SocketAddr::V4(client)), Ok(uid)) => is_own_connection(&table, client, state.port, uid),
+        _ => false,
+    };
     let Ok(stream) = connection.clone().into_async_read_write() else { return };
     let mut stream = BufReader::new(stream);
     let Some(head) = read_head(&mut stream).await else { return };
+    let output = connection.output_stream();
+    // Any local user can reach a loopback port; accept our own UID directly, or fall back to Proxy-Authorization
+    // when a transparent loopback proxy (e.g. corporate AV) owns the client socket under another UID.
+    match authorize_proxy_client(own_connection, head.proxy_authorization.as_deref(), &state.proxy_auth) {
+        ProxyAuth::Allowed => {}
+        ProxyAuth::Challenge => {
+            let _ = output
+                .write_all_future(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"rscode\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    glib::Priority::DEFAULT,
+                )
+                .await;
+            return;
+        }
+        ProxyAuth::Denied => return,
+    }
     let Some(target) = head.line.strip_prefix("CONNECT ").and_then(|rest| rest.split(' ').next()).map(str::to_string) else { return };
     let host = target.rsplit_once(':').map_or(target.as_str(), |(host, _)| host).to_ascii_lowercase();
-    let output = connection.output_stream();
     if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
         let Ok(upstream) = gio::SocketClient::new().connect_to_host_future(&target, 443).await else {
             let _ = output.write_all_future(b"HTTP/1.1 502 Bad Gateway\r\n\r\n", glib::Priority::DEFAULT).await;
@@ -890,28 +994,38 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
 struct Head {
     line: String,
     range: Option<String>,
+    proxy_authorization: Option<String>,
 }
 
-/// A request line and its headers, of which the `Range` one is kept; `None` once the connection closed.
+const MAX_LINE_BYTES: usize = 8192;
+
+/// A request line and its headers, of which `Range` and `Proxy-Authorization` are kept; `None` once the connection closed or exceeded bounds.
 async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
     let line = read_line(reader).await?;
     let mut range = None;
-    loop {
+    let mut proxy_authorization = None;
+    for _ in 0..64 {
         let header = read_line(reader).await?;
         if header.is_empty() {
-            return Some(Head { line, range });
+            return Some(Head { line, range, proxy_authorization });
         }
-        if let Some((_, value)) = header.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("range")) {
-            range = Some(value.trim().to_string());
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_string());
+            } else if name.eq_ignore_ascii_case("proxy-authorization") {
+                proxy_authorization = Some(value.trim().to_string());
+            }
         }
     }
+    None
 }
 
-/// A line without its line break; `None` once the connection closed.
+/// A line without its line break; `None` once the connection closed or exceeded `MAX_LINE_BYTES`.
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     let mut line = String::new();
-    match reader.read_line(&mut line).await {
+    match reader.take((MAX_LINE_BYTES + 1) as u64).read_line(&mut line).await {
         Ok(0) | Err(_) => None,
+        Ok(n) if n > MAX_LINE_BYTES => None,
         Ok(_) => Some(line.trim_end().to_string()),
     }
 }
@@ -948,7 +1062,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, Pointer, gdk_pointer, is_own_connection, proxied_host};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials};
 
     #[test]
     fn proxied_host_names_the_hosts_the_proxy_answers_with_its_own_certificate() {
@@ -978,6 +1092,28 @@ mod tests {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0200007F:A2F0 0100007F:A2F0 01 00000000:00000000 00:00000000 00000000  1001        0 123 1\n   1: 0100007F:A2F0 0200007F:A2F0 01 00000000:00000000 00:00000000 00000000  1000        0 124 1\n";
         assert!(!is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1000));
         assert!(is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1001));
+    }
+
+    #[test]
+    fn proxy_auth_falls_back_to_token_when_uid_does_not_match() {
+        let (_token, expected) = proxy_credentials();
+        assert_eq!(authorize_proxy_client(true, None, &expected), ProxyAuth::Allowed);
+        assert_eq!(authorize_proxy_client(false, None, &expected), ProxyAuth::Challenge);
+        assert_eq!(authorize_proxy_client(false, Some("Basic wrong"), &expected), ProxyAuth::Denied);
+        assert_eq!(authorize_proxy_client(false, Some(&expected), &expected), ProxyAuth::Allowed);
+    }
+
+    /// rscode#864: two chat panels, a click into the second one: the first gives up the keyboard, and a view of another
+    /// window or one without the keyboard is left alone.
+    #[gpui::test]
+    fn a_view_taking_the_keyboard_takes_it_from_the_others_of_its_window(cx: &mut gpui::TestAppContext) {
+        let [window, other]: [gpui::AnyWindowHandle; 2] = std::array::from_fn(|_| cx.add_window(|_, _| gpui::Empty).into());
+        let view = |window, keyboard| OffscreenState { window, keyboard, ..OffscreenState::default() };
+        let taker = view(Some(window), true);
+        assert!(view(Some(window), true).loses_keyboard_to(&taker));
+        assert!(!view(Some(window), false).loses_keyboard_to(&taker));
+        assert!(!view(Some(other), true).loses_keyboard_to(&taker));
+        assert!(!view(None, true).loses_keyboard_to(&view(None, true)), "views not placed yet share no window");
     }
 
     /// A drag selects text only if WebKitGTK sees the button held: each move with it down carries its mask (rscode#401).

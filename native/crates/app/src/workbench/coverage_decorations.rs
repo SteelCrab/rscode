@@ -64,21 +64,23 @@ impl Workbench {
         let has_uncovered = file.statement.covered < file.statement.total;
         let context = self.key_context(window);
         let toggle_keybinding = self.keybindings.resolver.lookup_primary_keybinding("testing.toggleInlineCoverage", &context).map(|item| crate::keybindings::label(&item.keybinding));
-        let toggle_label = if self.testing.coverage.show_inline { "Hide Inline" } else { "Show Inline" };
+        let toggle = crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.toggleInlineCoverage"), "Toggle Inline");
+        let toggle_label = if self.testing.coverage.show_inline { crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.hideInlineCoverage"), "Hide Inline") } else { crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.showInlineCoverage"), "Show Inline") };
         let mut actions = vec![
-            self.coverage_toolbar_action("arrow-up", None, "Go to Previous Uncovered Line".into(), has_uncovered, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.coverage.goToPreviousMissedLine", Vec::new(), window, cx))),
-            self.coverage_toolbar_action("arrow-down", None, "Go to Next Uncovered Line".into(), has_uncovered, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.coverage.goToNextMissedLine", Vec::new(), window, cx))),
-            self.coverage_toolbar_action("coverage", Some(toggle_label), toggle_keybinding.map_or("Toggle Inline".into(), |keybinding| format!("Toggle Inline ({keybinding})")), true, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.toggleInlineCoverage", Vec::new(), window, cx))),
+            self.coverage_toolbar_action("arrow-up", None, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.goToPreviousMissedLine"), "Go to Previous Uncovered Line").into_owned(), has_uncovered, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.coverage.goToPreviousMissedLine", Vec::new(), window, cx))),
+            self.coverage_toolbar_action("arrow-down", None, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.goToNextMissedLine"), "Go to Next Uncovered Line").into_owned(), has_uncovered, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.coverage.goToNextMissedLine", Vec::new(), window, cx))),
+            self.coverage_toolbar_action("coverage", Some(&toggle_label), match toggle_keybinding { Some(key) => format!("{toggle} ({key})"), None => toggle.into_owned() }, true, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.toggleInlineCoverage", Vec::new(), window, cx))),
         ];
         let filter_label = match &self.testing.coverage.filter_to_test {
-            Some(test) => Some(format!("Showing \"{}\"", result.items.get(test.as_str()).map_or("", |item| item.label()))),
-            None => (!file.per_test.is_empty()).then(|| format!("{} test(s) ran code in this file", file.per_test.len())),
+            Some(test) => Some(crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDisplayUtils#testing.coverageForTest", "Showing \"{0}\"", &[result.items.get(test.as_str()).map_or("", |item| item.label())])),
+            None => (!file.per_test.is_empty()).then(|| crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.coverageForTestAvailable", "{0} test(s) ran code in this file", &[&file.per_test.len().to_string()])),
         };
         if let Some(label) = &filter_label {
             actions.push(self.coverage_toolbar_action("filter", Some(label), label.clone(), true, cx, move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.execute_command("testing.coverageFilterToTestInEditor", Vec::new(), window, cx))));
         }
         let running = self.testing.coverage.toolbar_rerun.as_ref().is_some_and(|run| self.testing.results.iter().find(|result| &result.id == run).is_some_and(|result| result.completed_at.is_none()));
-        actions.push(self.coverage_toolbar_action("debug-rerun", Some("Rerun"), "Rerun".into(), !running, cx, |workbench, window, cx| workbench.rerun_coverage_test(window, cx)));
+        let rerun = crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.rerun"), "Rerun");
+        actions.push(self.coverage_toolbar_action("debug-rerun", Some(&rerun), rerun.to_string(), !running, cx, |workbench, window, cx| workbench.rerun_coverage_test(window, cx)));
         let bars = self.coverage_bars(file.statement, file.branch, file.declaration, false, false);
         let row = div().flex().items_center().px(px(22.)).h(px(25.)).child(bars).child(div().flex().items_center().children(actions));
         let shadow = self.theme.color("editorStickyScroll.shadow");

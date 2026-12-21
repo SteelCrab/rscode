@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
-    prelude::FluentBuilder, px,
+    AnyElement, Context, CursorStyle, DispatchPhase, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use serde_json::{Value, json};
 
@@ -148,7 +148,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn layout_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn layout_context(&self, context: &mut crate::contextkey::KeyContext) {
         let arrangement = self.arrangement();
         context.insert("sideBarVisible".into(), json!(self.is_part_visible(Part::SideBar)));
         context.insert("panelVisible".into(), json!(self.is_part_visible(Part::Panel)));
@@ -156,6 +156,9 @@ impl Workbench {
         context.insert("panelPosition".into(), json!(arrangement.panel.name()));
         context.insert("panelAlignment".into(), json!(arrangement.alignment.name()));
         context.insert("auxiliaryBarVisible".into(), json!(self.is_part_visible(Part::AuxiliaryBar)));
+        // contextkeys.ts `SecondarySideBarVisibleContext`: `isSecondarySideBarVisible`, the auxiliary bar in a window
+        // without a chat part.
+        context.insert("secondarySideBarVisible".into(), json!(self.is_part_visible(Part::AuxiliaryBar)));
         context.insert("auxiliaryBarMaximized".into(), json!(self.is_auxiliary_bar_maximized()));
         context.insert("mainEditorAreaVisible".into(), json!(self.is_part_visible(Part::Editor)));
         context.insert("inZenMode".into(), json!(self.zen_mode.active));
@@ -605,7 +608,7 @@ impl Workbench {
                     return;
                 }
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != gpui::DispatchPhase::Capture {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
                     workbench.update(cx, |workbench, cx| {
@@ -624,13 +627,13 @@ impl Workbench {
         let delay = self.setting("workbench.sash.autoHideGrippersDelay").as_f64().unwrap_or(2000.).max(0.);
         if self.part_grid.grippers_hidden {
             self.part_grid.grippers_hidden = false;
-            cx.notify();
+            self.redraw_root(cx);
         }
         self.part_grid.grippers_timer = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(delay as u64)).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.part_grid.grippers_hidden = true;
-                cx.notify();
+                workbench.redraw_root(cx);
             });
         }));
     }
@@ -686,7 +689,7 @@ impl Workbench {
                     if workbench.part_grid.hover.as_ref().is_some_and(|(pending, _)| *pending == sash) {
                         workbench.part_grid.hover = None;
                     }
-                    cx.notify();
+                    workbench.redraw_root(cx);
                     return;
                 }
                 workbench.part_grid.hovered = None;
@@ -695,10 +698,10 @@ impl Workbench {
                         cx.background_executor().timer(delay).await;
                         let _ = workbench.update(cx, |workbench, cx| {
                             workbench.part_grid.hovered = Some(sash);
-                            cx.notify();
+                            workbench.redraw_root(cx);
                         });
                     })));
-                cx.notify();
+                workbench.redraw_root(cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -720,15 +723,30 @@ impl Workbench {
             |_, _, _| (),
             move |_, _, window, _| {
                 let moved = workbench.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     moved.update(cx, |workbench, cx| {
                         let position = if vertical { event.position.x } else { event.position.y };
-                        workbench.part_grid.grid.as_mut().expect("a sash drags in the grid").drag_sash(f32::from(position), event.modifiers.alt);
-                        cx.notify();
+                        let grid = workbench.part_grid.grid.as_mut().expect("a sash drags in the grid");
+                        let visibility = |grid: &Grid| [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].map(|part| grid.is_visible(part));
+                        let before = visibility(grid);
+                        if grid.drag_sash(f32::from(position), event.modifiers.alt) {
+                            if visibility(grid) == before {
+                                workbench.redraw_root(cx);
+                            } else {
+                                // Snapping a part also changes the title bar's layout controls.
+                                cx.notify();
+                            }
+                        }
                     });
                 });
                 let released = workbench.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     released.update(cx, |workbench, cx| {
                         workbench.part_grid.grid.as_mut().expect("a sash drags in the grid").end_sash_drag();
                         workbench.store_part_layout();

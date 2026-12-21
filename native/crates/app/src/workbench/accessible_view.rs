@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollEvent, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::content_hover::PartContent;
@@ -14,6 +14,7 @@ use crate::commands::Outcome;
 use crate::editor::{Position, Selection, cursor};
 use crate::main_thread_quick_open::Owner;
 use crate::markdown::{MarkdownString, parse, plain_text};
+use crate::nls::{localize_args, localize_key};
 use crate::notifications::{Action, Severity};
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 use crate::workbench::editor_options::{ACCESSIBILITY_PAGE_SIZE, STICKY_SCROLL_ENABLED};
@@ -39,11 +40,13 @@ pub struct AccessibleViewState {
     pub toolbar_focus: FocusHandle,
     /// `_lastProviderPosition`: where the cursor was when each provider's view closed.
     last_positions: HashMap<&'static str, Position>,
+    /// The notebook output provider's state while its view shows (notebook_accessible_view.rs).
+    notebook: Option<super::notebook_accessible_view::NotebookOutputView>,
 }
 
 impl AccessibleViewState {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
-        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), last_positions: HashMap::new() }
+        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), last_positions: HashMap::new(), notebook: None }
     }
 }
 
@@ -71,6 +74,8 @@ enum Provider {
     ExtensionHelp(&'static str),
     /// customEditors.ts: a custom editor's `accessibilityHelpContent`, by view type.
     CustomEditorHelp(&'static str),
+    /// notebookAccessibleView.ts: the outputs of a notebook cell.
+    Notebook,
 }
 
 impl Provider {
@@ -84,6 +89,7 @@ impl Provider {
             Provider::Terminal(_) => "terminal",
             Provider::TerminalHelp(_) => "terminal-help",
             Provider::ExtensionHelp(view) | Provider::CustomEditorHelp(view) => view,
+            Provider::Notebook => "notebook",
         }
     }
 
@@ -95,6 +101,7 @@ impl Provider {
             Provider::Notification(_) => Some("accessibility.verbosity.notification"),
             Provider::Comments => Some("accessibility.verbosity.comments"),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => Some("accessibility.verbosity.terminal"),
+            Provider::Notebook => Some("accessibility.verbosity.notebook"),
             Provider::ExtensionHelp(_) | Provider::CustomEditorHelp(_) => None,
         }
     }
@@ -155,7 +162,7 @@ impl Workbench {
             } else {
                 if workbench.editors.active().is_none() {
                     let outcome = workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx);
-                    super::quick_access::show_failure("New Untitled Text File".into(), outcome, window, cx);
+                    super::quick_access::show_failure(localize_key(Some("vs/workbench/contrib/files/browser/fileConstants#newUntitledFile"), "New Untitled Text File").into_owned(), outcome, window, cx);
                 }
                 if workbench.editors.active().is_some() {
                     workbench.show_accessible_view(Provider::Editor, true, window, cx);
@@ -164,7 +171,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.accessibleView", |workbench, _, window, cx| {
-            if let Some(key) = workbench.notification_focused(window) {
+            // `NotebookAccessibleView` (priority 100) when its cell has output text.
+            if let Some((view, content)) = workbench.notebook_output_view(window) {
+                workbench.accessibility.view.notebook = Some(view);
+                workbench.show_accessible_view_content(Provider::Notebook, false, false, (content, Vec::new(), Vec::new()), window, cx);
+            } else if let Some(key) = workbench.notification_focused(window) {
                 workbench.show_accessible_view(Provider::Notification(key), false, window, cx);
             } else if workbench.terminal_view.focus.is_focused(window) {
                 workbench.show_terminal_accessible_buffer(window, cx);
@@ -209,7 +220,7 @@ impl Workbench {
             if let Some(key) = key {
                 workbench.update_user_setting(key, json!(false));
             }
-            workbench.aria_alert(&format!("{} accessibility verbosity is now disabled", key.unwrap_or("undefined")));
+            workbench.aria_alert(&localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#disableAccessibilityHelp", "{0} accessibility verbosity is now disabled", &[key.unwrap_or("undefined")]));
             cx.notify();
             Outcome::done()
         });
@@ -238,13 +249,13 @@ impl Workbench {
     }
 
     /// The context keys of accessibilityConfiguration.ts the view sets.
-    pub(super) fn accessible_view_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn accessible_view_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(shown) = &self.accessibility.view.shown else { return };
         context.insert("accessibleViewIsShown".into(), json!(!shown.help));
         context.insert("accessibilityHelpIsShown".into(), json!(shown.help));
         context.insert("accessibleViewCurrentProviderId".into(), json!(shown.provider.id()));
         context.insert("accessibleViewVerbosityEnabled".into(), json!(self.accessible_view_verbose(shown.provider)));
-        context.insert("accessibleViewSupportsNavigation".into(), json!(!shown.help && matches!(shown.provider, Provider::Notification(_))));
+        context.insert("accessibleViewSupportsNavigation".into(), json!(!shown.help && matches!(shown.provider, Provider::Notification(_) | Provider::Notebook)));
         context.insert("accessibleViewHasUnassignedKeybindings".into(), json!(!shown.unassigned.is_empty()));
         context.insert("accessibleViewHasAssignedKeybindings".into(), json!(!shown.assigned.is_empty()));
         context.insert("accessibleViewOnLastLine".into(), json!(shown.selection.head.line + 1 == shown.lines.len()));
@@ -307,10 +318,15 @@ impl Workbench {
             (Provider::Hover(index), _) if help => self.hover_accessibility_help(index, window),
             (Provider::Hover(index), _) => self.hover_accessible_content(index, window),
             (Provider::ExtensionHover, _) => self.last_hover_text(window)?,
-            (Provider::Comments, _) => super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP.join("\n"),
+            (Provider::Comments, _) => comments_accessibility_help(),
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
             (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?,
             (Provider::CustomEditorHelp(view_type), _) => self.custom_editor_accessibility_help(view_type)?,
+            (Provider::Notebook, _) => {
+                let view = self.accessibility.view.notebook.as_ref()?;
+                let (handles, text) = self.notebook_output_cells(view.tab)?;
+                view.content(&handles, &text)
+            }
         };
         if !help {
             return Some((content, Vec::new(), Vec::new()));
@@ -318,22 +334,22 @@ impl Workbench {
         let verbose = self.accessible_view_verbose(provider);
         let mut text = self.screen_reader_mode_hint(provider) + &content;
         if provider == Provider::Editor && !view_help {
-            text += "\nOpen a browser window with more information related to accessibility<keybinding:editor.action.accessibilityHelpOpenHelpLink>.";
+            text += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#openDoc", "\nOpen a browser window with more information related to accessibility{0}.", &["<keybinding:editor.action.accessibilityHelpOpenHelpLink>"]);
         }
         if verbose {
-            text += "\nDisable accessibility verbosity for this feature<keybinding:editor.action.accessibleViewDisableHint>.";
-            text += "\nExit this dialog (Escape).";
+            text += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#acessibleViewDisableHint", "\nDisable accessibility verbosity for this feature{0}.", &["<keybinding:editor.action.accessibleViewDisableHint>"]);
+            text += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#exit"), "\nExit this dialog (Escape).");
         }
         let context = self.key_context(window);
         let aria_label = |command: &str| self.keybindings.resolver.lookup_primary_keybinding(command, &context).map(|item| crate::keybindings::aria_label(&item.keybinding));
         let (mut text, unassigned, assigned) = resolve_keybindings(&text, aria_label);
         if !unassigned.is_empty() {
-            let keybinding = aria_label("editor.action.accessibilityHelpConfigureKeybindings").map_or("by assigning a keybinding to the command Accessibility Help Configure Unassigned Keybindings.".into(), |label| format!("({label})"));
-            text += &format!("\nConfigure keybindings for commands that lack them {keybinding}.");
+            let keybinding = aria_label("editor.action.accessibilityHelpConfigureKeybindings").map_or_else(|| configure_binding_hint(false), |label| format!("({label})"));
+            text += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#configureKb", "\nConfigure keybindings for commands that lack them {0}.", &[&keybinding]);
         }
         if !assigned.is_empty() {
-            let keybinding = aria_label("editor.action.accessibilityHelpConfigureAssignedKeybindings").map_or("by assigning a keybinding to the command Accessibility Help Configure Assigned Keybindings.".into(), |label| format!("({label})"));
-            text += &format!("\nConfigure keybindings for commands that already have assignments {keybinding}.");
+            let keybinding = aria_label("editor.action.accessibilityHelpConfigureAssignedKeybindings").map_or_else(|| configure_binding_hint(true), |label| format!("({label})"));
+            text += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#configureKbAssigned", "\nConfigure keybindings for commands that already have assignments {0}.", &[&keybinding]);
         }
         Some((text, unassigned, assigned))
     }
@@ -342,9 +358,14 @@ impl Workbench {
     fn screen_reader_mode_hint(&self, provider: Provider) -> String {
         let optimized = self.is_screen_reader_optimized();
         if optimized && provider == Provider::Editor {
-            "The application is configured to be optimized for usage with a Screen Reader.\n".into()
+            format!("{}\n", localize_key(Some("vs/editor/common/standaloneStrings#auto_on"), "The application is configured to be optimized for usage with a Screen Reader."))
         } else if !optimized {
-            "The application is configured to never be optimized for usage with a Screen Reader.\nConfigure the application to be optimized for usage with a Screen Reader (Command+E).\n".into()
+            let turn_on = if crate::keybindings::OS == crate::keybindings::Os::Macintosh {
+                localize_key(Some("vs/editor/common/standaloneStrings#changeConfigToOnMac"), "Configure the application to be optimized for usage with a Screen Reader (Command+E).")
+            } else {
+                localize_key(Some("vs/editor/common/standaloneStrings#changeConfigToOnWinLinux"), "Configure the application to be optimized for usage with a Screen Reader (Control+E).")
+            };
+            format!("{}\n{turn_on}\n", localize_key(Some("vs/editor/common/standaloneStrings#auto_off"), "The application is configured to never be optimized for usage with a Screen Reader."))
         } else {
             String::new()
         }
@@ -355,48 +376,51 @@ impl Workbench {
     fn editor_accessibility_help(&self) -> String {
         let read_only = self.active_editor_readonly().is_some();
         let mut content = vec![match (self.editors.active_diff().is_some(), read_only) {
-            (true, true) => "You are in a read-only pane of a diff editor.",
-            (true, false) => "You are in a pane of a diff editor.",
-            (false, true) => "You are in a read-only code editor.",
-            (false, false) => "You are in a code editor.",
+            (true, true) => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#readonlyDiffEditor"), "You are in a read-only pane of a diff editor.").into_owned(),
+            (true, false) => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#editableDiffEditor"), "You are in a pane of a diff editor.").into_owned(),
+            (false, true) => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#readonlyEditor"), "You are in a read-only code editor.").into_owned(),
+            (false, false) => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#editableEditor"), "You are in a code editor.").into_owned(),
         }];
         content.push(match self.is_screen_reader_optimized() && self.setting("accessibility.windowTitleOptimized") == json!(true) {
-            true => "activeEditorState - such as modified, problems, and more, is included as a part of the window.title setting by default. Disable it with accessibility.windowTitleOptimized.",
-            false => "activeEditorState - such as modified, problems, and more, is currently not included as a part of the window.title setting by default. Enable it with accessibility.windowTitleOptimized.",
+            true => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#defaultWindowTitleIncludesEditorState"), "activeEditorState - such as modified, problems, and more, is included as a part of the window.title setting by default. Disable it with accessibility.windowTitleOptimized.").into_owned(),
+            false => crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#defaultWindowTitleExcludingEditorState"), "activeEditorState - such as modified, problems, and more, is currently not included as a part of the window.title setting by default. Enable it with accessibility.windowTitleOptimized.").into_owned(),
         });
         content.extend([
-            "In the simple file dialog, the pre-filled path is selected when a screen reader is detected, so typing replaces it. Change this with the files.simpleDialog.selectInitialPath setting.",
-            "Around the workbench, when the screen reader announces you've landed in a toolbar, use narrow keys to navigate between the toolbar's actions.",
-            "In the Reopen Editor With menu, hold Alt to show alternatives labelled with (Open to the Side) after the editor name. On Windows and Linux, Shift also works. Native menus select the alternative when the menu opens; custom menus update while open. Click an entry or press Enter to run the displayed action. Editors that cannot be split do not offer this alternative for their current type. Switching editor types preserves the selection when supported by the editor.",
-            "Run the command: List Signal Sounds for an overview of all sounds and their current status.",
-            "Run the command: List Signal Announcements for an overview of announcements and their current status.",
-            "Run the command: Announce Cursor Position<keybinding:editor.action.announceCursorPosition> to hear the current line and column.",
-            "Focus notification toasts<keybinding:notifications.focusToasts> to navigate them with the keyboard. Accept the primary action of a focused notification<keybinding:notification.acceptPrimaryAction>.",
+            crate::nls::localize_key(Some("vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp#editor.simpleFileDialogSelectInitialPath"), "In the simple file dialog, the pre-filled path is selected when a screen reader is detected, so typing replaces it. Change this with the files.simpleDialog.selectInitialPath setting.").into_owned(),
+            crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#toolbar"), "Around the workbench, when the screen reader announces you've landed in a toolbar, use narrow keys to navigate between the toolbar's actions.").into_owned(),
+            crate::nls::localize_key(Some("vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp#editorType.openToSideHelp"), "In the Reopen Editor With menu, hold Alt to show alternatives labelled with (Open to the Side) after the editor name. On Windows and Linux, Shift also works. Native menus select the alternative when the menu opens; custom menus update while open. Click an entry or press Enter to run the displayed action. Editors that cannot be split do not offer this alternative for their current type. Switching editor types preserves the selection when supported by the editor.").into_owned(),
+            crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#listSignalSoundsCommand"), "Run the command: List Signal Sounds for an overview of all sounds and their current status.").into_owned(),
+            crate::nls::localize_key(Some("vs/editor/common/standaloneStrings#listAnnouncementsCommand"), "Run the command: List Signal Announcements for an overview of announcements and their current status.").into_owned(),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#announceCursorPosition", "Run the command: Announce Cursor Position{0} to hear the current line and column.", &["<keybinding:editor.action.announceCursorPosition>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#focusNotifications", "Focus notification toasts{0} to navigate them with the keyboard. Accept the primary action of a focused notification{1}.", &["<keybinding:notifications.focusToasts>", "<keybinding:notification.acceptPrimaryAction>"]),
         ]);
         if let Some(info) = self.comment_command_info() {
-            content.push(info);
+            content.push(localized_comment_help(info.lines(), &["intro", "addCommentNoKb", "nextCommentThreadKb", "previousCommentThreadKb", "next", "previous"]));
         }
         content.extend([
-            "Trigger the suggest widget<keybinding:editor.action.triggerSuggest> to show possible inline suggestions.",
-            "Accept suggestion<keybinding:acceptSelectedSuggestion> to accept the currently selected suggestion.",
-            "Toggle focus between the suggest widget and the editor<keybinding:focusSuggestion> and toggle details focus with<keybinding:toggleSuggestionFocus> to learn more about the suggestion.",
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#suggestActionsKb", "Trigger the suggest widget{0} to show possible inline suggestions.", &["<keybinding:editor.action.triggerSuggest>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#acceptSuggestAction", "Accept suggestion{0} to accept the currently selected suggestion.", &["<keybinding:acceptSelectedSuggestion>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#toggleSuggestionFocus", "Toggle focus between the suggest widget and the editor{0} and toggle details focus with{1} to learn more about the suggestion.", &["<keybinding:focusSuggestion>", "<keybinding:toggleSuggestionFocus>"]),
         ]);
         if self.active_editor_option(&STICKY_SCROLL_ENABLED) {
-            content.push("Focus Sticky Scroll<keybinding:editor.action.focusStickyDebugConsole> to focus the currently nested scopes.");
+            content.push(crate::nls::localize_args("vs/editor/common/standaloneStrings#stickScrollKb", "Focus Sticky Scroll{0} to focus the currently nested scopes.", &["<keybinding:editor.action.focusStickyDebugConsole>"]));
         }
         content.push(match self.tab_focus_mode() {
-            true => "Pressing Tab in the current editor will move focus to the next focusable element. Toggle this behavior<keybinding:editor.action.toggleTabFocusMode>.",
-            false => "Pressing Tab in the current editor will insert the tab character. Toggle this behavior<keybinding:editor.action.toggleTabFocusMode>.",
+            true => crate::nls::localize_args("vs/editor/common/standaloneStrings#tabFocusModeOnMsg", "Pressing Tab in the current editor will move focus to the next focusable element. Toggle this behavior{0}.", &["<keybinding:editor.action.toggleTabFocusMode>"]),
+            false => crate::nls::localize_args("vs/editor/common/standaloneStrings#tabFocusModeOffMsg", "Pressing Tab in the current editor will insert the tab character. Toggle this behavior{0}.", &["<keybinding:editor.action.toggleTabFocusMode>"]),
         });
+        // editorAccessibilityHelp.ts `getEditorGroupKeyRepeatInfo` names the defaults even after a remap.
+        let repeat = crate::nls::localize_key(Some("vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp#editor.groupKeyRepeat"), "For a second after the default shortcut Ctrl+K Ctrl+arrow (Cmd+K Cmd+arrow on macOS) focuses an editor group, or Ctrl+K arrow (Cmd+K arrow on macOS) moves one, Ctrl+arrow (Cmd+arrow on macOS) or an arrow alone, respectively, does so again in that arrow's direction, and each repeat restarts the second; a remapped shortcut does not start this.");
+        content.push(repeat.into_owned());
         content.extend([
-            "Use code folding to collapse blocks of code and focus on the code you're interested in via the Toggle Folding Command<keybinding:editor.toggleFold>.",
-            "Use Intellisense to improve coding efficiency and reduce errors. Trigger suggestions<keybinding:editor.action.triggerSuggest>.",
-            "Show or focus the hover<keybinding:editor.action.showHover> to read information about the current symbol.",
-            "Go to Symbol<keybinding:workbench.action.gotoSymbol> to quickly navigate between symbols in the current file.",
-            "The Debug: Start Debugging command<keybinding:workbench.action.debug.start> will start a debug session.",
-            "The Debug: Inline Breakpoint command<keybinding:editor.debug.action.toggleInlineBreakpoint> will set or unset a breakpoint at the current cursor position in the active editor.",
-            "The Debug: Execute Selection command<keybinding:editor.debug.action.selectionToRepl> will execute the selected text in the debug console.",
-            "The Debug: Add to Watch command<keybinding:editor.debug.action.selectionToWatch> will add the selected text to the watch view.",
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#codeFolding", "Use code folding to collapse blocks of code and focus on the code you're interested in via the Toggle Folding Command{0}.", &["<keybinding:editor.toggleFold>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#intellisense", "Use Intellisense to improve coding efficiency and reduce errors. Trigger suggestions{0}.", &["<keybinding:editor.action.triggerSuggest>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#showOrFocusHover", "Show or focus the hover{0} to read information about the current symbol.", &["<keybinding:editor.action.showHover>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#goToSymbol", "Go to Symbol{0} to quickly navigate between symbols in the current file.", &["<keybinding:workbench.action.gotoSymbol>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#debug.startDebugging", "The Debug: Start Debugging command{0} will start a debug session.", &["<keybinding:workbench.action.debug.start>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#debugConsole.setBreakpoint", "The Debug: Inline Breakpoint command{0} will set or unset a breakpoint at the current cursor position in the active editor.", &["<keybinding:editor.debug.action.toggleInlineBreakpoint>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#debugConsole.executeSelection", "The Debug: Execute Selection command{0} will execute the selected text in the debug console.", &["<keybinding:editor.debug.action.selectionToRepl>"]),
+            crate::nls::localize_args("vs/editor/common/standaloneStrings#debugConsole.addToWatch", "The Debug: Add to Watch command{0} will add the selected text to the watch view.", &["<keybinding:editor.debug.action.selectionToWatch>"]),
         ]);
         content.join("\n")
     }
@@ -412,8 +436,8 @@ impl Workbench {
             texts.push(match &part.content {
                 PartContent::Marker(marker) => super::content_hover_view::marker_accessible_content(marker),
                 PartContent::Markdown(contents) => contents.iter().filter(|content| !crate::markdown::is_empty(content)).map(|content| plain_text(&parse(&MarkdownString::from_value(content)))).collect::<Vec<_>>().join("\n"),
-                PartContent::ColorPicker => "There is a color picker here.".to_owned(),
-                PartContent::InlineCompletions => "There are inline completions here".to_owned(),
+                PartContent::ColorPicker => crate::nls::localize_key(Some("vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPickerParticipant#hoverAccessibilityColorParticipant"), "There is a color picker here.").into_owned(),
+                PartContent::InlineCompletions => crate::nls::localize_key(Some("vs/editor/contrib/inlineCompletions/browser/hintsWidget/hoverParticipant#hoverAccessibilityStatusBar"), "There are inline completions here").into_owned(),
             });
         }
         if let Some(PartContent::Marker(marker)) = parts.iter().map(|part| &part.content).find(|content| matches!(content, PartContent::Marker(_))) {
@@ -431,10 +455,10 @@ impl Workbench {
         let mut contents = Vec::new();
         if let Some(index) = index {
             if self.hover_part_supports_verbosity(index, 1) {
-                contents.push("- The focused hover part verbosity level can be increased with the Increase Hover Verbosity command.".to_owned());
+                contents.push(crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/hoverAccessibleViews#increaseVerbosity"), "- The focused hover part verbosity level can be increased with the Increase Hover Verbosity command.").into_owned());
             }
             if self.hover_part_supports_verbosity(index, -1) {
-                contents.push("- The focused hover part verbosity level can be decreased with the Decrease Hover Verbosity command.".to_owned());
+                contents.push(crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/hoverAccessibleViews#decreaseVerbosity"), "- The focused hover part verbosity level can be decreased with the Decrease Hover Verbosity command.").into_owned());
             }
         }
         contents.push(self.hover_accessible_content(index, window));
@@ -446,7 +470,7 @@ impl Workbench {
         let item = self.notifications.model.item(key)?;
         let message = item.message.raw.clone();
         let message = match &item.source {
-            Some(source) => format!("{message} Source: {source}"),
+            Some(source) => localize_args("vs/workbench/browser/parts/notifications/notificationAccessibleView#notification.accessibleViewSrc", "{0} Source: {1}", &[&message, source]),
             None => message,
         };
         Some(with_severity_prefix(&message, item.severity))
@@ -458,16 +482,16 @@ impl Workbench {
         let hint = (self.setting("accessibility.verbosity.notification") == json!(true)).then(|| {
             let context = self.key_context(window);
             match self.keybindings.resolver.lookup_primary_keybinding("editor.action.accessibleView", &context) {
-                Some(item) => format!("Inspect the response in the accessible view with {}", crate::keybindings::aria_label(&item.keybinding)),
-                None => "Inspect the response in the accessible view via the command Open Accessible View which is currently not triggerable via keybinding".into(),
+                Some(item) => localize_args("vs/workbench/browser/parts/notifications/notificationsList#notificationAccessibleViewHint", "Inspect the response in the accessible view with {0}", &[&crate::keybindings::aria_label(&item.keybinding)]),
+                None => localize_key(Some("vs/workbench/browser/parts/notifications/notificationsList#notificationAccessibleViewHintNoKb"), "Inspect the response in the accessible view via the command Open Accessible View which is currently not triggerable via keybinding").into_owned(),
             }
         });
         let message = &item.message.raw;
         let label = match (&item.source, hint) {
-            (None, Some(hint)) => format!("{message}, notification, {hint}"),
-            (None, None) => format!("{message}, notification"),
-            (Some(source), Some(hint)) => format!("{message}, source: {source}, notification, {hint}"),
-            (Some(source), None) => format!("{message}, source: {source}, notification"),
+            (None, Some(hint)) => localize_args("vs/workbench/browser/parts/notifications/notificationsList#notificationAriaLabelHint", "{0}, notification, {1}", &[message, &hint]),
+            (None, None) => localize_args("vs/workbench/browser/parts/notifications/notificationsList#notificationAriaLabel", "{0}, notification", &[message]),
+            (Some(source), Some(hint)) => localize_args("vs/workbench/browser/parts/notifications/notificationsList#notificationWithSourceAriaLabelHint", "{0}, source: {1}, notification, {2}", &[message, source, &hint]),
+            (Some(source), None) => localize_args("vs/workbench/browser/parts/notifications/notificationsList#notificationWithSourceAriaLabel", "{0}, source: {1}, notification", &[message, source]),
         };
         with_severity_prefix(&label, item.severity)
     }
@@ -520,45 +544,51 @@ impl Workbench {
     /// terminalAccessibilityHelp.ts `provideContent`, without the voice and Windows parts.
     fn terminal_accessibility_help(&self, id: u32) -> String {
         let mut content = vec![
-            "The Focus Accessible Terminal View command<keybinding:workbench.action.terminal.focusAccessibleBuffer> enables screen readers to read terminal contents.".to_owned(),
-            "Customize the behavior of the cursor when toggling between the terminal and accessible view with `terminal.integrated.accessibleViewPreserveCursorPosition.`".to_owned(),
-            "The Open Detected Link command<keybinding:workbench.action.terminal.openDetectedLink> enables screen readers to easily open links found in the terminal.".to_owned(),
-            "The Create New Terminal (With Profile) command<keybinding:workbench.action.terminal.newWithProfile> allows for easy terminal creation using a specific profile.".to_owned(),
-            "Configure what gets focused after running selected text in the terminal with `terminal.integrated.focusAfterRun`.".to_owned(),
-            "Change Icon opens a searchable icon grid. Enter a name to filter, then press Down Arrow to enter the grid. Arrow keys move between icons, Home and End move to the first and last icon, and Up Arrow from the top row returns to search. Tab and Shift+Tab move between search, the grid, and the Reset to default button below the grid. Press Enter to choose an icon or reset the default terminal icon without changing its color. Escape cancels without changing the icon.".to_owned(),
+            localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#focusAccessibleTerminalView", "The Focus Accessible Terminal View command<keybinding:{0}> enables screen readers to read terminal contents.", &["workbench.action.terminal.focusAccessibleBuffer"]),
+            localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#preserveCursor"), "Customize the behavior of the cursor when toggling between the terminal and accessible view with `terminal.integrated.accessibleViewPreserveCursorPosition.`").into_owned(),
+            localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#openDetectedLink", "The Open Detected Link command<keybinding:{0}> enables screen readers to easily open links found in the terminal.", &["workbench.action.terminal.openDetectedLink"]),
+            localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#newWithProfile", "The Create New Terminal (With Profile) command<keybinding:{0}> allows for easy terminal creation using a specific profile.", &["workbench.action.terminal.newWithProfile"]),
+            localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#focusAfterRun", "Configure what gets focused after running selected text in the terminal with `{0}`.", &["terminal.integrated.focusAfterRun"]),
+            localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#iconPicker"), "Change Icon opens a searchable icon grid. Enter a name or search term to filter, then press Down Arrow to enter the grid. Arrow keys move between icons, Home and End move to the first and last icon, and Up Arrow from the top row returns to search. Tab and Shift+Tab move between search, the Reset to Default action after it, and the grid. Press Enter to choose an icon or reset the default terminal icon without changing its color. Escape cancels without changing the icon.").into_owned(),
         ];
         if self.setting("terminal.integrated.accessibleViewFocusOnCommandExecution") != json!(true) {
-            content.push("Enable `terminal.integrated.accessibleViewFocusOnCommandExecution` to automatically focus the terminal accessible view when a command is executed in the terminal.".into());
+            content.push(localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#focusViewOnExecution"), "Enable `terminal.integrated.accessibleViewFocusOnCommandExecution` to automatically focus the terminal accessible view when a command is executed in the terminal.").into_owned());
         }
         if self.setting("terminal.integrated.suggest.enabled") == json!(true) {
             content.extend([
-                "The terminal request completions command can be invoked manually<keybinding:workbench.action.terminal.triggerSuggest>, but also appears while typing.",
-                "When the terminal suggest widget is focused:",
-                "- Accept the suggestion<keybinding:workbench.action.terminal.acceptSelectedSuggestion> and configure suggest settings<keybinding:workbench.action.terminal.configureSuggestSettings>.",
-                "- Toggle between the widget and terminal<keybinding:workbench.action.terminal.suggestToggleDetails> and toggle details focus<keybinding:workbench.action.terminal.suggestToggleDetailsFocus> to learn more about the suggestion.",
-                "- Learn more about the suggestion<keybinding:workbench.action.terminal.suggestLearnMore>.",
-                "-Configure suggest settings<keybinding:workbench.action.terminal.configureSuggestSettings> ",
-            ].map(str::to_owned));
+                localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggestTrigger", "The terminal request completions command can be invoked manually<keybinding:{0}>, but also appears while typing.", &["workbench.action.terminal.triggerSuggest"]),
+                localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggest"), "When the terminal suggest widget is focused:").into_owned(),
+                localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggestCommands", "- Accept the suggestion<keybinding:{0}> and configure suggest settings<keybinding:{1}>.", &["workbench.action.terminal.acceptSelectedSuggestion", "workbench.action.terminal.configureSuggestSettings"]),
+                localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggestCommandsMore", "- Toggle between the widget and terminal<keybinding:{0}> and toggle details focus<keybinding:{1}> to learn more about the suggestion.", &["workbench.action.terminal.suggestToggleDetails", "workbench.action.terminal.suggestToggleDetailsFocus"]),
+                localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggestLearnMore", "- Learn more about the suggestion<keybinding:{0}>.", &["workbench.action.terminal.suggestLearnMore"]),
+                localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#suggestConfigure", "-Configure suggest settings<keybinding:{0}> ", &["workbench.action.terminal.configureSuggestSettings"]),
+            ]);
         }
         match self.terminal_view.instance(id).is_some_and(|instance| instance.shell_integration.has_command_detection) {
             true => content.extend([
-                "The terminal has a feature called shell integration that offers an enhanced experience and provides useful commands for screen readers such as:",
-                "- Go to Next Command<keybinding:workbench.action.terminal.accessibleBufferGoToNextCommand> in the accessible view",
-                "- Go to Previous Command<keybinding:workbench.action.terminal.accessibleBufferGoToPreviousCommand> in the accessible view",
-                "- Go to Symbol<keybinding:editor.action.accessibleViewGoToSymbol>",
-                "- Run Recent Command<keybinding:workbench.action.terminal.runRecentCommand>",
-                "- Go to Recent Directory<keybinding:workbench.action.terminal.goToRecentDirectory>",
-            ].map(str::to_owned)),
-            false => content.push("Shell integration is not enabled. Some accessibility features may not be available.".into()),
+                localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#shellIntegration"), "The terminal has a feature called shell integration that offers an enhanced experience and provides useful commands for screen readers such as:").into_owned(),
+                format!("- {}", localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#goToNextCommand", "Go to Next Command<keybinding:{0}> in the accessible view", &["workbench.action.terminal.accessibleBufferGoToNextCommand"])),
+                format!("- {}", localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#goToPreviousCommand", "Go to Previous Command<keybinding:{0}> in the accessible view", &["workbench.action.terminal.accessibleBufferGoToPreviousCommand"])),
+                format!("- {}", localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#goToSymbol", "Go to Symbol<keybinding:{0}>", &["editor.action.accessibleViewGoToSymbol"])),
+                format!("- {}", localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#runRecentCommand", "Run Recent Command<keybinding:{0}>", &["workbench.action.terminal.runRecentCommand"])),
+                format!("- {}", localize_args("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#goToRecentDirectory", "Go to Recent Directory<keybinding:{0}>", &["workbench.action.terminal.goToRecentDirectory"])),
+            ]),
+            false => content.push(localize_key(Some("vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp#noShellIntegration"), "Shell integration is not enabled. Some accessibility features may not be available.").into_owned()),
         }
         content.join("\n")
     }
 
     /// `_accessibleViewHelpDialogContent`.
     fn accessible_view_help_dialog_content(&self, provider: Provider) -> String {
-        let mut hint = "In the accessible view, you can:\n".to_owned();
+        let mut hint = localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#intro"), "In the accessible view, you can:\n").into_owned();
         if matches!(provider, Provider::Notification(_)) {
-            hint += " - Show the next item<keybinding:editor.action.accessibleViewNext> or previous item<keybinding:editor.action.accessibleViewPrevious>.\n";
+            hint += " - ";
+            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#notificationLinks"), "If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it.");
+            hint.push('\n');
+            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#toolbar"), "Navigate to the toolbar (Shift+Tab).");
+            hint.push('\n');
+            hint += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewNextPreviousHint", "Show the next item{0} or previous item{1}.", &["<keybinding:editor.action.accessibleViewNext>", "<keybinding:editor.action.accessibleViewPrevious>"]);
+            hint.push('\n');
         }
         hint += " - Navigate to the toolbar (Shift+Tab).\n";
         if matches!(provider, Provider::Notification(_)) {
@@ -594,7 +624,7 @@ impl Workbench {
         match shown.provider {
             Provider::Notification(key) => {
                 let outcome = self.execute_command("notifications.showList", Vec::new(), window, cx);
-                super::quick_access::show_failure("Show Notifications".into(), outcome, window, cx);
+                super::quick_access::show_failure(localize_key(Some("vs/workbench/browser/parts/notifications/notificationsCommands#showNotifications"), "Show Notifications").into_owned(), outcome, window, cx);
                 if self.notifications.model.item(key).is_some() {
                     self.notifications.focused = Some(key);
                 }
@@ -615,6 +645,11 @@ impl Workbench {
             Provider::CustomEditorHelp(_) => {
                 if let Some(handle) = self.editors.active().and_then(|active| self.webview_panels.panels.iter().find(|panel| panel.custom.is_some() && panel.shows(active))).map(|panel| panel.handle.clone()) {
                     self.focus_webview_panel(&handle, window, cx);
+                }
+            }
+            Provider::Notebook => {
+                if let Some(view) = self.accessibility.view.notebook.take() {
+                    self.close_notebook_output_view(view, window, cx);
                 }
             }
         }
@@ -650,13 +685,23 @@ impl Workbench {
 
     /// The notification provider's `provideNextContent`/`providePreviousContent`: the list moves its focus.
     fn accessible_view_navigate(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accessibility.view.shown.as_ref().is_some_and(|shown| !shown.help && shown.provider == Provider::Notebook) {
+            // `provideNextContent` and `providePreviousContent`: nothing past either end.
+            let Some(mut view) = self.accessibility.view.notebook.take() else { return };
+            let content = self.notebook_output_cells(view.tab).and_then(|(handles, text)| view.navigate(&handles, if next { 1 } else { -1 }, &text));
+            self.accessibility.view.notebook = Some(view);
+            if let Some(content) = content {
+                self.show_accessible_view_content(Provider::Notebook, false, false, (content, Vec::new(), Vec::new()), window, cx);
+            }
+            return;
+        }
         let Some(Provider::Notification(key)) = self.accessibility.view.shown.as_ref().filter(|shown| !shown.help).map(|shown| shown.provider) else { return };
         let items = &self.notifications.model.items;
         let Some(index) = items.iter().position(|item| item.key == key) else { return };
         let target = if next { index + 1 } else { index.wrapping_sub(1) };
         let Some(target) = items.get(target).map(|item| item.key) else { return };
         let outcome = self.execute_command("notifications.showList", Vec::new(), window, cx);
-        super::quick_access::show_failure("Show Notifications".into(), outcome, window, cx);
+        super::quick_access::show_failure(localize_key(Some("vs/workbench/browser/parts/notifications/notificationsCommands#showNotifications"), "Show Notifications").into_owned(), outcome, window, cx);
         self.notifications.focused = Some(target);
         let content = self.accessible_view_content(Provider::Notification(target), false, false, window).expect("the target notification exists");
         self.show_accessible_view_content(Provider::Notification(target), false, false, content, window, cx);
@@ -674,8 +719,8 @@ impl Workbench {
         self.save_accessible_view_position();
         self.accessibility.view.shown = None;
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some("Configure keybindings".into());
-        input.placeholder = Some("Select a command ID to configure a keybinding for it".into());
+        input.title = Some(localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#keybindings"), "Configure keybindings").into_owned());
+        input.placeholder = Some(localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#selectKeybinding"), "Select a command ID to configure a keybinding for it").into_owned());
         input.set_items(items.iter().enumerate().map(|(handle, id)| Entry::Item(Item { handle: handle as i64, label: id.clone(), ..Item::default() })).collect());
         let id = self.quick_inputs.add(input, Owner::AccessibleViewKeybindings(KeybindingPick { provider, commands: items, accepted: false }));
         self.show_quick_input(id, window, cx);
@@ -693,7 +738,7 @@ impl Workbench {
                 let command = pick.commands[handle as usize].clone();
                 self.hide_quick_input_by_id(id, window, cx);
                 let outcome = self.execute_command("workbench.action.openGlobalKeybindings", vec![json!(command)], window, cx);
-                super::quick_access::show_failure("Preferences: Open Keyboard Shortcuts".into(), outcome, window, cx);
+                super::quick_access::show_failure(format!("{}: {}", localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences"), localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openGlobalKeybindings"), "Open Keyboard Shortcuts")), outcome, window, cx);
             }
             Event::Hide => {
                 let (provider, accepted) = (pick.provider, pick.accepted);
@@ -845,29 +890,32 @@ impl Workbench {
             }
         }
         if let (Provider::Hover(index), false) = (shown.provider, shown.help) {
-            for (delta, title, icon, command) in [(1, "Increase Hover Verbosity", "add", "editor.action.increaseHoverVerbosityLevel"), (-1, "Decrease Hover Verbosity", "remove", "editor.action.decreaseHoverVerbosityLevel")] {
+            for (delta, title, icon, command) in [
+                (1, localize_key(Some("vs/editor/contrib/hover/browser/markdownHoverParticipant#increaseVerbosity"), "Increase Hover Verbosity"), "add", "editor.action.increaseHoverVerbosityLevel"),
+                (-1, localize_key(Some("vs/editor/contrib/hover/browser/markdownHoverParticipant#decreaseVerbosity"), "Decrease Hover Verbosity"), "remove", "editor.action.decreaseHoverVerbosityLevel"),
+            ] {
                 let enabled = index.is_some_and(|index| self.hover_part_supports_verbosity(index, delta));
-                actions.push(ToolbarAction { title: self.hover_action_label(title, command, window), icon, enabled, run: ToolbarRun::HoverVerbosity(command, index) });
+                actions.push(ToolbarAction { title: self.hover_action_label(&title, command, window), icon, enabled, run: ToolbarRun::HoverVerbosity(command, index) });
             }
         }
         let context = self.key_context(window);
         let holds = |key: &str| context.get(key) == Some(&json!(true));
-        let mut menu: Vec<(u8, &str, &'static str, &'static str)> = Vec::new();
+        let mut menu: Vec<(u8, String, &'static str, &'static str)> = Vec::new();
         if holds("accessibleViewIsShown") && holds("accessibleViewSupportsNavigation") {
-            menu.push((0, "Show Next in Accessible View", "arrow-down", "editor.action.accessibleViewNext"));
-            menu.push((0, "Show Previous in Accessible View", "arrow-up", "editor.action.accessibleViewPrevious"));
+            menu.push((0, localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleViewActions#editor.action.accessibleViewNext"), "Show Next in Accessible View").into_owned(), "arrow-down", "editor.action.accessibleViewNext"));
+            menu.push((0, localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleViewActions#editor.action.accessibleViewPrevious"), "Show Previous in Accessible View").into_owned(), "arrow-up", "editor.action.accessibleViewPrevious"));
         }
         if holds("accessibleViewVerbosityEnabled") {
-            menu.push((0, "Disable Accessible View Hint", "bell-slash", "editor.action.accessibleViewDisableHint"));
+            menu.push((0, localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleViewActions#editor.action.accessibleViewDisableHint"), "Disable Accessible View Hint").into_owned(), "bell-slash", "editor.action.accessibleViewDisableHint"));
         }
         if holds("accessibleViewHasUnassignedKeybindings") {
-            menu.push((3, "Accessibility Help Configure Unassigned Keybindings", "record-keys", "editor.action.accessibilityHelpConfigureKeybindings"));
+            menu.push((3, configure_binding_title(false), "record-keys", "editor.action.accessibilityHelpConfigureKeybindings"));
         }
         if holds("accessibleViewHasAssignedKeybindings") {
-            menu.push((4, "Accessibility Help Configure Assigned Keybindings", "record-keys", "editor.action.accessibilityHelpConfigureAssignedKeybindings"));
+            menu.push((4, configure_binding_title(true), "record-keys", "editor.action.accessibilityHelpConfigureAssignedKeybindings"));
         }
-        menu.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| crate::command_palette::locale_compare(a.1, b.1)));
-        actions.extend(menu.into_iter().map(|(_, title, icon, command)| ToolbarAction { title: title.into(), icon, enabled: true, run: ToolbarRun::Command(command) }));
+        menu.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| crate::command_palette::locale_compare(&a.1, &b.1)));
+        actions.extend(menu.into_iter().map(|(_, title, icon, command)| ToolbarAction { title, icon, enabled: true, run: ToolbarRun::Command(command) }));
         actions
     }
 
@@ -894,13 +942,14 @@ impl Workbench {
     /// The view's `aria-label` (`_render`): its kind, with the actions hint while verbosity is on.
     fn accessible_view_aria_label(&self, shown: &Shown) -> String {
         let verbose = self.accessible_view_verbose(shown.provider);
-        let has_actions = !shown.help && matches!(shown.provider, Provider::Notification(_)) || verbose;
-        let actions_hint = (verbose && has_actions).then_some("Explore actions such as disabling this hint (Shift+Tab).");
-        match (shown.help, actions_hint) {
-            (true, Some(hint)) => format!("Accessibility Help, {hint}"),
-            (true, None) => "Accessibility Help".into(),
-            (false, Some(hint)) => format!("Accessible View, {hint}"),
-            (false, None) => "Accessible View".into(),
+        if !verbose {
+            return accessible_view_title(shown.help);
+        }
+        let hint = localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#ariaAccessibleViewActions"), "Explore actions such as disabling this hint (Shift+Tab).");
+        if shown.help {
+            localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibility-help-hint", "Accessibility Help, {0}", &[&hint])
+        } else {
+            localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessible-view-hint", "Accessible View, {0}", &[&hint])
         }
     }
 
@@ -922,7 +971,12 @@ impl Workbench {
         let toolbar_focused = self.accessibility.view.toolbar_focus.is_focused(window);
         let icon_color = self.color("icon.foreground");
         let focus_border = self.color("focusBorder");
-        let mut toolbar = div().id("accessible-view-toolbar").track_focus(&self.accessibility.view.toolbar_focus).flex().justify_end().flex_1().mr(px(4.)).role(Role::Toolbar).aria_label(if shown.help { "Accessibility Help" } else { "Accessible View" });
+        let toolbar_label = if shown.help {
+            localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleHelpToolbar"), "Accessibility Help").into_owned()
+        } else {
+            localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewToolbar"), "Accessible View").into_owned()
+        };
+        let mut toolbar = div().id("accessible-view-toolbar").track_focus(&self.accessibility.view.toolbar_focus).flex().justify_end().flex_1().mr(px(4.)).role(Role::Toolbar).aria_label(toolbar_label);
         for (index, action) in self.accessible_view_toolbar_actions(window).into_iter().enumerate() {
             let focused = toolbar_focused && index == shown.toolbar_index;
             toolbar = toolbar.child(
@@ -941,7 +995,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.run_accessible_view_toolbar_action(index, window, cx))),
             );
         }
-        let title_bar = div().h(px(TITLE_HEIGHT)).flex().items_center().rounded_t(px(5.)).child(div().w_full().py(px(3.)).flex().justify_center().overflow_hidden().child(if shown.help { "Accessibility Help" } else { "Accessible View" })).child(toolbar);
+        let title_bar = div().h(px(TITLE_HEIGHT)).flex().items_center().rounded_t(px(5.)).child(div().w_full().py(px(3.)).flex().justify_center().overflow_hidden().child(accessible_view_title(shown.help))).child(toolbar);
         let char_width = self.editors.viewport.char_width;
         let selection_color = self.color("editor.selectionBackground");
         let cursor_color = self.color("editorCursor.foreground");
@@ -1017,12 +1071,55 @@ impl Workbench {
     }
 }
 
+fn comments_accessibility_help() -> String {
+    localized_comment_help(super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP, &["introWidget", "commentCommands", "escape", "addCommentNoKb", "submitComment", "next", "previous"])
+}
+
+/// commentsAccessibility.ts CommentAccessibilityHelpNLS. The English lines in commenting_ranges
+/// already contain the complete keybinding token that the language pack expects as {0}.
+fn localized_comment_help<'a>(lines: impl IntoIterator<Item = &'a str>, keys: &[&str]) -> String {
+    lines.into_iter().zip(keys).map(|(line, key)| {
+        let key = format!("vs/workbench/contrib/comments/browser/commentsAccessibility#{key}");
+        match line.find("<keybinding:").and_then(|start| line[start..].split_inclusive('>').next()) {
+            Some(binding) => localize_args(&key, line, &[binding]),
+            None => localize_key(Some(&key), line).into_owned(),
+        }
+    }).collect::<Vec<_>>().join("\n")
+}
+
+fn accessible_view_title(help: bool) -> String {
+    if help {
+        localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#accessibility-help"), "Accessibility Help").into_owned()
+    } else {
+        localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#accessible-view"), "Accessible View").into_owned()
+    }
+}
+
+fn configure_binding_title(assigned: bool) -> String {
+    if assigned {
+        localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleViewActions#editor.action.accessibilityHelpConfigureAssignedKeybindings"), "Accessibility Help Configure Assigned Keybindings").into_owned()
+    } else {
+        localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleViewActions#editor.action.accessibilityHelpConfigureUnassignedKeybindings"), "Accessibility Help Configure Unassigned Keybindings").into_owned()
+    }
+}
+
+// accessibleView.ts hardcodes the fallback. Reuse the keybindings editor's action when translated.
+fn configure_binding_hint(assigned: bool) -> String {
+    let title = configure_binding_title(assigned);
+    let add = localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#addKeybindingLabel"), "");
+    if add.is_empty() {
+        format!("by assigning a keybinding to the command {title}.")
+    } else {
+        format!("({add}: {title})")
+    }
+}
+
 /// `withSeverityPrefix` of notification.ts.
 fn with_severity_prefix(label: &str, severity: Severity) -> String {
     match severity {
-        Severity::Error => format!("Error: {label}"),
-        Severity::Warning => format!("Warning: {label}"),
-        _ => format!("Info: {label}"),
+        Severity::Error => localize_args("vs/platform/notification/common/notification#severityPrefix.error", "Error: {0}", &[label]),
+        Severity::Warning => localize_args("vs/platform/notification/common/notification#severityPrefix.warning", "Warning: {0}", &[label]),
+        _ => localize_args("vs/platform/notification/common/notification#severityPrefix.info", "Info: {0}", &[label]),
     }
 }
 
@@ -1042,7 +1139,9 @@ fn resolve_keybindings(text: &str, aria_label: impl Fn(&str) -> Option<String>) 
                 assigned.push(command.to_owned());
             }
             None => {
-                resolved += " (unassigned keybinding)";
+                resolved += " (";
+                resolved += &localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditor#noKeybinding"), "unassigned keybinding");
+                resolved.push(')');
                 unassigned.push(command.to_owned());
             }
         }
@@ -1078,7 +1177,73 @@ fn selected_text(lines: &[String], selection: Selection) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
+
+    #[test]
+    fn polish_help_preserves_shortcuts_and_command_ids() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/comments/browser/commentsAccessibility": { "escape": "- Zamknij komentarz{0}." },
+            "vs/workbench/contrib/preferences/browser/keybindingsEditor": { "noKeybinding": "brak skrótu", "addKeybindingLabel": "Dodaj skrót" },
+            "vs/workbench/contrib/accessibility/browser/accessibleViewActions": { "editor.action.accessibilityHelpConfigureAssignedKeybindings": "Konfiguruj przypisane skróty" }
+        }));
+        let help = comments_accessibility_help();
+        let (text, unassigned, assigned) = resolve_keybindings(&help, |id| (id == "workbench.action.hideComment").then(|| "Escape".to_owned()));
+        assert!(text.contains("- Zamknij komentarz (Escape)."));
+        assert!(text.contains("(brak skrótu)"));
+        assert_eq!(assigned, ["workbench.action.hideComment"]);
+        assert!(unassigned.iter().any(|id| id == "editor.action.submitComment"));
+        assert_eq!(configure_binding_hint(true), "(Dodaj skrót: Konfiguruj przypisane skróty)");
+    }
+
+    #[gpui::test]
+    fn polish_notifications_and_help_use_provider_keys(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/platform/notification/common/notification": { "severityPrefix.warning": "Ostrzeżenie: {0}" },
+            "vs/workbench/browser/parts/notifications/notificationAccessibleView": { "notification.accessibleViewSrc": "Źródło: {1}. {0}" },
+            "vs/workbench/browser/parts/notifications/notificationsList": {
+                "notificationWithSourceAriaLabelHint": "{2}, powiadomienie od {1}: {0}",
+                "notificationAccessibleViewHintNoKb": "Otwórz widok"
+            },
+            "vs/workbench/contrib/accessibility/browser/accessibleView": {
+                "accessible-view": "Widok dostępny",
+                "accessible-view-hint": "Widok dostępny, {0}",
+                "ariaAccessibleViewActions": "Akcje (Shift+Tab).",
+                "accessibleViewNextPreviousHint": "Poprzednie{1}, następne{0}."
+            },
+            "vs/workbench/contrib/accessibility/browser/accessibleViewActions": { "editor.action.accessibleViewNext": "Pokaż następne" },
+            "vs/editor/common/standaloneStrings": { "auto_off": "Czytnik wyłączony.", "editableEditor": "Edytor kodu." },
+            "vs/workbench/contrib/terminalContrib/accessibility/browser/terminalAccessibilityHelp": {
+                "focusAccessibleTerminalView": "Otwórz terminal<keybinding:{0}>.",
+                "focusAfterRun": "Ustaw {0}."
+            }
+        }));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut notification = crate::notifications::Notification::new(Severity::Warning, "Disk {1}");
+            notification.source = Some("Tool {0}".into());
+            let key = workbench.notify(notification).unwrap();
+            let item = workbench.notifications.model.item(key).unwrap();
+            assert_eq!(workbench.notification_aria_label(item, window), "Ostrzeżenie: Otwórz widok, powiadomienie od Tool {0}: Disk {1}");
+            let provider = Provider::Notification(key);
+            workbench.show_accessible_view(provider, false, window, cx);
+            let shown = workbench.accessibility.view.shown.as_ref().unwrap();
+            assert_eq!(shown.lines, ["Ostrzeżenie: Źródło: Tool {0}. Disk {1}"]);
+            assert_eq!(accessible_view_title(false), "Widok dostępny");
+            assert_eq!(workbench.accessible_view_aria_label(shown), "Widok dostępny, Akcje (Shift+Tab).");
+            assert!(workbench.accessible_view_toolbar_actions(window).iter().any(|action| action.title == "Pokaż następne"));
+            assert!(workbench.accessible_view_help_dialog_content(provider).contains("Poprzednie<keybinding:editor.action.accessibleViewPrevious>, następne<keybinding:editor.action.accessibleViewNext>."));
+            assert!(workbench.screen_reader_mode_hint(Provider::Editor).starts_with("Czytnik wyłączony.\n"));
+            assert!(workbench.editor_accessibility_help().starts_with("Edytor kodu."));
+            let terminal = workbench.terminal_accessibility_help(0);
+            assert!(terminal.contains("Otwórz terminal<keybinding:workbench.action.terminal.focusAccessibleBuffer>."));
+            assert!(terminal.contains("Ustaw terminal.integrated.focusAfterRun."));
+        });
+    }
 
     #[test]
     fn keybindings_resolve_to_labels_or_unassigned() {
@@ -1126,6 +1291,10 @@ mod tests {
         assert!(help && view_focused);
         assert_eq!(lines[0], "The application is configured to never be optimized for usage with a Screen Reader.");
         assert_eq!(lines[2], "You are in a code editor.");
+        let repeat = lines.iter().find(|line| line.contains("each repeat restarts the second")).unwrap();
+        for shortcut in ["Ctrl+K Ctrl+arrow", "Cmd+K Cmd+arrow", "Ctrl+K arrow", "Cmd+K arrow"] {
+            assert!(repeat.contains(shortcut));
+        }
         let (go_to_symbol, alt) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("Shift+Command+O", "Option") } else { ("Control+Shift+O", "Alt") };
         assert!(lines.iter().any(|line| *line == format!("Go to Symbol ({go_to_symbol}) to quickly navigate between symbols in the current file.")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.contains("(unassigned keybinding)")));
@@ -1178,7 +1347,7 @@ mod tests {
         let help = |cx: &mut gpui::VisualTestContext, proposals: Value, focused: bool| {
             workbench.update_in(cx, |workbench, window, cx| {
                 workbench.extensions = vec![extension(proposals)];
-                let custom = CustomEditor { resource: json!({ "scheme": "file", "path": "/w/a.pdf" }), resolved: true, backup_id: None, navigation: Navigation::None, diff: None };
+                let custom = CustomEditor { resource: json!({ "scheme": "file", "path": "/w/a.pdf" }), resolved: true, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
                 let handle = workbench.add_custom_document_editor("test.pdfEditor", "a.pdf".into(), &Value::Null, false, Some(custom), false);
                 workbench.webview_panel_mut(&handle).unwrap().focused = focused;
                 drop(workbench.execute_command("editor.action.accessibilityHelp", Vec::new(), window, cx));

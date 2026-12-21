@@ -2,8 +2,8 @@
 
 use super::*;
 
-fn titles(value: &str, has_installed: bool) -> Vec<&'static str> {
-    visible_views(value, has_installed, true, false).iter().map(|view| view.title).collect()
+fn titles(value: &str, has_installed: bool) -> Vec<std::borrow::Cow<'static, str>> {
+    visible_views(value, has_installed, true, false).into_iter().map(|view| view.title).collect()
 }
 
 #[test]
@@ -28,14 +28,14 @@ fn searches_pick_their_views() {
     assert_eq!(titles("@builtin", true), ["Features", "Themes", "Programming Languages"]);
     assert_eq!(titles("@builtin json", true), ["Builtin"]);
     assert_eq!(titles("@recommended", true), ["Workspace Recommendations", "Other Recommendations"]);
-    assert_eq!(visible_views("@recommended", true, false, false).iter().map(|view| view.title).collect::<Vec<_>>(), ["Other Recommendations"]);
+    assert_eq!(visible_views("@recommended", true, false, false).into_iter().map(|view| view.title).collect::<Vec<_>>(), ["Other Recommendations"]);
     assert_eq!(titles("@restartrequired", true), ["Restart Required"]);
     assert_eq!(titles("@contribute:themes", true), ["Installed"]);
 }
 
 #[test]
 fn a_virtual_workspace_adds_its_unsupported_views() {
-    let titles = |virtual_workspace: bool| visible_views("@workspaceUnsupported", true, true, virtual_workspace).iter().map(|view| view.title).collect::<Vec<_>>();
+    let titles = |virtual_workspace: bool| visible_views("@workspaceUnsupported", true, true, virtual_workspace).into_iter().map(|view| view.title).collect::<Vec<_>>();
     assert_eq!(titles(false), ["Disabled in Restricted Mode", "Limited in Restricted Mode"]);
     assert_eq!(titles(true), ["Disabled in Restricted Mode", "Limited in Restricted Mode", "Disabled in Virtual Workspaces", "Limited in Virtual Workspaces"]);
     let view = visible_views("@workspaceUnsupported:virtualPartial", true, true, true).into_iter().find(|view| view.title == "Disabled in Virtual Workspaces").unwrap();

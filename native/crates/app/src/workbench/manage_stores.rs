@@ -4,6 +4,7 @@
 //! background, asks a name and confirms before the store joins the setting. The setting keeps only the user's
 //! difference from the product's stores, so a later product change still reaches the user.
 
+use crate::nls::localize_key;
 use exthost::stores::{Lock, Probe, SETTING, STORE_KEY, Store, Stores};
 use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
@@ -142,7 +143,7 @@ impl Workbench {
             1 => "1 extension of this profile installed from it stays installed and won't update.".to_owned(),
             count => format!("{count} extensions of this profile installed from it stay installed and won't update."),
         };
-        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &format!("Remove the store '{name}'?"), Some(&detail), &["Remove Store", "Cancel"], None, cx);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &format!("Remove the store '{name}'?"), Some(&detail), &["Remove Store", &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         cx.spawn(async move |workbench, cx| {
             if matches!(answer.await, Ok((0, _))) {
                 let _ = workbench.update(cx, |workbench, cx| workbench.write_stores_without(&id, cx));
@@ -251,7 +252,7 @@ impl Workbench {
     fn confirm_store(&mut self, store: Store, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("Extensions from '{}' run with your user rights. Only add stores you trust.", store.name);
         let detail = store.signing().is_none().then_some("This store does not sign its extensions: they install without a signature check, so a package changed on the way or on the store installs unnoticed.");
-        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, detail, &[ADD_STORE, "Cancel"], None, cx);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, detail, &[ADD_STORE, &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         cx.spawn(async move |workbench, cx| {
             if matches!(answer.await, Ok((0, _))) {
                 let _ = workbench.update(cx, |workbench, cx| {

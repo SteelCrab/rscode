@@ -3,6 +3,7 @@
 //! Changelog render the extension's markdown in a webview with the upstream document styles; the Details tab
 //! has the Installation, Marketplace, Categories and Resources side panel.
 
+use crate::nls::localize_key;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -170,13 +171,19 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The modal editor group (Settings UI, Profiles, Workspace Trust, etc.) draws over the editor grid, so an
+    /// extension editor's native webview must hide while the modal is open too.
+    fn extension_editor_webview_covered(&self) -> bool {
+        self.webview_covered() || self.modal_group_open()
+    }
+
     /// Runs each render: the active extension editor's markdown has its webview, the others none.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::webview::supported() {
+        if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        let covered = self.webview_covered();
+        let covered = self.extension_editor_webview_covered();
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
@@ -209,7 +216,7 @@ impl Workbench {
             webview.send("styles", theme_styles.clone());
             // allowScripts: WebKit runs no listener in a frame sandboxed without scripts, so the host page's link clicks
             // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
-            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
+            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Readme title"), "Readme") } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Changelog title"), "Changelog") }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
             editor.webview = Some((editor.tab, webview));
             editor.webview_at_start = true;
         }
@@ -266,7 +273,7 @@ impl Workbench {
     pub(super) fn extension_editor_name(&self, path: &Path) -> String {
         let editor = self.extension_editors.iter().find(|editor| editor.path == path);
         let name = editor.and_then(|editor| self.editor_extension(editor)).map(|extension| extension.display_name().to_owned());
-        format!("Extension: {}", name.unwrap_or_else(|| path.to_string_lossy().into_owned()))
+        crate::nls::localize_args("vs/workbench/contrib/extensions/common/extensionsInput#extensionsInputName", "Extension: {0}", &[&name.unwrap_or_else(|| path.to_string_lossy().into_owned())])
     }
 
     /// The body of an extension editor (extensionEditor.css `.extension-editor`).
@@ -275,16 +282,16 @@ impl Workbench {
         let Some(extension) = self.editor_extension(editor) else { return div().flex_1() };
         let manifest = extension.local.as_ref().map(|local| local.description.clone());
         let has_changelog = extension.local.as_ref().is_some_and(|local| local_markdown_path(&local.location, "changelog").is_some()) || extension.gallery.as_ref().is_some_and(|gallery| gallery.changelog.is_some());
-        let mut tabs = vec![(Tab::Details, "Details")];
+        let mut tabs = vec![(Tab::Details, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#details"), "Details"))];
         if manifest.is_some() || extension.gallery.as_ref().is_some_and(|gallery| gallery.manifest.is_some()) {
-            tabs.push((Tab::Features, "Features"));
+            tabs.push((Tab::Features, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#features"), "Features")));
         }
         if has_changelog {
-            tabs.push((Tab::Changelog, "Changelog"));
+            tabs.push((Tab::Changelog, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#changelog"), "Changelog")));
         }
         let content = match editor.tab {
             Tab::Details => self.extension_details(editor, &extension, cx),
-            Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
+            Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
             Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), window, cx),
         };
         // extensionEditor.ts `layoutPage`: past half of the page, the header scrolls away and the tabs fill the page.
@@ -394,7 +401,7 @@ impl Workbench {
                             .justify_center()
                             .when(checked, |checkbox| checkbox.child(self.icon("check", 16., 16., self.foreground_or("checkbox.foreground")))),
                     )
-                    .child("Auto Update")
+                    .child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableAutoUpdateLabel"), "Auto Update").into_owned())
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         drop(workbench.execute_command("workbench.extensions.action.toggleAutoUpdateForExtension", vec![json!(id)], window, cx));
                     })),
@@ -414,7 +421,7 @@ impl Workbench {
         }
         let mut title = div().flex().items_center().child(div().text_size(px(26.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(extension.display_name().to_owned()));
         if extension.is_builtin() {
-            title = title.child(div().ml(px(10.)).text_size(px(10.)).italic().child("Built-In"));
+            title = title.child(div().ml(px(10.)).text_size(px(10.)).italic().child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#builtin"), "Built-in").into_owned()));
         }
         // extensionEditor.ts `VersionWidget`: a `code.version` "pre-release" only for an installed pre-release.
         if extension.pre_release() {
@@ -433,16 +440,17 @@ impl Workbench {
     }
 
     /// The navbar: 36px, the tabs in panel title colors, the checked one underlined.
-    fn extension_navbar(&self, path: &Path, active: Tab, tabs: &[(Tab, &'static str)], cx: &mut Context<Self>) -> Div {
+    fn extension_navbar(&self, path: &Path, active: Tab, tabs: &[(Tab, std::borrow::Cow<'static, str>)], cx: &mut Context<Self>) -> Div {
         let mut navbar = div().h(px(37.)).flex_none().flex().pl(px(20.)).border_b_1().border_color(self.color("panelSection.border"));
-        for (tab, label) in tabs.iter().copied() {
+        for (tab, label) in tabs {
+            let tab = *tab;
             let checked = tab == active;
             let path = path.to_owned();
             let foreground = if checked { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
             let hover = self.foreground_or("panelTitle.activeForeground");
             navbar = navbar.child(
                 div()
-                    .id(label)
+                    .id(tab as usize)
                     .cursor_pointer()
                     .h_full()
                     .px(px(10.))
@@ -466,7 +474,7 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .flex()
-            .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(webview, &editor.readme, "No README available.")))
+            .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(webview, &editor.readme, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noReadme"), "No README available."))))
             .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(extension, cx)))
     }
 
@@ -476,7 +484,7 @@ impl Workbench {
             return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(no_content.to_owned()));
         }
         // `place` unhides the view: a covered one stays hidden.
-        let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
+        let view = webview.filter(|_| !self.extension_editor_webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
                 move |bounds, window, cx| {
@@ -494,55 +502,55 @@ impl Workbench {
     /// `AdditionalDetailsWidget`: Installation, Marketplace, Categories and Resources.
     fn additional_details(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let mut sections: Vec<Div> = Vec::new();
-        let rows = |title: &str, entries: Vec<(&str, String, bool)>| {
+        let rows = |title: &str, entries: Vec<(std::borrow::Cow<'static, str>, String, bool)>| {
             let mut info = div().flex().flex_col();
             for (index, (name, value, code)) in entries.into_iter().enumerate() {
                 let value = if code { div().font_family("Menlo").child(value) } else { div().child(value) };
                 info = info.child(
-                    div().text_size(px(11.7)).flex().gap(px(6.)).px(px(4.)).py(px(2.)).when(index % 2 == 0, |row| row.bg(gpui::rgba(0x8282820a))).child(div().w(gpui::relative(0.4)).overflow_hidden().text_ellipsis().child(name.to_owned())).child(div().flex_1().min_w_0().child(value)),
+                    div().text_size(px(11.7)).flex().gap(px(6.)).px(px(4.)).py(px(2.)).when(index % 2 == 0, |row| row.bg(gpui::rgba(0x8282820a))).child(div().w(gpui::relative(0.4)).overflow_hidden().text_ellipsis().child(name.into_owned())).child(div().flex_1().min_w_0().child(value)),
                 );
             }
             div().child(div().text_size(px(15.6)).pb(px(12.)).child(title.to_owned())).child(info)
         };
         if let Some(local) = &extension.local {
-            let mut entries = vec![("Identifier", local.id.clone(), true)];
+            let mut entries = vec![(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#id"), "Identifier"), local.id.clone(), true)];
             if !extension.is_builtin() {
-                entries.push(("Version", extension.version().to_owned(), true));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Version"), "Version"), extension.version().to_owned(), true));
             }
             if let Some(installed) = extension.installed_timestamp() {
-                entries.push(("Last Updated", from_now(installed as f64), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#last updated"), "Last Updated"), from_now(installed as f64), false));
             }
             let source = local.description["__metadata"]["source"].as_str().unwrap_or_default();
             if !extension.is_builtin() && source != "gallery" {
-                entries.push(("Source", if source == "vsix" { "VSIX".into() } else { "Local".into() }, false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#source"), "Source"), if source == "vsix" { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#vsix"), "VSIX").into() } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#other"), "Local").into() }, false));
             }
             if let Some(size) = local.description["__metadata"]["size"].as_u64() {
-                entries.push(("Size", format_size(size), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#size"), "Size"), format_size(size), false));
             }
             match self.stores.installed_store(local) {
                 exthost::stores::InstalledStore::None => {}
-                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store", store.name.clone(), false)),
-                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store", format!("{} (disabled)", store.name), false)),
-                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store", "removed".into(), false)),
+                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store".into(), store.name.clone(), false)),
+                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store".into(), format!("{} (disabled)", store.name), false)),
+                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store".into(), "removed".into(), false)),
             }
-            sections.push(rows("Installation", entries));
+            sections.push(rows(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Install Info"), "Installation"), entries));
         }
         if let Some(gallery) = &extension.gallery {
             let mut entries = Vec::new();
             if extension.local.is_none() {
-                entries.push(("Identifier", gallery.id.clone(), true));
-                entries.push(("Version", gallery.version.clone(), true));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#id"), "Identifier"), gallery.id.clone(), true));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Version"), "Version"), gallery.version.clone(), true));
                 if let Some(store) = self.stores.get(&gallery.store) {
-                    entries.push(("Store", store.name.clone(), false));
+                    entries.push(("Store".into(), store.name.clone(), false));
                 }
             }
             if let Some(published) = super::extensions_view::iso_millis(&gallery.release_date) {
-                entries.push(("Published", from_now(published), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#published"), "Published"), from_now(published), false));
             }
             if let Some(updated) = super::extensions_view::iso_millis(&gallery.last_updated) {
-                entries.push(("Last Released", from_now(updated), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#last released"), "Last Released"), from_now(updated), false));
             }
-            sections.push(rows("Marketplace", entries));
+            sections.push(rows(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Marketplace Info"), "Marketplace"), entries));
         }
         let categories = extension.categories();
         if !categories.is_empty() {
@@ -550,14 +558,13 @@ impl Workbench {
             for category in categories {
                 list = list.child(div().border_1().border_color(gpui::rgba(0x88888873)).px(px(4.)).py(px(2.)).rounded(px(2.)).text_size(px(11.7)).mr(px(6.)).mb(px(3.)).child(category));
             }
-            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Categories")).child(list));
+            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#categories"), "Categories").into_owned())).child(list));
         }
         let resources = extension.gallery.as_ref().map(gallery_resources).unwrap_or_default();
         if !resources.is_empty() {
             let link = self.color("textLink.foreground");
             let mut list = div().flex().flex_col();
-            for (label, uri) in resources {
-                let icon = if label == "Repository" { "repo" } else { "link-external" };
+            for (label, icon, uri) in resources {
                 list = list.child(
                     div()
                         .id(gpui::SharedString::from(format!("resource-{label}")))
@@ -567,11 +574,11 @@ impl Workbench {
                         .px(px(4.))
                         .py(px(2.))
                         .child(self.icon(icon, 16., 16., self.foreground_or("foreground")))
-                        .child(div().pl(px(4.)).text_color(link).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.to_owned()))
+                        .child(div().pl(px(4.)).text_color(link).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into_owned()))
                         .on_click(move |_, _, cx| cx.open_url(&uri)),
                 );
             }
-            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Resources")).child(list));
+            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#resources"), "Resources").into_owned())).child(list));
         }
         let count = sections.len();
         let mut content = div().id("additional-details").p(px(12.)).flex().flex_col();
@@ -584,13 +591,13 @@ impl Workbench {
 
     /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
     fn extension_features(&self, editor: &ExtensionEditor, extension: &Extension, manifest: Option<&Value>, window: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed.")) };
-        let features = extension_features::features(manifest, extension.running);
+        let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#noFeatures"), "No features contributed.").into_owned())) };
+        let mut features = extension_features::features(manifest, extension.running);
         if features.is_empty() {
-            return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed."));
+            return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#noFeatures"), "No features contributed.").into_owned()));
         }
         let selected = editor.feature.min(features.len() - 1);
-        let list_width = extension_features::features_list_width(features.iter().map(|(_, label)| *label), window);
+        let list_width = extension_features::features_list_width(features.iter().map(|(_, label)| label.as_ref()), window);
         let mut list = div().w(px(list_width)).flex_none().flex().flex_col().pt(px(8.));
         for (index, (_, label)) in features.iter().enumerate() {
             let path = editor.path.clone();
@@ -616,7 +623,7 @@ impl Workbench {
                     })),
             );
         }
-        let (id, label) = features[selected];
+        let (id, label) = features.swap_remove(selected);
         let content = match id {
             "runtimeStatus" => {
                 let id = &extension.identifier().id;
@@ -638,7 +645,7 @@ impl Workbench {
             },
         };
         let content = div().relative().debug_selector(|| "feature-content".into()).child(super::panel::size_tracker(editor.feature_content.clone())).child(content);
-        let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
+        let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.into_owned())).child(content);
         // extensionFeaturesTab.ts `ExtensionFeatureView`: the body in a DomScrollableElement with the default options.
         let detail = self.dom_scrollable("feature-detail", None, detail, cx).flex_1();
         div().flex_1().min_w_0().flex().child(list).child(detail)
@@ -743,10 +750,11 @@ fn format_size(size: u64) -> String {
     const KB: f64 = 1024.;
     let size = size as f64;
     match () {
-        _ if size < KB => format!("{size}B"),
-        _ if size < KB * KB => format!("{:.2}KB", size / KB),
-        _ if size < KB * KB * KB => format!("{:.2}MB", size / KB / KB),
-        _ => format!("{:.2}GB", size / KB / KB / KB),
+        _ if size < KB => crate::nls::localize_args("vs/platform/files/common/files#sizeB", "{0}B", &[&size.to_string()]),
+        _ if size < KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeKB", "{0}KB", &[&format!("{:.2}", size / KB)]),
+        _ if size < KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeMB", "{0}MB", &[&format!("{:.2}", size / KB / KB)]),
+        _ if size < KB * KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeTB", "{0}TB", &[&format!("{:.2}", size / KB / KB / KB / KB)]),
     }
 }
 
@@ -772,24 +780,52 @@ fn from_now_at(date_millis: f64, now: f64) -> String {
         _ if seconds < year => ((seconds / month).round(), "month"),
         _ => ((seconds / year).round(), "year"),
     };
-    let plural = if value == 1. { "" } else { "s" };
-    match future {
-        true => format!("in {value} {unit}{plural}"),
-        false => format!("{value} {unit}{plural} ago"),
-    }
+    let number = value.to_string();
+    let relative = match (unit, value == 1., future) {
+        ("second", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular.fullWord", "{0} second", &[&number]),
+        ("second", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular.ago.fullWord", "{0} second ago", &[&number]),
+        ("second", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural.fullWord", "{0} seconds", &[&number]),
+        ("second", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural.ago.fullWord", "{0} seconds ago", &[&number]),
+        ("minute", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular.fullWord", "{0} minute", &[&number]),
+        ("minute", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular.ago.fullWord", "{0} minute ago", &[&number]),
+        ("minute", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural.fullWord", "{0} minutes", &[&number]),
+        ("minute", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural.ago.fullWord", "{0} minutes ago", &[&number]),
+        ("hour", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular.fullWord", "{0} hour", &[&number]),
+        ("hour", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular.ago.fullWord", "{0} hour ago", &[&number]),
+        ("hour", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural.fullWord", "{0} hours", &[&number]),
+        ("hour", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural.ago.fullWord", "{0} hours ago", &[&number]),
+        ("day", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular", "{0} day", &[&number]),
+        ("day", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular.ago", "{0} day ago", &[&number]),
+        ("day", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural", "{0} days", &[&number]),
+        ("day", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural.ago", "{0} days ago", &[&number]),
+        ("week", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular.fullWord", "{0} week", &[&number]),
+        ("week", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular.ago.fullWord", "{0} week ago", &[&number]),
+        ("week", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural.fullWord", "{0} weeks", &[&number]),
+        ("week", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural.ago.fullWord", "{0} weeks ago", &[&number]),
+        ("month", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular.fullWord", "{0} month", &[&number]),
+        ("month", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular.ago.fullWord", "{0} month ago", &[&number]),
+        ("month", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural.fullWord", "{0} months", &[&number]),
+        ("month", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural.ago.fullWord", "{0} months ago", &[&number]),
+        ("year", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular.fullWord", "{0} year", &[&number]),
+        ("year", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular.ago.fullWord", "{0} year ago", &[&number]),
+        ("year", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural.fullWord", "{0} years", &[&number]),
+        ("year", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural.ago.fullWord", "{0} years ago", &[&number]),
+        _ => unreachable!(),
+    };
+    if future { crate::nls::localize_args("vs/base/common/date#date.fromNow.in", "in {0}", &[&relative]) } else { relative }
 }
 
 /// The Resources section of a gallery extension; Marketplace only when its store has a page for it.
-fn gallery_resources(gallery: &exthost::stores::GalleryExtension) -> Vec<(&'static str, String)> {
+fn gallery_resources(gallery: &exthost::stores::GalleryExtension) -> Vec<(std::borrow::Cow<'static, str>, &'static str, String)> {
     let mut resources = Vec::new();
     if let Some(repository) = &gallery.repository {
-        resources.push(("Repository", repository.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#repository"), "Repository"), "repo", repository.clone()));
     }
     if let Some(license) = &gallery.license {
-        resources.push(("License", license.uri.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#license"), "License"), "link-external", license.uri.clone()));
     }
     if !gallery.detail_link.is_empty() {
-        resources.push(("Marketplace", gallery.detail_link.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Marketplace"), "Marketplace"), "link-external", gallery.detail_link.clone()));
     }
     resources
 }
@@ -801,7 +837,7 @@ mod tests {
     #[test]
     fn the_marketplace_resource_needs_a_store_page() {
         let gallery = exthost::stores::GalleryExtension { repository: Some("https://github.com/pub/ext".into()), detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
-        let labels = |gallery: &exthost::stores::GalleryExtension| gallery_resources(gallery).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let labels = |gallery: &exthost::stores::GalleryExtension| gallery_resources(gallery).into_iter().map(|(label, _, _)| label).collect::<Vec<_>>();
         assert_eq!(labels(&gallery), ["Repository", "Marketplace"]);
         assert_eq!(labels(&exthost::stores::GalleryExtension { detail_link: String::new(), ..gallery }), ["Repository"]);
     }
@@ -812,6 +848,7 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(format_size(512), "512B");
         assert_eq!(format_size(2048), "2.00KB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024 * 1024), "3.00TB");
         let day = 86_400_000.;
         let now = 1_000_000_000_000.;
         assert_eq!(from_now_at(now - 5. * day, now), "5 days ago");
@@ -862,6 +899,45 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    #[gpui::test]
+    fn extension_editor_webview_is_covered_while_modal_settings_is_open(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let installed = exthost::scan::ScannedExtension {
+            id: "test.ext".into(),
+            location: app_root.join("extensions/theme-defaults"),
+            description: json!({ "name": "ext", "publisher": "test", "version": "1.0.0" }).into(),
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.extensions_viewlet.installed = vec![installed];
+            let extension = workbench.find_extension("test.ext").unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
+        let grid = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_settings_editor(None, None, window, cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.with_group(grid, |workbench| {
+                assert!(workbench.modal_group_open());
+                assert_eq!(workbench.editors.active().unwrap().document().scheme, EXTENSION_EDITOR_SCHEME);
+                workbench.update_extension_editor_webviews(window, cx);
+                assert!(workbench.extension_editor_webview_covered());
+            });
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.close_modal_group(window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
     }
 
     /// The Settings feature of Markdown Language Features in an editor 900px wide, the side bar hidden; with its count of features.

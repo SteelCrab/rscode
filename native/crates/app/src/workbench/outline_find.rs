@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui::{Context, Div, FocusHandle, Keystroke, Window};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::explorer_find::{TreeFindLook, label_matches};
@@ -207,7 +207,7 @@ impl Workbench {
             OutlineChildren::Elements => any_match(&outline.groups[0].children),
             OutlineChildren::Groups => outline.groups.iter().any(|group| query.matches(&group.label).is_some() || any_match(&group.children)),
         };
-        (!found).then(|| "No results found.".to_string())
+        (!found).then(|| crate::nls::localize_key(Some("vs/base/browser/ui/tree/abstractTree#not found"), "No results found.").into_owned())
     }
 
     pub(super) fn outline_find_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -220,7 +220,7 @@ impl Workbench {
 
     /// The list keys of the focused Outline tree (listService.ts `WorkbenchListFocusContextKey`, `listSupportsFind`,
     /// `treeFindOpen`); the find widget is inside the tree's element.
-    pub(super) fn outline_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn outline_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let find = &self.outline_pane.find;
         let find_focused = find.focus.is_focused(window);
         if !find_focused && !self.outline_pane.focus.is_focused(window) {

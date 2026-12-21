@@ -6,25 +6,25 @@ use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
 
 use super::Workbench;
 
-type Entry = (&'static str, &'static str, &'static str);
+type Entry = (&'static str, &'static str, &'static str, &'static str);
 
-/// editorGroupWatermark.ts: (label, command id, codicon).
-const SHOW_COMMANDS: Entry = ("Show All Commands", "workbench.action.showCommands", "list-selection");
-const OPEN_CHAT: Entry = ("Open Chat", "workbench.action.chat.open", "comment-discussion-sparkle");
+/// editorGroupWatermark.ts: (label, command id, codicon, localization key).
+const SHOW_COMMANDS: Entry = ("Show All Commands", "workbench.action.showCommands", "list-selection", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.showCommands");
+const OPEN_CHAT: Entry = ("Open Chat", "workbench.action.chat.open", "comment-discussion-sparkle", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.openChat");
 const EMPTY_WINDOW_ENTRIES: [Entry; 5] = [
     OPEN_CHAT,
     SHOW_COMMANDS,
-    ("Open Recent", "workbench.action.openRecent", "history"),
-    ("Open File or Folder", "workbench.action.files.openFileFolder", "folder-opened"),
-    ("New Untitled Text File", "workbench.action.files.newUntitledFile", "new-file"),
+    ("Open Recent", "workbench.action.openRecent", "history", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.openRecent"),
+    ("Open File or Folder", "workbench.action.files.openFileFolder", "folder-opened", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.openFileFolder"),
+    ("New Untitled Text File", "workbench.action.files.newUntitledFile", "new-file", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.newUntitledFile"),
 ];
 const WORKSPACE_ENTRIES: [Entry; 2] = [OPEN_CHAT, SHOW_COMMANDS];
 pub(super) const OTHER_ENTRIES: [Entry; 5] = [
-    ("Go to File", "workbench.action.quickOpen", "go-to-file"),
-    ("Find in Files", "workbench.action.findInFiles", "search"),
-    ("Start Debugging", "workbench.action.debug.start", "run"),
-    ("Toggle Terminal", "workbench.action.terminal.toggleTerminal", "terminal"),
-    ("Open Settings", "workbench.action.openSettings", "settings"),
+    ("Go to File", "workbench.action.quickOpen", "go-to-file", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.quickAccess"),
+    ("Find in Files", "workbench.action.findInFiles", "search", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.findInFiles"),
+    ("Start Debugging", "workbench.action.debug.start", "run", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.startDebugging"),
+    ("Toggle Terminal", "workbench.action.terminal.toggleTerminal", "terminal", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.toggleTerminal"),
+    ("Open Settings", "workbench.action.openSettings", "settings", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.openSettings"),
 ];
 const MINIMUM_ENTRIES: usize = 3;
 
@@ -39,7 +39,7 @@ impl Workbench {
         let description = self.color("descriptionForeground");
         let hover = self.color("toolbar.hoverBackground");
         let mut shortcuts = div().w_full().flex().flex_col();
-        for (label, command, icon) in self.watermark_entries(group) {
+        for (label, command, icon, key) in self.watermark_entries(group) {
             let Some(keybinding) = self.keybindings.resolver.lookup_primary_keybinding(command, &context) else { continue };
             let mut caps = div().flex().items_center().mx(px(-2.)).text_color(foreground);
             for chord in &keybinding.keybinding {
@@ -57,7 +57,7 @@ impl Workbench {
                     .cursor_pointer()
                     .hover(|entry| entry.bg(hover))
                     .child(self.icon(icon, 16., 16., description))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(foreground).child(label))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(foreground).child(crate::nls::localize_key(Some(key), label).into_owned()))
                     .child(caps)
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, vec![], window, cx)))),
             );

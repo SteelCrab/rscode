@@ -20,7 +20,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 use linux::Native;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, View, dispatch_page_keystroke, gpui_x_window, page_takes_keystroke, pump_gtk, place, supported};
+pub use linux::{ClipView, Retained, View, gpui_x_window, page_takes_keystroke, pump_gtk, place, supported};
 #[cfg(all(target_os = "linux", test))]
 pub use linux::set_test_keyboard_window;
 #[cfg(target_os = "macos")]
@@ -34,10 +34,16 @@ use windows::Native;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
 
+thread_local! {
+    /// Set during `did-keydown` dispatch. A forwarded key cannot repeat a chord or go back to the page on Linux.
+    pub(crate) static PAGE_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A key the host page left unhandled (`did-keydown`), dispatched in GPUI.
-#[cfg(not(target_os = "linux"))]
 pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keystroke, cx: &mut gpui::App) {
+    let previous = PAGE_KEY.replace(true);
     window.dispatch_keystroke(keystroke, cx);
+    PAGE_KEY.set(previous);
 }
 
 /// Whether a webview's page takes `keystroke` on its way into GPUI, to hand it back as `did-keydown` (linux.rs). A
@@ -223,7 +229,14 @@ impl Webview {
     /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
     pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
         self.native.take_keyboard();
-        self.native.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
+        let labels = json!({
+            "placeholder": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#placeholder.find"), "Find"),
+            "find": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.find"), "Find"),
+            "previous": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.previousMatchButton"), "Previous Match"),
+            "next": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.nextMatchButton"), "Next Match"),
+            "close": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.closeButton"), "Close"),
+        });
+        self.native.evaluate(&format!("({FIND_SCRIPT})({styles}, {}, {labels}).show()", json!(icons)));
     }
 
     pub fn hide_find(&self) {
@@ -645,7 +658,7 @@ const SIZES: [(&str, &str); 49] = [
 /// `webview-ready` with its port. The port's messages then reach the native handler as JSON.
 /// Extension messages travel as extHostWebviewMessaging.ts serializes them: JSON text with
 /// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64. `edit_context.js` adds the
-/// EditContext WebKit lacks to the extension frames.
+/// EditContext WebKit lacks to the extension frames, and Chromium's `isComposing` on an IME commit's keydown.
 const BRIDGE_SCRIPT: &str = concat!(
     r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
@@ -740,7 +753,7 @@ const RESTORE_SELECTION_SCRIPT: &str = r#"(() => {
 /// input box styles of defaultInputBoxStyles. Electron's `findInFrame` becomes the content window's `find`, which
 /// selects the match instead of highlighting every one. Called with the theme data and the three icons; answers
 /// `globalThis.__vscodeFind`, made once per host page.
-const FIND_SCRIPT: &str = r#"(theme, icons) => {
+const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
   const setTheme = element => {
     for (const [variable, value] of Object.entries(theme.styles)) {
       element.style.setProperty(`--${variable}`, value);
@@ -781,8 +794,8 @@ const FIND_SCRIPT: &str = r#"(theme, icons) => {
   const inputBox = element('div', 'monaco-inputbox');
   const ibwrapper = element('div', 'ibwrapper');
   const input = element('input', 'input');
-  input.placeholder = 'Find';
-  input.setAttribute('aria-label', 'Find');
+  input.placeholder = labels.placeholder;
+  input.setAttribute('aria-label', labels.find);
   input.spellcheck = false;
   ibwrapper.appendChild(input);
   inputBox.appendChild(ibwrapper);
@@ -844,9 +857,9 @@ const FIND_SCRIPT: &str = r#"(theme, icons) => {
       search(previous);
     },
   };
-  const prev = button('Previous Match', icons[0], () => search(true));
-  const next = button('Next Match', icons[1], () => search(false));
-  button('Close', icons[2], () => find.hide());
+  const prev = button(labels.previous, icons[0], () => search(true));
+  const next = button(labels.next, icons[1], () => search(false));
+  button(labels.close, icons[2], () => find.hide());
   updateButtons(false);
   wrapper.appendChild(part);
   document.body.appendChild(wrapper);
@@ -984,5 +997,32 @@ mod tests {
         assert_eq!(css_color(gpui::Rgba { r: 1., g: 0., b: 0.5, a: 1. }), "#ff0080");
         assert_eq!(css_color(gpui::Rgba { r: 1., g: 1., b: 1., a: 0.333 }), "rgba(255, 255, 255, 0.33)");
         assert_eq!(font_ligatures(&json!(false)), "\"liga\" off, \"calt\" off");
+    }
+
+    /// themeing.test.ts "Webview find colors" (1.151.0, #352678): both high contrast themes export the find match
+    /// backgrounds and foregrounds, and a customization wins.
+    #[test]
+    fn high_contrast_themes_export_the_find_colors_and_respect_customizations() {
+        let folder = std::path::Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults");
+        let extension = exthost::scan::scan_extension(&folder, true).unwrap();
+        let keys = ["findMatchBackground", "findMatchForeground", "findMatchHighlightBackground", "findMatchHighlightForeground"];
+        for id in ["Default High Contrast", "Default High Contrast Light"] {
+            let mut theme = crate::theme::load_theme(std::slice::from_ref(&extension), id).unwrap();
+            let styles = |theme: &Theme| theme_data(theme, id, &json!({}), false, false)["styles"].clone();
+            let defaults = styles(&theme);
+            assert!(keys.iter().all(|key| defaults[format!("vscode-editor-{key}")].is_string()), "{id}: {defaults}");
+            theme.set_customizations(
+                &json!({
+                    "editor.findMatchBackground": "#123456",
+                    "editor.findMatchForeground": "#ffffff",
+                    "editor.findMatchHighlightBackground": "#23456780",
+                    "editor.findMatchHighlightForeground": "#eeeeee",
+                }),
+                &json!({}),
+            );
+            let customized = styles(&theme);
+            let values: Vec<_> = keys.iter().map(|key| customized[format!("vscode-editor-{key}")].as_str().unwrap().to_owned()).collect();
+            assert_eq!(values, ["#123456", "#ffffff", "rgba(35, 69, 103, 0.5)", "#eeeeee"], "{id}");
+        }
     }
 }

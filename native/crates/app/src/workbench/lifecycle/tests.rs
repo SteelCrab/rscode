@@ -222,3 +222,91 @@ fn a_remote_windows_state_keeps_its_authority(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn pending_close(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext, PathBuf) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        drop(workbench.close_editors(vec![0], window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    (workbench, cx, dir)
+}
+
+#[gpui::test]
+fn answering_a_close_prompt_after_the_tab_is_gone_leaves_its_replacement_open(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = pending_close(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.close(0);
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save for a.txt
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
+#[gpui::test]
+fn save_on_close_follows_a_tab_moved_while_the_prompt_is_open(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = pending_close(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        workbench.editors.move_editor(0, 1);
+        workbench.close_custom_dialog(0, cx); // Save a.txt at its new index
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
+#[gpui::test]
+fn localized_dialogs_keep_button_indices_and_user_text(cx: &mut TestAppContext) {
+    use crate::workbench::opener::{OpenOptions, Target};
+
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = false);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/url/browser/trustedDomainsValidator": {
+            "openExternalLinkAt": "Czy {0} ma otworzyć stronę?", "open": "&&Otwórz", "copy": "&&Kopiuj", "configureTrustedDomains": "Zaufane domeny"
+        },
+        "vs/platform/dialogs/common/dialogs": {"cancelButton": "Anuluj"},
+        "vs/workbench/services/dialogs/browser/abstractFileDialogService": {
+            "saveChangesMessage": "Zapisać zmiany w {0}?", "save": "&&Zapisz", "dontSave": "Nie zapisuj"
+        }
+    }));
+    let url = "https://example.com/a%20b?q={0}&n={1}#test";
+    let mut opened = workbench.update_in(cx, |workbench, window, cx| workbench.open_link(Target::Text(url.into()), OpenOptions::default(), window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        let dialog = &workbench.dialogs[0].dialog;
+        assert_eq!(dialog.message, format!("Czy {} ma otworzyć stronę?", crate::product::name_long()));
+        assert_eq!(dialog.detail.as_deref(), Some(url));
+        assert_eq!(dialog.buttons.iter().map(|b| b.shown_label()).collect::<Vec<_>>(), ["Otwórz", "Kopiuj", "Zaufane domeny", "Anuluj"]);
+        assert_eq!(dialog.cancel, Some(3));
+        workbench.close_custom_dialog(3, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(opened.try_recv().unwrap(), Some(Ok(json!(false))));
+    for (button, expected) in [ConfirmResult::Save, ConfirmResult::DontSave, ConfirmResult::Cancel].into_iter().enumerate() {
+        let mut answer = workbench.update_in(cx, |workbench, window, cx| workbench.show_save_confirm(&["{0}.txt".into()], window, cx));
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            let dialog = &workbench.dialogs[0].dialog;
+            assert_eq!(dialog.message, "Zapisać zmiany w {0}.txt?");
+            assert_eq!(dialog.detail.as_deref(), Some("Your changes will be lost if you don't save them."));
+            assert_eq!(dialog.buttons.iter().map(|b| b.shown_label()).collect::<Vec<_>>(), ["Zapisz", "Nie zapisuj", "Anuluj"]);
+            assert_eq!(dialog.cancel, Some(2));
+            workbench.close_custom_dialog(button, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), Some(expected));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -255,7 +255,7 @@ impl Workbench {
     }
 
     /// `commentsFilterFocus` (the filter widget's `focusContextKey`) and the history input's keys.
-    pub(super) fn comments_filter_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn comments_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let focused = self.comments.view.filter_focus.is_focused(window);
         context.insert("commentsFilterFocus".into(), json!(focused));
         if focused {
@@ -297,9 +297,9 @@ impl Workbench {
                 container: COMMENTS_VIEW_ID,
                 input: InputId::CommentsFilter,
                 focused: view.filter_focus.is_focused(window),
-                placeholder: "Filter (e.g. text, author)",
+                placeholder: &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsView#comments.filter.placeholder"), "Filter (e.g. text, author)"),
                 more_filters_checked: !view.filters.show_resolved || !view.filters.show_unresolved,
-                badge: (total != shown && total != 0).then(|| format!("Showing {shown} of {total}")),
+                badge: (total != shown && total != 0).then(|| crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsView#showing filtered results", "Showing {0} of {1}", &[&shown.to_string(), &total.to_string()])),
                 menu_bounds: view.menu_bounds.clone(),
                 show_menu: Some(Workbench::show_comments_filter_menu),
             },
@@ -311,12 +311,12 @@ impl Workbench {
     fn show_comments_filter_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let view = &self.comments.view;
         let item = |name: &str, title: &str, checked: bool| MenuAction::Command { id: format!("workbench.actions.{COMMENTS_VIEW_ID}.{name}"), title: title.into(), enabled: true, checked, alt: None };
-        let sort = vec![item("toggleSortByResource", "Position in File", !view.filters.sort_by_updated), item("toggleSortByUpdatedAt", "Updated Time", view.filters.sort_by_updated)];
+        let sort = vec![item("toggleSortByResource", &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsViewActions#sorting by position in file"), "Position in File"), !view.filters.sort_by_updated), item("toggleSortByUpdatedAt", &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsViewActions#sorting by updated at"), "Updated Time"), view.filters.sort_by_updated)];
         let actions = vec![
-            item("toggleUnResolvedComments", "Show Unresolved", view.filters.show_unresolved),
-            item("toggleResolvedComments", "Show Resolved", view.filters.show_resolved),
+            item("toggleUnResolvedComments", &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsViewActions#unresolved"), "Show Unresolved"), view.filters.show_unresolved),
+            item("toggleResolvedComments", &crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsViewActions#resolved"), "Show Resolved"), view.filters.show_resolved),
             MenuAction::Separator,
-            MenuAction::Submenu { title: "Sort By".into(), actions: sort, checked: false },
+            MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsViewActions#comment sorts"), "Sort By").into_owned(), actions: sort, checked: false },
         ];
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
@@ -413,11 +413,9 @@ impl Workbench {
             .flex()
             .flex_col()
             .text_size(px(13.));
-        if resources.is_empty() {
-            let message = match self.comments.controllers.iter().any(|controller| controller.threads.iter().any(|thread| !thread.comments.is_empty())) {
-                true => "No comments match the provided filter.",
-                false => "There are no comments in this workspace yet.",
-            };
+        // commentsView.ts renderMessage: hide the empty-workspace message while a filter hides existing threads.
+        if resources.is_empty() && !self.comments.controllers.iter().any(|controller| controller.threads.iter().any(|thread| !thread.comments.is_empty())) {
+            let message = crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsModel#noComments"), "There are no comments in this workspace yet.").into_owned();
             let message = div().pl(px(20.)).line_height(px(22.)).child(message);
             return div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("comments-tree", None, list.child(message), cx).flex_1());
         }
@@ -520,8 +518,8 @@ impl Workbench {
         };
         let now = chrono::Utc::now().timestamp_millis();
         let range = thread.range.as_ref().map(|range| match (range["startLineNumber"].as_u64(), range["endLineNumber"].as_u64()) {
-            (Some(start), Some(end)) if start != end => format!("[Ln {start}-{end}]"),
-            (start, _) => format!("[Ln {}]", start.unwrap_or(1)),
+            (Some(start), Some(end)) if start != end => crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsTreeViewer#commentRange", "[Ln {0}-{1}]", &[&start.to_string(), &end.to_string()]),
+            (start, _) => crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsTreeViewer#commentLine", "[Ln {0}]", &[&start.unwrap_or(1).to_string()]),
         });
         let first_line = div()
             .debug_selector(|| "comments-thread-line".into())
@@ -538,10 +536,7 @@ impl Workbench {
             .child(actions);
         let replies = (thread.comments.len() > 1).then(|| {
             let last = &thread.comments[thread.comments.len() - 1];
-            let count = match thread.comments.len() {
-                2 => "1 reply".to_owned(),
-                count => format!("{} replies", count - 1),
-            };
+            let count = reply_count(thread.comments.len() - 1);
             div()
                 .h(px(ROW_HEIGHT))
                 .flex()
@@ -550,7 +545,7 @@ impl Workbench {
                 .mr(px(5.))
                 .child(self.icon("indent", 16., 16., foreground).mr(px(5.)))
                 .child(div().flex_none().pr(px(5.)).child(count))
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().pr(px(5.)).text_size(px(11.7)).opacity(0.8).child(format!("Last reply from {}", last["userName"].as_str().unwrap_or_default())))
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().pr(px(5.)).text_size(px(11.7)).opacity(0.8).child(crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsTreeViewer#lastReplyFrom", "Last reply from {0}", &[last["userName"].as_str().unwrap_or_default()])))
                 .child(div().flex_none().pr(px(5.)).opacity(0.8).child("\u{b7}"))
                 .children(timestamp(last, now).map(|time| div().text_size(px(11.7)).opacity(0.8).child(time)))
         });
@@ -568,7 +563,7 @@ impl Workbench {
 
     /// `CommentsMenus.getActions`: the view's context overlaid with the thread's controller, resource scheme, context
     /// value and `canReply`.
-    fn comments_view_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> HashMap<String, Value> {
+    fn comments_view_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         let owner = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).map(|owner| owner.id.clone());
         context.insert("commentController".into(), json!(owner));
@@ -583,13 +578,13 @@ impl Workbench {
     fn comments_view_thread_menus(&self) -> Vec<MenuItem> {
         let mut items: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::CommentsViewThreadActions).cloned().collect();
         let reply = Entry::Command { id: "comments.reply".into(), precondition: Expr::deserialize("canReply == true"), toggled: None, alt: None };
-        items.push(MenuItem { menu: MenuId::CommentsViewThreadActions, entry: reply, title: "Reply".into(), group: String::new(), order: 100., when: None });
+        items.push(MenuItem { menu: MenuId::CommentsViewThreadActions, entry: reply, title: crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/comments.contribution#reply"), "Reply").into_owned(), group: String::new(), order: 100., when: None });
         items
     }
 
     /// `commentsOnContextMenu`: focuses the thread's row and shows the menu but its inline group.
-    pub(super) fn comments_thread_menu_actions(&self, controller: u64, thread: u64, window: &Window) -> (Vec<MenuAction>, HashMap<String, Value>) {
-        let Some(state) = self.comment_thread(controller, thread) else { return (Vec::new(), HashMap::new()) };
+    pub(super) fn comments_thread_menu_actions(&self, controller: u64, thread: u64, window: &Window) -> (Vec<MenuAction>, crate::contextkey::KeyContext) {
+        let Some(state) = self.comment_thread(controller, thread) else { return (Vec::new(), Default::default()) };
         let context = self.comments_view_thread_context(controller, state, window);
         (menu_group_actions(&self.comments_view_thread_menus(), MenuId::CommentsViewThreadActions, &context, |group| group != "inline"), context)
     }
@@ -694,6 +689,10 @@ mod tests {
         assert_eq!(preview("---\n\n# **Bold** title\n\nmore"), "Bold title");
         assert_eq!(preview("Some `code` and [a link](https://example.com)\n\n- item"), "Some code and a link");
         assert_eq!(preview("See ![the chart](chart.png) and ![](x.png)"), "See Image: the chart and Image");
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/comments/browser/commentsTreeViewer": { "imageWithLabel": "Bild: {0}", "image": "Bild" },
+        }));
+        assert_eq!(preview("See ![the chart](chart.png) and ![](x.png)"), "See Bild: the chart and Bild");
     }
 
     /// commentsTreeViewer.ts `commentsOnContextMenu`: a thread's menu has the built-in Reply, enabled while the thread
@@ -778,4 +777,20 @@ mod tests {
         assert!(!filters("!cid", true).thread_visible(&resolved, false));
         assert!(filters(" ! ann ", true).thread_visible(&resolved, false));
     }
+}
+
+fn reply_count(replies: usize) -> String {
+    match replies {
+        1 => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsTreeViewer#commentsCountReply"), "1 reply").into_owned(),
+        count => crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsTreeViewer#commentsCountReplies", "{0} replies", &[&count.to_string()]),
+    }
+}
+
+#[test]
+fn localized_reply_count_uses_separate_singular_and_plural_keys() {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/workbench/contrib/comments/browser/commentsTreeViewer": {
+        "commentsCountReply": "Jedna odpowiedź", "commentsCountReplies": "Odpowiedzi: {0}"
+    }}));
+    assert_eq!(reply_count(1), "Jedna odpowiedź");
+    assert_eq!(reply_count(3), "Odpowiedzi: 3");
 }

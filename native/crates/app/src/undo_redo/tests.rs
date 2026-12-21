@@ -331,3 +331,17 @@ fn a_failed_element_drops_its_stacks() {
     assert!(!service.has_elements("a") && !service.has_elements("b"));
     assert!(service.elements.is_empty());
 }
+
+#[test]
+fn localized_undo_warning_preserves_file_names_and_operation_labels() {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/platform/undoRedo/common/undoRedoService": {
+        "cannotWorkspaceUndoDueToChanges": "Zmieniono {1}. Nie można cofnąć operacji {0}.",
+        "externalRemoval": "Zamknięto {0}.",
+    }}));
+    let mut service = UndoRedoService::default();
+    service.push("edit {1}".into(), resources(&["a", "b{0}"]), 0, 0, false, element("edit"));
+    service.push("typing".into(), resources(&["b{0}"]), 0, 0, false, element("typing"));
+    let _ = undo(&mut service, "a");
+    assert_eq!(service.warnings, ["Zmieniono b{0}. Nie można cofnąć operacji edit {1}."]);
+    assert_eq!(removed_message(&[("a".into(), "x{0}".into(), RemovedResourceReason::ExternalRemoval)]), "Zamknięto x{0}.");
+}

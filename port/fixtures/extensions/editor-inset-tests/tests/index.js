@@ -1,5 +1,5 @@
 // Editor inset checks (the proposed `editorInsets` API, mainThreadCodeInsets.ts) run by
-// `FIXTURE=editor-inset-tests port/tools/webview-check`.
+// `FIXTURE=editor-inset-tests port/tools/extensions/webview-check`.
 const assert = require('assert');
 const vscode = require('vscode');
 

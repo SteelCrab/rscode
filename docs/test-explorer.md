@@ -58,7 +58,7 @@ Coverage in the editor goes the other way round: `app/src/workbench/coverage_dec
 
 ## Check a change
 
-- `port/tools/cargo-test -p app testing::` runs the collection, state and profile tests.
-- `port/tools/cargo-test -p app testing_coverage` runs upstream's testCoverage.test.ts and codeCoverageDecorations.test.ts cases and the coverage view tests.
-- `port/tools/cargo-test -p app testing_service`, `testing_view`, `testing_results` or `testing_profiles` runs one view's tests in a test window.
-- `port/tools/studio --lane 'FOLDER=port/fixtures/debug-node FILE=math.test.js ARGS=--extensionDevelopmentPath=port/fixtures/extensions/tests-provider port/tools/ui-pair /tmp/out port/fixtures/ui-pair/m16/inline-coverage.json'` compares coverage in the editor against the reference app. The controller in these runs is the fixture extension `port/fixtures/extensions/tests-provider`, which `ARGS` loads in both apps.
+- `port/tools/checks/cargo-test -p app testing::` runs the collection, state and profile tests.
+- `port/tools/checks/cargo-test -p app testing_coverage` runs upstream's testCoverage.test.ts and codeCoverageDecorations.test.ts cases and the coverage view tests.
+- `port/tools/checks/cargo-test -p app testing_service`, `testing_view`, `testing_results` or `testing_profiles` runs one view's tests in a test window.
+- `port/tools/infra/studio --lane 'FOLDER=port/fixtures/debug-node FILE=math.test.js ARGS=--extensionDevelopmentPath=port/fixtures/extensions/tests-provider port/tools/ui/ui-pair /tmp/out port/fixtures/ui-pair/m16/inline-coverage.json'` compares coverage in the editor against the reference app. The controller in these runs is the fixture extension `port/fixtures/extensions/tests-provider`, which `ARGS` loads in both apps.

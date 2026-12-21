@@ -167,15 +167,10 @@ impl OpenEditor {
             if selection.start().line < end_line && selection.end().column == 0 {
                 end_line -= 1;
             }
-            let mut start = Position::new(selection.start().line, 0);
+            let start = Position::new(selection.start().line, 0);
             let mut end = Position::new(end_line, cursor::line_len(lines, end_line));
-            if end_line == lines.len() - 1 && lines[end_line].is_empty() {
-                let above = end_line.checked_sub(1)?;
-                end = Position::new(above, cursor::line_len(lines, above));
-            }
-            // `Range` keeps its start before its end.
-            if end < start {
-                (start, end) = (end, start);
+            if end_line == lines.len() - 1 && start.line < end_line && lines[end_line].is_empty() {
+                end = Position::new(end_line - 1, cursor::line_len(lines, end_line - 1));
             }
             let reversed: Vec<&str> = lines[start.line..=end.line].iter().rev().map(String::as_str).collect();
             edits.push((start, end, reversed.join("\n"), false));

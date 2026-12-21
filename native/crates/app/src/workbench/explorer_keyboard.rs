@@ -138,15 +138,9 @@ impl Workbench {
                     (Some(index), true) => (index + 1).min(last),
                     (Some(index), false) => index.saturating_sub(1),
                 };
-                // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
                 if focus != Some(next) {
-                    let mut selected = tree.selected.clone();
-                    match selected.contains(&paths[next]) {
-                        true => selected.retain(|path| Some(path) != focus.map(|index| &paths[index])),
-                        false => selected.push(paths[next].clone()),
-                    }
+                    crate::list_tree::expand_multi_selection(&mut tree.selected, focus.map(|index| &paths[index]), &paths[next]);
                     tree.focused = Some(paths[next].clone());
-                    tree.selected = selected;
                 }
                 self.reveal_explorer_focus(false);
                 cx.notify();

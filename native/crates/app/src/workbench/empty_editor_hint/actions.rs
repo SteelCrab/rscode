@@ -114,13 +114,13 @@ impl Workbench {
         };
         let last_editor = self.profile_storage.lock().unwrap().get(LAST_UNTITLED_EDITOR).map(str::to_owned);
         let primary = other_editors.iter().find(|(id, _)| Some(id) == last_editor.as_ref()).or_else(|| other_editors.iter().find(|(id, _)| id == MARKDOWN_EDITOR));
-        let select_language = Entry { label: "Select a Language".into(), icon: "json", keybinding_command: Some(CHANGE_LANGUAGE), run: Run::SelectLanguage, editor_picker: false };
+        let select_language = Entry { label: crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.selectLanguage"), "Select a Language").into_owned(), icon: "json", keybinding_command: Some(CHANGE_LANGUAGE), run: Run::SelectLanguage, editor_picker: false };
         let open = match primary {
             Some((id, label)) => {
                 let icon = if id == MARKDOWN_EDITOR { "markdown" } else { "files" };
-                Entry { label: format!("Open in {label}"), icon, keybinding_command: None, run: Run::ReopenWith(id.clone()), editor_picker: true }
+                Entry { label: crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.openInEditor", "Open in {0}", &[&label]), icon, keybinding_command: None, run: Run::ReopenWith(id.clone()), editor_picker: true }
             }
-            None => Entry { label: "Open With Another Editor...".into(), icon: "files", keybinding_command: None, run: Run::ShowEditorPicker, editor_picker: false },
+            None => Entry { label: crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.openWith"), "Open With Another Editor...").into_owned(), icon: "files", keybinding_command: None, run: Run::ShowEditorPicker, editor_picker: false },
         };
         vec![vec![select_language], vec![open]]
     }
@@ -188,11 +188,11 @@ impl Workbench {
         for entry in self.empty_editor_hint_entry_groups(editor).into_iter().flatten() {
             let keybinding = entry.keybinding_command.and_then(|command| self.keybindings.resolver.lookup_primary_keybinding(command, &context));
             labels.push(match keybinding {
-                Some(item) => format!("{} ({})", entry.label, crate::keybindings::aria_label(&item.keybinding)),
+                Some(item) => crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.entryAriaLabel", "{0} ({1})", &[&entry.label, &crate::keybindings::aria_label(&item.keybinding)]),
                 None => entry.label,
             });
         }
-        format!("Empty editor actions: {}. Start typing to dismiss. Toggle {VERBOSITY_SETTING} in settings to disable this hint.", labels.join(", "))
+        crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.hintAriaLabel", "Empty editor actions: {0}. Start typing to dismiss. Toggle {1} in settings to disable this hint.", &[&labels.join(", "), VERBOSITY_SETTING])
     }
 
     /// `EmptyEditorHintActionsWidget`: centered over the editor (without its vertical scrollbar) at `top`.
@@ -210,7 +210,7 @@ impl Workbench {
             }
         }
         // `_createFooterLink` (1.150.0, #351642): "dismiss" in "Start typing to dismiss" replaces the close button.
-        let link = |id: &'static str, label: &'static str, hover_text: &'static str| {
+        let link = |id: &'static str, label: String, hover_text: String| {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
@@ -219,15 +219,17 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(|link| link.underline())
                 .child(label)
-                .child(self.hover_target(format!("{id}-hover"), HoverContent::Text(hover_text.into()), HoverOptions::element()))
+                .child(self.hover_target(format!("{id}-hover"), HoverContent::Text(hover_text), HoverOptions::element()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        let dismiss = link("empty-editor-hint-actions-dismiss", "dismiss", "Hide for this editor").on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.close_empty_editor_hint(window, cx)));
-        let dont_show = link("empty-editor-hint-actions-dont-show", "Don't Show Again", "Disable the empty editor hint").on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+        let dismiss = link("empty-editor-hint-actions-dismiss", crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.dismiss"), "dismiss").into_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.dismissHover"), "Hide for this editor").into_owned()).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.close_empty_editor_hint(window, cx)));
+        let dont_show = link("empty-editor-hint-actions-dont-show", crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.dontShowAgain"), "Don't Show Again").into_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.dontShowAgainHover"), "Disable the empty editor hint").into_owned()).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
             window.focus(&workbench.editor_focus, cx);
             workbench.update_setting(SETTING, json!("hidden"));
             cx.notify();
         }));
+        let start = crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/emptyTextEditorHint/emptyEditorHintActions#emptyEditorHintActions.startTypingToDismiss"), "Start typing to {0}");
+        let (before, after) = start.split_once("{0}").unwrap_or(("Start typing to ", ""));
         let footer = div()
             .id("empty-editor-hint-actions-footer")
             .flex()
@@ -238,7 +240,7 @@ impl Workbench {
             .text_color(description)
             .opacity(0.6)
             .hover(|footer| footer.opacity(1.))
-            .child(div().flex().child("Start typing to\u{a0}").child(dismiss))
+            .child(div().flex().child(before.replace(' ', "\u{a0}")).child(dismiss).child(after.replace(' ', "\u{a0}")))
             .child("\u{b7}")
             .child(dont_show);
         div()

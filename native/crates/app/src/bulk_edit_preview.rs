@@ -217,7 +217,7 @@ impl Preview {
 impl Category {
     /// `BulkCategory._defaultMetadata`.
     fn default_category() -> Self {
-        Category { label: "Other".into(), description: None, icon: Value::String("symbol-file".into()), needs_confirmation: false, default: true, files: Vec::new() }
+        Category { label: crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditPreview#default"), "Other").into_owned(), description: None, icon: Value::String("symbol-file".into()), needs_confirmation: false, default: true, files: Vec::new() }
     }
 }
 

@@ -312,7 +312,7 @@ impl Workbench {
     }
 
     /// workbench/common/contextkeys.ts `RemoteNameContext` and remoteIndicator.ts `remoteConnectionState`.
-    pub(super) fn remote_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn remote_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("remoteName".into(), json!(self.remote.authority.as_deref().map(remote_name).unwrap_or_default()));
         // `RawContextKey('remoteConnectionState', '')`: empty in a local window.
         let state = match (&self.remote.authority, self.remote.state) {

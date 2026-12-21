@@ -22,7 +22,7 @@ impl MessagePart {
     }
 
     /// A `command:` link of trusted markdown: a click closes the message and runs the command.
-    pub fn link(text: &'static str, command: &'static str, args: Vec<Value>) -> Self {
+    pub fn link(text: impl Into<String>, command: &'static str, args: Vec<Value>) -> Self {
         MessagePart { text: text.into(), command: Some((command, args)) }
     }
 }
@@ -271,4 +271,23 @@ pub(super) fn horizontal_in_page(left: f32, width: f32, editor: Bounds<f32>, win
         left -= absolute_left - min_limit;
     }
     left
+}
+
+#[test]
+fn localized_readonly_messages_keep_only_the_original_command_targets() {
+    use super::readonly::Readonly;
+
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/services/filesConfiguration/common/filesConfigurationService": {
+            "configuredReadonly": "[Przełącz](command:{1}) lub [ustaw](command:{0}).",
+            "sessionReadonly": "[Zmień](command:{0}) [Inny](command:unexpected)",
+            "fileLocked": "Brak uprawnień. [Zmień](command:{0})"
+        },
+        "vs/editor/contrib/readOnlyMessage/browser/contribution": { "editor.readonly": "Tylko do odczytu" }
+    }));
+    assert_eq!(markdown_value(&Readonly::Configured.message()), "[Przełącz](command:workbench.action.files.toggleActiveEditorReadonlyInSession) lub [ustaw](command:workbench.action.openSettings?%5B%22files.readonly%22%5D).");
+    assert_eq!(markdown_value(&Readonly::Session.message()), "[Zmień](command:workbench.action.files.setActiveEditorWriteableInSession) Inny");
+    assert_eq!(markdown_value(&Readonly::Locked.message()), "Brak uprawnień. [Zmień](command:workbench.action.files.setActiveEditorWriteableInSession)");
+    assert_eq!(markdown_value(&Readonly::Editor.message()), "Tylko do odczytu");
+    assert_eq!(markdown_value(&Readonly::Provider.message()), "Editor is read-only because the file system of the file is read-only.");
 }

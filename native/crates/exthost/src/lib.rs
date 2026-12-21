@@ -8,6 +8,8 @@ pub mod extension_management;
 pub mod extension_validator;
 pub mod frame;
 mod inside;
+#[cfg(windows)]
+mod job;
 pub mod language_packs;
 pub mod main_thread_bulk_edits;
 pub mod main_thread_configuration;
@@ -45,7 +47,9 @@ use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
 
-/// Stops a console child (Bun, ripgrep) of the GUI-subsystem app from opening a console window on Windows.
+/// Stops a console child of the GUI-subsystem app from opening a console window on Windows: it gets a console with no
+/// window, and its own console children share it. For a child that starts console programs (the extension host:
+/// git, language servers) or reads its console (chcp). Windows starts a conhost.exe for each such console.
 pub fn hide_console(command: &mut Command) {
     // CREATE_NO_WINDOW
     #[cfg(windows)]
@@ -54,9 +58,46 @@ pub fn hide_console(command: &mut Command) {
     let _ = command;
 }
 
-/// On Linux, `setpriv --pdeathsig KILL` has the kernel kill the host when the spawning (session) thread ends,
-/// a killed app too: Bun cannot load native-watchdog (port/notes.md, "Bun (1.4.5) as the extension host runtime").
-fn host_command(program: PathBuf) -> Command {
+/// Starts a console child that starts no console program of its own (ripgrep, curl, netstat, a Bun worker) with no
+/// console at all on Windows: no conhost.exe, which `hide_console` costs each start (port/notes.md, "Console children
+/// on Windows"). Its stdio must be piped or null. A console program it started would open a visible console window.
+pub fn detach_console(command: &mut Command) {
+    // DETACHED_PROCESS
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0008);
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+/// Keep this guard until the child finishes. Windows closes the job on task drop or process exit,
+/// even if the child is stuck and the parent never runs its destructors.
+#[must_use]
+pub struct BackgroundJob {
+    #[cfg(windows)]
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+impl BackgroundJob {
+    /// A console program with piped or null stdio and no console children of its own.
+    pub fn spawn_leaf(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        detach_console(command);
+        Self::spawn(command)
+    }
+
+    fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        #[cfg(windows)]
+        {
+            let (child, handle) = job::spawn(command)?;
+            Ok((child, Self { _handle: handle }))
+        }
+        #[cfg(not(windows))]
+        Ok((command.spawn()?, Self {}))
+    }
+}
+
+/// On Linux the kernel kills the child when its spawning thread exits, even if the app was killed.
+/// Only for a thread that stays with the child until it exits (host session or synchronous request).
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[cfg(target_os = "linux")]
     if let Some(setpriv) = setpriv() {
         let mut command = Command::new(setpriv);
@@ -107,7 +148,9 @@ impl Runtime {
     fn runtime_args(self) -> &'static [&'static str] {
         match self {
             // Node 22.10+ resolves require() of ESM-only packages through "module-sync" (git needs file-type); Bun 1.4.5 only with the flag.
-            Runtime::Bun => &["--conditions=module-sync"],
+            // Bun loads `.env` from its working directory, which is wherever the app was started: a project's
+            // ANTHROPIC_*/OPENAI_*/AWS_* keys would reach every extension's process.env. Node and VS Code load none.
+            Runtime::Bun => &["--conditions=module-sync", "--no-env-file"],
             Runtime::Node => &[],
         }
     }
@@ -182,7 +225,9 @@ pub fn proxy_id(name: &str) -> u8 {
 }
 
 pub fn proxy_name(rpc_id: u8) -> &'static str {
-    proxy_ids::PROXY_NAMES.get(rpc_id as usize - 1).copied().unwrap_or("<unknown proxy>")
+    // The ids are one-based, so 0 is no proxy; the subtraction is checked to keep a raw-from-the-wire 0 from
+    // underflowing where overflow checks are on (#632).
+    rpc_id.checked_sub(1).and_then(|index| proxy_ids::PROXY_NAMES.get(index as usize)).copied().unwrap_or("<unknown proxy>")
 }
 
 pub enum Incoming {
@@ -272,6 +317,8 @@ enum Transport {
 pub struct ExtensionHost {
     /// The local process; `None` for a host on the remote server.
     pub child: Option<Child>,
+    /// The local process's job (Windows); `None` for a remote host.
+    _job: Option<BackgroundJob>,
     transport: Transport,
     incoming: Receiver<Incoming>,
     socket_path: PathBuf,
@@ -309,7 +356,7 @@ impl ExtensionHost {
         let socket_path = PathBuf::from(pipe::random_ipc_handle());
         let mut listener = Listener::bind(&socket_path)?;
 
-        let mut command = host_command(options.runtime.executable());
+        let mut command = background_command(options.runtime.executable());
         command
             .args(options.runtime.runtime_args())
             .args(options.extra_args)
@@ -321,7 +368,7 @@ impl ExtensionHost {
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
         hide_console(&mut command);
-        let child = command.spawn()?;
+        let (child, _job) = BackgroundJob::spawn(&mut command)?;
 
         let stream = accept_with_timeout(&mut listener, Duration::from_secs(30))?;
         let reader_stream = stream.try_clone()?;
@@ -329,7 +376,7 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = options.inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
 
-        let host = ExtensionHost { child: Some(child), transport: Transport::Local(writer), incoming, socket_path };
+        let host = ExtensionHost { child: Some(child), _job: Some(_job), transport: Transport::Local(writer), incoming, socket_path };
         host.handshake(init_data)?;
         Ok(host)
     }
@@ -378,7 +425,7 @@ impl ExtensionHost {
             protocol.close();
             let _ = sender.send(Incoming::Closed);
         })?;
-        let host = ExtensionHost { child: None, transport: Transport::Remote(protocol), incoming, socket_path: PathBuf::new() };
+        let host = ExtensionHost { child: None, _job: None, transport: Transport::Remote(protocol), incoming, socket_path: PathBuf::new() };
         host.handshake(init_data)?;
         Ok(host)
     }
@@ -445,9 +492,12 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
         // Windows has no sleep command: ping waits a second between its 61 echoes.
-        let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
-        let child = child.unwrap();
-        (ExtensionHost { child: Some(child), transport: Transport::Local(writer), incoming, socket_path: PathBuf::new() }, peer)
+        let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "61", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+        let mut command = Command::new(program);
+        command.args(args).stdout(std::process::Stdio::null());
+        hide_console(&mut command);
+        let (child, _job) = BackgroundJob::spawn(&mut command).unwrap();
+        (ExtensionHost { child: Some(child), _job: Some(_job), transport: Transport::Local(writer), incoming, socket_path: PathBuf::new() }, peer)
     }
 }
 
@@ -595,7 +645,7 @@ mod linux_tests {
     fn a_host_dies_with_its_killed_parent() {
         assert!(setpriv().is_some(), "util-linux's setpriv is installed");
         if std::env::var_os(PARENT_ROLE).is_some() {
-            let host = host_command("sleep".into()).arg("60").spawn().unwrap();
+            let host = background_command("sleep").arg("60").spawn().unwrap();
             // setpriv arms the signal before it execs the host: a parent killed earlier leaves the host to its own poll.
             let exe = format!("/proc/{}/exe", host.id());
             while std::fs::read_link(&exe).is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "setpriv")) {
@@ -650,5 +700,32 @@ mod tests {
         let error = bun_version_error(exe).expect("no such executable");
         assert!(error.contains("1.4.5"), "{error}");
         assert!(error.contains("bun-that-does-not-exist-42"), "{error}");
+    }
+
+    /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by
+    /// default, Node does not). Skipped when no supported Bun runs here.
+    #[test]
+    fn the_bun_host_does_not_load_a_dotenv_from_its_working_directory() {
+        let exe = Runtime::Bun.executable();
+        if let Some(error) = bun_version_error(&exe) {
+            eprintln!("skipped: {error}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rscode-dotenv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), "RSCODE_DOTENV_PROBE=leaked\n").unwrap();
+        let output = Command::new(&exe)
+            .args(Runtime::Bun.runtime_args())
+            .args(["-e", "process.stdout.write(process.env.RSCODE_DOTENV_PROBE ?? 'absent')"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "absent");
+    }
+
+    #[test]
+    fn proxy_name_tolerates_rpc_id_zero() {
+        assert_eq!(proxy_name(0), "<unknown proxy>");
     }
 }

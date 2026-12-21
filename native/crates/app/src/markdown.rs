@@ -203,7 +203,11 @@ impl Builder<'_, '_> {
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => drop(self.styles.pop()),
             TagEnd::Image => {
                 if let Some(alt) = self.image_alt.take() {
-                    let label = if alt.is_empty() { "Image".to_owned() } else { format!("Image: {alt}") };
+                    let label = if alt.is_empty() {
+                        crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsTreeViewer#image"), "Image").into_owned()
+                    } else {
+                        crate::nls::localize_args("vs/workbench/contrib/comments/browser/commentsTreeViewer#imageWithLabel", "Image: {0}", &[&alt])
+                    };
                     self.text(&label, false);
                 }
             }

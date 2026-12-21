@@ -99,7 +99,7 @@ impl Workbench {
             let task = workbench.testing.results.first().and_then(|result| result.tasks.iter().position(|task| task.coverage.is_some()).map(|task| (result.id.clone(), task)));
             match task {
                 Some((result, task)) => workbench.open_coverage(&result, task, true, cx),
-                None => drop(workbench.notify(crate::notifications::Notification::new(crate::notifications::Severity::Info, "No coverage information available on the last test run."))),
+                None => drop(workbench.notify(crate::notifications::Notification::new(crate::notifications::Severity::Info, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testExplorerActions#testing.noCoverage"), "No coverage information available on the last test run.").into_owned()))),
             }
             cx.notify();
             Outcome::done()
@@ -187,6 +187,8 @@ impl Workbench {
         if focus {
             self.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
         }
+        // The results row's label, the editors' coverage and the Test Coverage view follow the selection.
+        cx.notify();
     }
 
     /// `onResultsChanged` with `completed`: the first task with coverage opens without focus, else coverage closes.
@@ -194,12 +196,15 @@ impl Workbench {
         let task = self.testing.results.iter().find(|result| result.id == run).and_then(|result| result.tasks.iter().position(|task| task.coverage.is_some()));
         match task {
             Some(task) => self.open_coverage(run, task, false, cx),
-            None => self.testing.coverage.selected = None,
+            None => {
+                self.testing.coverage.selected = None;
+                cx.notify();
+            }
         }
     }
 
     /// The service's and codeCoverageDecorations.ts's testingContextKeys.ts keys.
-    pub(super) fn testing_coverage_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_coverage_context(&self, context: &mut crate::contextkey::KeyContext) {
         let selected = self.selected_coverage();
         let file = self.editors.active().and_then(|editor| self.file_coverage(&editor.document().uri()));
         let per_test = match &file {
@@ -229,7 +234,7 @@ impl Workbench {
     fn pick_coverage_test(&mut self, tests: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((result, _, _)) = self.selected_coverage() else { return };
         let common_prefix = common_prefix_length(&tests);
-        let mut entries = vec![Entry::Item(Item { handle: 0, label: "Entire run".into(), ..Item::default() }), Entry::Separator(None)];
+        let mut entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDisplayUtils#testing.allTests"), "Entire run").into_owned(), ..Item::default() }), Entry::Separator(None)];
         for (index, test) in tests.iter().enumerate() {
             let (label, description) = label_for_item(result, test, common_prefix);
             entries.push(Entry::Item(Item { handle: index as i64 + 1, label, description, ..Item::default() }));
@@ -237,7 +242,7 @@ impl Workbench {
         let previous = self.testing.coverage.filter_to_test.as_ref().and_then(|test| tests.iter().position(|id| id == test)).map(|index| index as i64 + 1);
         let (sender, receiver) = futures::channel::oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Pick a test to show coverage for".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/codeCoverageDisplayUtils#testing.pickTest"), "Pick a test to show coverage for").into_owned());
         input.set_items(entries);
         input.set_active_items(&previous.into_iter().collect::<Vec<_>>());
         let id = self.quick_inputs.add(input, Owner::Debug(Some(sender)));
@@ -256,14 +261,14 @@ impl Workbench {
     /// `TestCoverageChangeSortingAction`.
     fn pick_coverage_sort_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let orders = [
-            (SortOrder::Location, "Sort by Location", "Files are sorted alphabetically, declarations are sorted by position"),
-            (SortOrder::Coverage, "Sort by Coverage", "Files and declarations are sorted by total coverage"),
-            (SortOrder::Name, "Sort by Name", "Files and declarations are sorted alphabetically"),
+            (SortOrder::Location, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByLocation"), "Sort by Location"), crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByLocationDescription"), "Files are sorted alphabetically, declarations are sorted by position")),
+            (SortOrder::Coverage, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByCoverage"), "Sort by Coverage"), crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByCoverageDescription"), "Files and declarations are sorted by total coverage")),
+            (SortOrder::Name, crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByName"), "Sort by Name"), crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortByNameDescription"), "Files and declarations are sorted alphabetically")),
         ];
-        let entries = orders.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some((*description).into()), ..Item::default() })).collect();
+        let entries = orders.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: label.to_string(), description: Some(description.to_string()), ..Item::default() })).collect();
         let (sender, receiver) = futures::channel::oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Sort the Test Coverage view...".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testCoverageView#testing.coverageSortPlaceholder"), "Sort the Test Coverage view...").into_owned());
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Debug(Some(sender)));
         self.show_quick_input(id, window, cx);
@@ -296,7 +301,7 @@ impl Workbench {
             filtered = coverage.filter_tree_for_test(test);
             tree = &filtered;
             if let Some(item) = result.items.get(test) {
-                let label = format!("Showing coverage for \"{}\"", item.label());
+                let label = crate::nls::localize_args("vs/workbench/contrib/testing/browser/testCoverageView#filteredToTest", "Showing coverage for \"{0}\"", &[item.label()]);
                 rows.push(CoverageRow { id: "filtered-to".into(), label, file: None, declaration: None, depth: 0, folder: false, collapsible: false, collapsed: false });
             }
         }

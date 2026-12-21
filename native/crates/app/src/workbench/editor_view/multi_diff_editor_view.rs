@@ -6,7 +6,6 @@
 //! fills, placeholders and inline deleted lines over them. Opened by `_workbench.openMultiDiffEditor`
 //! (editorCommands.ts) and `_workbench.openScmMultiDiffEditor` (scmMultiDiffSourceResolver.ts).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, StyledText, Window, canvas, div, point, prelude::*, px};
@@ -580,7 +579,7 @@ impl Workbench {
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
-    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut HashMap<String, Value>, window: &Window) {
+    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let Some(input) = self.editors.active_multi_diff() else { return };
         context.insert("activeEditor".into(), json!(MULTI_DIFF_EDITOR_ID));
         context.insert("multiDiffEditorAllCollapsed".into(), json!(input.all_collapsed()));
@@ -956,7 +955,7 @@ impl Workbench {
     }
 
     /// The editor title's `navigation` actions whose `when` holds in `context`.
-    pub(super) fn multi_diff_title_actions(&self, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
+    pub(super) fn multi_diff_title_actions(&self, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
         let mut actions = Vec::new();
         for (command, icon, title, order, when) in TITLE_ACTIONS {
             if Expr::deserialize(when).is_some_and(|when| when.evaluate(context)) {
@@ -1458,7 +1457,7 @@ impl Workbench {
     /// The hunk toolbar actions in a file's diff editor, whose scoped context keys name its sides.
     fn multi_diff_hunk_actions(&self, file: &FileDiff, side_by_side: bool) -> Vec<HunkAction> {
         let uri = |side: &Option<Side>| side.as_ref().map_or(Value::Null, |side| json!(crate::editor::uri_string(&side.scheme, &side.path)));
-        let context = HashMap::from([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
+        let context = crate::contextkey::KeyContext::from_iter([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
         self.hunk_actions(MenuId::DiffEditorHunkToolbar, file.modified.as_ref(), !side_by_side, &context)
     }
 
@@ -1498,7 +1497,7 @@ impl Workbench {
     /// editor). A click on the header outside the chevron and the toolbar collapses the file (`headerClickToCollapse`).
     /// `shadow`: the file scrolls under its header.
     #[allow(clippy::too_many_arguments, reason = "the file, its state and the variant it draws in")]
-    fn multi_diff_header(&self, index: usize, file: &FileDiff, active: bool, shadow: bool, variant: Variant, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+    fn multi_diff_header(&self, index: usize, file: &FileDiff, active: bool, shadow: bool, variant: Variant, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("foreground");
         let description = self.color("descriptionForeground");
         let chevron = if file.collapsed { "chevron-right" } else { "chevron-down" };
@@ -1609,7 +1608,7 @@ impl Workbench {
 
     /// The `MultiDiffEditorFileToolbar` primary group by order: the `navigation*` items whose `when` holds, with
     /// actions.ts Open File at order 22.
-    fn multi_diff_toolbar(&self, resource: Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn multi_diff_toolbar(&self, resource: Value, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items: Vec<(f64, AnyElement)> = vec![(22., self.multi_diff_action("multiDiffEditor.goToFile", "go-to-file", "Open File", vec![resource.clone()], cx).into_any_element())];
         let foreground = self.color("icon.foreground");
         for item in self.menus.iter().filter(|item| item.menu == MenuId::MultiDiffEditorFileToolbar && item.group.starts_with("navigation") && item.when.as_ref().is_none_or(|when| when.evaluate(context))) {
@@ -1652,7 +1651,7 @@ impl Workbench {
                 .bg(self.color("button.secondaryBackground"))
                 .text_color(self.color("button.secondaryForeground"))
                 .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
-                .child("Open Diff")
+                .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#openBinaryDiff"), "Open Diff").into_owned())
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     drop(workbench.execute_command("_workbench.diff", vec![original.clone(), modified.clone(), Value::Null, json!([null, { "pinned": true }])], window, cx));
                 }))
@@ -1667,7 +1666,7 @@ impl Workbench {
             .text_size(px(13.))
             .bg(self.color("editor.background"))
             .text_color(self.color("descriptionForeground"))
-            .child("Binary file changed")
+            .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#binaryFileChanged"), "Binary file changed").into_owned())
             .children(open_diff)
     }
 
@@ -1810,7 +1809,7 @@ impl Workbench {
         let unchanged = file.unchanged[region];
         let compact = self.multi_diff_variant().cards;
         let bar = |top: bool| {
-            let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
+            let title = if top { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.top"), "Click or drag to show more above") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.bottom"), "Click or drag to show more below") };
             let group = format!("multi-diff-bar-{index}-{region}-{top}");
             let fill = match compact {
                 true => div().absolute().inset_0(),
@@ -1858,8 +1857,8 @@ impl Workbench {
                 *separator = div().child("\u{a0}\u{b7}\u{a0}").into_any_element();
             }
             let revealed = unchanged.is_fully_revealed();
-            let text = if revealed { "Collapse unchanged lines".to_string() } else { format!("{hidden_count} hidden lines") };
-            let action = if revealed { "Collapse unchanged lines".to_string() } else { format!("Show {hidden_count} hidden lines") };
+            let text = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]) };
+            let action = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expand", "Show {0} hidden lines", &[&hidden_count.to_string()]) };
             let border = self.theme.color("widget.border").or_else(|| self.theme.color("contrastBorder"));
             let line = || div().flex_1().min_w(px(12.)).h(px(1.)).when_some(border, |line, color| line.bg(color));
             let center = div()
@@ -1890,13 +1889,13 @@ impl Workbench {
             .id(element_id("unfold"))
             .cursor_pointer()
             .child(self.icon("unfold", 16., 16., self.color("diffEditor.unchangedRegionForeground")))
-            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text("Show Unchanged Region".into()), HoverOptions::mouse()))
+            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#showUnchangedRegion"), "Show Unchanged Region").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _, _, cx| change(workbench, cx, &|region, _| region.show_all())));
         let label = div()
             .id(element_id("label"))
             .cursor_pointer()
-            .child(format!("{hidden_count} hidden lines"))
-            .child(self.hover_target(element_id("label-hover"), HoverContent::Text("Double click to unfold".into()), HoverOptions::mouse()))
+            .child(crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]))
+            .child(self.hover_target(element_id("label-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expandAll"), "Double click to unfold").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     change(workbench, cx, &|region, _| region.show_all());

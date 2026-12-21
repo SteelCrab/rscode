@@ -277,7 +277,7 @@ impl Workbench {
                 let other = to_columns(range);
                 columns = columns.start.min(other.start)..columns.end.max(other.end);
             }
-            Some(format!("Click to show {} definitions.", links.len()))
+            Some(crate::nls::localize_args("vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition#multipleResults", "Click to show {0} definitions.", &[&links.len().to_string()]))
         } else {
             // A target that cannot be read or a start outside it gets no link.
             let Some(preview) = self.definition_preview(first) else {

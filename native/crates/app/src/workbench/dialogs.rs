@@ -48,7 +48,19 @@ impl Workbench {
     /// `dialogService.about`: the product name and its details with Copy and OK; Copy puts the details on the clipboard.
     fn show_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let details = about_details(&os_properties());
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, crate::product::name_long(), Some(&format!("\n{details}")), &["Copy", "OK"], None, cx);
+        let answer = dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Refuse,
+            PromptLevel::Info,
+            crate::product::name_long(),
+            Some(&format!("\n{details}")),
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/electron-browser/parts/dialogs/dialogHandler#copy"), "&&Copy"),
+                &crate::nls::localize_key(Some("vs/workbench/electron-browser/parts/dialogs/dialogHandler#okButton"), "OK"),
+            ],
+            None,
+            cx,
+        );
         cx.spawn(async move |_, cx| {
             if let Ok((0, _)) = answer.await {
                 let _ = cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(details)));
@@ -105,7 +117,16 @@ fn about_details((os_type, arch, release): &(String, String, String)) -> String 
     };
     let commit = product("commit").unwrap_or_else(|| "Unknown".into());
     let date = product("date").unwrap_or_else(|| "Unknown".into());
-    format!("Version: {version}\nCommit: {commit}\nDate: {date}\nOS: {os_type} {arch} {release}")
+    // createNativeAboutDialogDetails includes Electron and Copilot runtime rows. Omit those rows
+    // after formatting, even when a pack reorders them. OS and product metadata cannot contain NUL.
+    let os = format!("{os_type} {arch} {release}");
+    let unused = "\0";
+    let details = crate::nls::localize_args(
+        "vs/platform/dialogs/electron-browser/dialog#aboutDetail",
+        "Version: {0}\nCommit: {1}\nDate: {2}\nElectron: {3}\nElectronBuildId: {4}\nChromium: {5}\nNode.js: {6}\nV8: {7}\n@github/copilot: {8}\n@microsoft/copilot-sdk: {9}\nOS: {10}",
+        &[&version, &commit, &date, unused, unused, unused, unused, unused, unused, unused, &os],
+    );
+    details.lines().filter(|line| !line.contains(unused)).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -118,8 +139,14 @@ mod tests {
         let details = about_details(&("Test OS".into(), "test-arch".into(), "1.0".into()));
         let lines: Vec<&str> = details.lines().collect();
         let release = crate::product::get("release").as_u64().unwrap();
-        assert_eq!(lines[0], format!("Version: 1.150.0.{release}"));
+        let version = format!("1.151.0.{release}");
+        assert_eq!(lines[0], format!("Version: {version}"));
         assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0"]);
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/platform/dialogs/electron-browser/dialog": { "aboutDetail": "System: {10}\nElectron: {3}\nWersja: {0}" }
+        }));
+        let localized = about_details(&("Test OS".into(), "test-arch".into(), "1.0".into()));
+        assert_eq!(localized, format!("System: Test OS test-arch 1.0\nWersja: {version}"));
     }
 
     #[cfg(unix)]

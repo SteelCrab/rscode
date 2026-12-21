@@ -20,9 +20,9 @@ pub mod tree_sitter;
 use invalid_lines::InvalidLines;
 use tree_sitter::{TreeSitterBackend, TreeSitterJob, TreeSitterResult};
 
-/// How many untrusted lines pairing brackets after an edit tokenizes first (about 2 ms of TypeScript in a release
-/// build), or with tree-sitter how many changed lines it reads besides those in view; the background tokenizer
-/// does the rest.
+/// Bracket pairing looks this many lines past an accurate viewport for highlighting without pending edits.
+/// Otherwise it tokenizes up to this many lines starting at the first untrusted line.
+/// With tree-sitter this bounds the changed lines read outside the viewport.
 const BRACKET_TOKENIZE_LINES: usize = 20;
 
 /// `editor.maxTokenizationLineLength`: a longer line gets no tokens and passes the state through.
@@ -104,8 +104,7 @@ pub struct Tokenization {
     background_scheduled: Cell<bool>,
 }
 
-/// textModelTokens.ts `TrackingTokenizationStateStore` with each line's tokens: a line's tokens stay, stale, after an
-/// edit until it is tokenized again, and an end state equal to the old one ends the retokenizing.
+/// textModelTokens.ts `TrackingTokenizationStateStore`: an end state equal to the old one ends retokenization.
 #[derive(Default)]
 struct TokenStore {
     tokens: Vec<Vec<Token>>,
@@ -496,7 +495,7 @@ impl Tokenization {
     }
 
     /// `acceptChange` after an edit at byte `start_byte` of line `start` that replaced `removed` by `inserted` (`\n`
-    /// joined): the replaced lines' end states turn untrusted, the first keeping its stale tokens until tokenized.
+    /// joined). Old token offsets need not be UTF-8 boundaries in the new text.
     pub fn accept_edit(&mut self, lines: &[String], start: usize, start_byte: usize, removed: &str, inserted: &str) {
         let end = start + removed.matches('\n').count();
         let new_line_count = inserted.matches('\n').count() + 1;
@@ -509,7 +508,7 @@ impl Tokenization {
             return;
         }
         store.viewport = None;
-        store.tokens.splice(start + 1..=end, (1..new_line_count).map(|_| Vec::new()));
+        store.tokens.splice(start..=end, (0..new_line_count).map(|_| Vec::new()));
         store.end_states.splice(start..end, (1..new_line_count).map(|_| None));
         store.invalid.add_range_and_resize(start..end + 1, new_line_count);
         store.brackets.accept_edit(start, end, new_line_count);
@@ -555,13 +554,24 @@ impl Tokenization {
     }
 
     /// The bracket pairs over the tokens as they are, as bracketPairsTree.ts reads the token store while the background
-    /// tokenizer runs: a line not tokenized yet holds no brackets. The lines an edit left untrusted are tokenized first,
-    /// `BRACKET_TOKENIZE_LINES` at most, so the edited line's brackets count. Only lines whose text or tokens changed
+    /// tokenizer runs: a line not tokenized yet holds no brackets. A bounded tokenization pass keeps edited lines
+    /// and pairs crossing the viewport edge available. Only lines whose text or tokens changed
     /// are read again; `plain` picks the brackets under the empty theme. Without a grammar each line is one `Other`
     /// token in `language` (`nullTokenize`).
     fn document_brackets(&self, theme: &textmate::Theme, languages: &Languages, lines: &[String], language: &str, plain: bool) -> DocumentBrackets {
         match &self.backend {
-            Backend::TextMate(_) => self.tokenize_for(lines, Duration::MAX, BRACKET_TOKENIZE_LINES),
+            Backend::TextMate(_) => {
+                let viewport = {
+                    let store = self.synced(lines);
+                    store.viewport.filter(|_| !plain && !store.brackets.has_pending_edits())
+                };
+                if let Some((_, last, _)) = viewport && self.has_accurate_tokens_for_line(lines, last) {
+                    // The minimap can advance the token store far past the viewport between draws.
+                    self.tokenize_to(lines, last.saturating_add(BRACKET_TOKENIZE_LINES));
+                } else {
+                    self.tokenize_for(lines, Duration::MAX, BRACKET_TOKENIZE_LINES);
+                }
+            }
             Backend::TreeSitter(backend) => {
                 let viewport = backend.borrow().viewport();
                 let mut store = self.synced(lines);
@@ -666,6 +676,10 @@ impl Tokenization {
                 }
             }
         }
+    }
+
+    pub fn cancel_background_tokenization(&self) {
+        self.background_scheduled.set(false);
     }
 
     /// `DefaultBackgroundTokenizer._beginBackgroundTokenization`: true when lines wait for tokens and no background
@@ -977,6 +991,18 @@ mod tests {
         assert!(Rc::ptr_eq(&first[0].scopes, &second[0].scopes), "{:?}", first[0].scopes.names());
     }
 
+    #[test]
+    fn background_tokenization_can_resume_after_the_editor_detaches() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let lines: Vec<String> = (0..200).map(|line| format!("let a{line} = {line};")).collect();
+        let tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        assert!(tokens.begin_background_tokenization(&lines));
+        assert!(!tokens.begin_background_tokenization(&lines));
+        tokens.cancel_background_tokenization();
+        assert!(tokens.begin_background_tokenization(&lines));
+    }
+
     /// An edit that leaves a line's end state as it was retokenizes that line only; one that changes it carries on
     /// down, line by line, as far as the lines are read.
     #[test]
@@ -1071,6 +1097,63 @@ mod tests {
         assert_eq!(tokens.highlights(&theme, &languages, &lines, last, 4), colored);
     }
 
+    #[test]
+    fn bracket_redraw_refreshes_edited_text_outside_the_viewport() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let theme = load_theme(&extensions, "Dark Modern").unwrap();
+        let mut lines = vec!["f(1);".to_owned(); 80];
+        lines[70] = "a/*x*/".into();
+        lines[71] = "a/*x*/".into();
+        let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        tokens.force_retokenize(&lines);
+        lines[70].insert_str(0, "한()");
+        tokens.accept_edit(&lines, 70, 0, "", "한()");
+        tokens.tokenize_viewport(&lines, 0, 2);
+        assert!(tokens.bracket_match(&theme, &languages, &lines, (0, 1)).is_some());
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (70, 1)), Some(([(70, 3..4), (70, 4..5)], true)));
+
+        lines[30].insert_str(0, "/*");
+        tokens.accept_edit(&lines, 30, 0, "", "/*");
+        lines[71].insert_str(0, "한()");
+        tokens.accept_edit(&lines, 71, 0, "", "한()");
+        tokens.tokenize_viewport(&lines, 0, 2);
+        assert!(tokens.bracket_match(&theme, &languages, &lines, (0, 1)).is_some());
+        assert!(!tokens.tokenize_in_background(&lines, Duration::MAX));
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (71, 1)), Some(([(71, 3..4), (71, 4..5)], true)));
+    }
+
+    #[test]
+    fn bracket_redraw_keeps_lookahead_at_the_viewport_edge() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let theme = load_theme(&extensions, "Dark Modern").unwrap();
+        let mut lines = vec!["f(1);".to_owned(); 80];
+        lines[1] = "if (flag) {".into();
+        lines[3] = "}".into();
+        let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        tokens.tokenize_viewport(&lines, 0, 2);
+        let visible_pair = Some(([(0, 1..2), (0, 3..4)], true));
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (0, 1)), visible_pair);
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (1, 10)), Some(([(1, 10..11), (3, 0..1)], true)));
+
+        let colors = Tokenization::minimap_colors(&theme);
+        tokens.minimap_runs(&theme, &colors, &lines, 40);
+        assert_eq!(tokens.first_untrusted_line(&lines), Some(41));
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (0, 1)), visible_pair);
+        assert_eq!(tokens.first_untrusted_line(&lines), Some(41));
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (70, 1)), None);
+
+        assert!(!tokens.tokenize_in_background(&lines, Duration::MAX));
+        assert_eq!(tokens.first_untrusted_line(&lines), None);
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (70, 1)), Some(([(70, 1..2), (70, 3..4)], true)));
+
+        lines[1].insert_str(0, "// ");
+        tokens.accept_edit(&lines, 1, 0, "", "// ");
+        tokens.tokenize_viewport(&lines, 0, 2);
+        assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (1, 13)), None);
+    }
+
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char
     /// then the tokens of 60 visible lines, the bracket match, the section headers and the unicode highlights, at lines
     /// 100, 25000 and 49000; the gate is a p95 under 16 ms per edit. Also the gates of port/notes.md "Scheduling differences".
@@ -1113,7 +1196,7 @@ mod tests {
             document.tokens.bracket_match(&theme, &languages, lines, (line, column));
             // The workbench's section headers (minimap_view.rs `section_headers`) and unicode highlights of each model version.
             let find = crate::editor::section_headers::FindOptions {
-                region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags),
+                region_start: document.folding_markers.as_deref(),
                 mark_regex: Some(crate::editor::section_headers::MARK_SECTION_HEADER_REGEX),
                 block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
             };

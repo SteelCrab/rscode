@@ -16,7 +16,7 @@ struct Harness {
 
 impl Harness {
     fn new(base: &str, input1: &str, input2: &str, result: &str) -> Self {
-        let mut model = MergeModel::new((1, 1, 1), lines(base), lines(input1), lines(input2));
+        let mut model = MergeModel::new((1, 1, 1), lines(base), lines(input1), lines(input2), DiffAlgorithm::default());
         let result = lines(result);
         model.sync_result(&result, 1, true);
         Harness { model, result, version: 1 }
@@ -121,7 +121,7 @@ fn empty_base() {
     harness.toggle(0, Input::One);
     assert_eq!(harness.result(), "input1");
     // Upstream's test diffs with the legacy computer, whose whole-line change cannot be combined, so it gets
-    // "input2"; the advanced computer the merge editor uses finds two insertions at one position and combines them.
+    // "input2"; the package computer the merge editor uses finds two insertions at one position and combines them.
     harness.toggle(0, Input::Two);
     assert_eq!(harness.result(), "input1input2");
 }

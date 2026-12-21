@@ -167,7 +167,7 @@ impl Workbench {
         if !self.scm_graph.outdated {
             return None;
         }
-        let hover = HoverContent::Markdown(json!({ "value": "Please refresh the graph using the refresh action ($(refresh)).", "supportThemeIcons": true }));
+        let hover = outdated_hover();
         let badge = div()
             .id("scm-graph-view-badge")
             .relative()
@@ -181,6 +181,7 @@ impl Workbench {
             .font_weight(gpui::FontWeight::NORMAL)
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
+            // scmHistoryViewPane.ts `renderHeaderTitle` sets this literal without an NLS key.
             .child("Outdated")
             .child(self.hover_target("scm-graph-view-badge-hover", hover, HoverOptions::action_item()));
         Some(badge.into_any_element())
@@ -333,6 +334,9 @@ impl Workbench {
         if let Some(last) = graph.view_models.last().filter(|_| has_more(&graph.view_models)) {
             rows.push(self.scm_graph_load_more_row(handle, last, cx).into_any_element());
         }
+        if rows.is_empty() && !graph.loading {
+            rows.extend(self.view_welcome(SCM_HISTORY_VIEW, window, cx).map(IntoElement::into_any_element));
+        }
         let body = self.scrollable("scm-graph-list", Some(&graph.scroll), div().id("scm-graph-list").children(rows), cx).flex_1().into_any_element();
         // scmHistoryViewPane.ts `ViewPaneShowActions.WhenExpanded`: the actions show while the pane is expanded.
         ViewPane { id: SCM_HISTORY_VIEW, title: "Graph".into(), description: None, actions: Some(self.scm_graph_title_actions(provider, window, cx).into_any_element()), draws_more: true, show_actions: true, body }
@@ -447,7 +451,8 @@ impl Workbench {
         let foreground = self.foreground_or("sideBar.foreground");
         let columns = &last.output_swimlanes;
         let placeholder = graph_canvas(self.resolve_paths(&placeholder_paths(columns, None)), None, SWIMLANE_WIDTH * (columns.len() + 1) as f32);
-        let icon = if self.scm_graph.loading { "loading" } else { "fold-down" };
+        let icon = if self.scm_graph.loading { "$(loading~spin)" } else { "$(fold-down)" };
+        let label = crate::nls::localize_args("vs/workbench/contrib/scm/browser/scmHistoryViewPane#loadMore", "{0} Load More...", &[icon]);
         div()
             .id("scm-graph-load-more")
             .h(px(ROW_HEIGHT))
@@ -462,8 +467,7 @@ impl Workbench {
                 }
             }))
             .child(placeholder)
-            .child(self.icon(icon, 16., 16., foreground).mr(px(4.)))
-            .child("Load More...")
+            .child(self.button_label(&label, foreground))
     }
 
     fn resolve_paths(&self, paths: &[GraphPath]) -> Vec<(Rgba, f32, Vec<Segment>)> {
@@ -540,13 +544,16 @@ fn current_refs(provider: &Provider) -> CurrentRefs {
 pub(super) fn refs_filter_label(filter: &RefsFilter, filter_refs: &[HistoryItemRef], current: &CurrentRefs) -> (String, String) {
     let names = |refs: Vec<&HistoryItemRef>| refs.iter().map(|reference| reference.name.as_str()).collect::<Vec<_>>().join(", ");
     match filter {
-        RefsFilter::All => ("All".into(), "All history item references".into()),
-        RefsFilter::Auto => ("Auto".into(), names(current.iter().flatten().collect())),
+        RefsFilter::All => (
+            crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#all"), "All").into_owned(),
+            crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#allHistoryItemRefs"), "All history item references").into_owned(),
+        ),
+        RefsFilter::Auto => (crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#auto"), "Auto").into_owned(), names(current.iter().flatten().collect())),
         RefsFilter::Refs(ids) if ids.len() == 1 => {
             let name = filter_refs.first().map_or(ids[0].clone(), |reference| reference.name.clone());
             (name.clone(), name)
         }
-        RefsFilter::Refs(ids) => (format!("{} Items", ids.len()), names(filter_refs.iter().collect())),
+        RefsFilter::Refs(ids) => (crate::nls::localize_args("vs/workbench/contrib/scm/browser/scmHistoryViewPane#items", "{0} Items", &[&ids.len().to_string()]), names(filter_refs.iter().collect())),
     }
 }
 
@@ -625,8 +632,8 @@ fn sort_history_item_changes(changes: &mut [Value]) {
 fn change_title(history_item: &HistoryItem, original: &Value, modified: &Value) -> String {
     let base_name = |uri: &Value| uri["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string();
     let display_id = match history_item.id.as_str() {
-        SCM_INCOMING_HISTORY_ITEM_ID => "Incoming Changes".to_string(),
-        SCM_OUTGOING_HISTORY_ITEM_ID => "Outgoing Changes".to_string(),
+        SCM_INCOMING_HISTORY_ITEM_ID => crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#incomingChanges"), "Incoming Changes").into_owned(),
+        SCM_OUTGOING_HISTORY_ITEM_ID => crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#outgoingChanges"), "Outgoing Changes").into_owned(),
         id => history_item.display_id.clone().unwrap_or_else(|| id.to_string()),
     };
     let parent_id = history_item.parent_ids.first().cloned().unwrap_or_default();
@@ -761,6 +768,11 @@ fn graph_discs(view_model: &HistoryItemViewModel) -> Vec<(f32, Option<ColorId>)>
 mod ref_picker;
 
 pub use ref_picker::RefPicker;
+
+fn outdated_hover() -> HoverContent {
+    let value = crate::nls::localize_args("vs/workbench/contrib/scm/browser/scmHistoryViewPane#scmGraphViewOutdated", "Please refresh the graph using the refresh action ({0}).", &["$(refresh)"]);
+    HoverContent::Markdown(json!({ "value": value, "supportThemeIcons": true }))
+}
 
 /// scmHistory.ts `toHistoryItemHoverContent` without the injected references: the message, or the tooltip the provider
 /// gives (git's hover.ts `getHistoryItemHover`: author, message, short stats, commands, each section trusted by itself).

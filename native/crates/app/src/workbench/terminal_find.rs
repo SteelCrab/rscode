@@ -108,15 +108,15 @@ impl Workbench {
         }
         let focused = find.focus.is_focused(window);
         let count = match (find.matches.len(), find.current) {
-            (0, _) if !find.input.value.is_empty() => "No results".to_owned(),
+            (0, _) if !find.input.value.is_empty() => crate::nls::localize_key(Some("vs/editor/contrib/find/browser/findWidget#label.noResults"), "No results").into_owned(),
             (0, _) => String::new(),
             (total, current) => {
                 let total = if total >= HIGHLIGHT_LIMIT { format!("{HIGHLIGHT_LIMIT}+") } else { total.to_string() };
-                format!("{} of {total}", current.map_or("?".to_owned(), |index| (index + 1).to_string()))
+                crate::nls::localize_args("vs/editor/contrib/find/browser/findWidget#label.matchesLocation", "{0} of {1}", &[&current.map_or("?".to_owned(), |index| (index + 1).to_string()), &total])
             }
         };
         let options = find.options;
-        let text = self.input_text(InputId::TerminalFind, InputLook { password: false, placeholder: Some("Find".into()), focused }, cx).into_any_element();
+        let text = self.input_text(InputId::TerminalFind, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#placeholder.find"), "Find").into_owned()), focused }, cx).into_any_element();
         let toggle = |icon: &'static str, checked: bool, command: &'static str| {
             let color = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
             self.icon(icon, 20., 16., color)

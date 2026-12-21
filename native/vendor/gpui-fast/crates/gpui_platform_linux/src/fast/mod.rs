@@ -19,6 +19,8 @@ pub(crate) mod x11_compositor;
 #[cfg(feature = "x11")]
 pub(crate) mod x11_focus;
 #[cfg(feature = "x11")]
+pub(crate) mod x11_frame_demand;
+#[cfg(feature = "x11")]
 pub(crate) mod x11_pointer_exit;
 #[cfg(feature = "x11")]
 pub(crate) mod x11_scale;

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{ClickEvent, Context, Div, InteractiveElement, Keystroke, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::input_box_view::InputId;
@@ -108,7 +108,7 @@ impl Workbench {
 
     /// The search editor's context keys: `InSearchEditor` in its scoped context key service, and the keys of the
     /// widget's inputs (`SearchContext.InputBoxFocusedKey`, `SearchInputBoxFocusedKey`, the history widgets').
-    pub(super) fn search_editor_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn search_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if self.active_search_editor().is_none() {
             return;
         }
@@ -151,7 +151,7 @@ impl Workbench {
             .child(option_toggle("regex", view.regex, SearchOption::Regex));
         let open_editors = option_toggle("book", view.only_open_editors, SearchOption::OnlyOpenEditors);
         let excludes = option_toggle("exclude", view.use_excludes_and_ignore_files, SearchOption::UseExcludes);
-        let query = self.search_input_box(InputId::SearchEditor(SearchField::Query), "Search", 26., query_toggles, window, cx);
+        let query = self.search_input_box(InputId::SearchEditor(SearchField::Query), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.placeHolder"), "Search"), 26., query_toggles, window, cx);
         // searchEditor.css `.context-lines-input`: 5px left and 2px right of the 50px number input.
         let context_lines = div().ml(px(5.)).mr(px(2.)).w(px(50.)).flex_none().child(self.search_input_box(InputId::SearchEditor(SearchField::ContextLines), "", 26., div(), window, cx));
         let context_toggle = self.search_toggle("list-selection", view.show_context, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_editor_context_lines(window, cx)));
@@ -172,15 +172,15 @@ impl Workbench {
             // The changed files toggle needs source control, which the port does not have: disabled, as upstream draws
             // it without a repository.
             let changed_files = self.search_toggle("edit-code", false, false, |_: &ClickEvent, _: &mut Window, _: &mut gpui::App| {});
-            let heading = |title: &'static str| div().pt(px(4.)).h(px(22.2)).text_size(px(11.)).line_height(px(18.2)).child(title);
+            let heading = |title: String| div().pt(px(4.)).h(px(22.2)).text_size(px(11.)).line_height(px(18.2)).child(title);
             div()
                 .pb(px(10.))
                 .flex()
                 .flex_col()
-                .child(heading("files to include"))
-                .child(self.search_input_box(InputId::SearchEditor(SearchField::Include), "e.g. *.ts, src/**/include", 25., div().flex().gap(px(2.)).child(changed_files).child(open_editors), window, cx))
-                .child(heading("files to exclude"))
-                .child(self.search_input_box(InputId::SearchEditor(SearchField::Exclude), "e.g. *.ts, src/**/exclude", 25., div().child(excludes), window, cx))
+                .child(heading(crate::nls::localize_key(Some("vs/workbench/contrib/searchEditor/browser/searchEditor#searchScope.includes"), "files to include").into_owned()))
+                .child(self.search_input_box(InputId::SearchEditor(SearchField::Include), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#placeholder.includes"), "e.g. *.ts, src/**/include"), 25., div().flex().gap(px(2.)).child(changed_files).child(open_editors), window, cx))
+                .child(heading(crate::nls::localize_key(Some("vs/workbench/contrib/searchEditor/browser/searchEditor#searchScope.excludes"), "files to exclude").into_owned()))
+                .child(self.search_input_box(InputId::SearchEditor(SearchField::Exclude), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchView#placeholder.excludes"), "e.g. *.ts, src/**/exclude"), 25., div().child(excludes), window, cx))
         });
         let includes_excludes = div().relative().min_h(px(13.)).child(more).children(details);
         // The empty `.messages` box after the details has `margin-top: -5px`, pulling the results up by 5px.

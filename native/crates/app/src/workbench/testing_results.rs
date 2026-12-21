@@ -2,7 +2,6 @@
 //! tests and their error messages, beside the opened row's message or output.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
@@ -359,7 +358,12 @@ impl Workbench {
     pub(super) fn open_coverage_element(&mut self, element: &ResultsElement, cx: &mut Context<Self>) {
         let ResultsElement::Coverage { result, task } = element else { return };
         match self.is_coverage_open(element) {
-            true => self.testing.coverage.selected = None,
+            // testCoverageService.ts `closeCoverage`: the results row's label, the editors' coverage and the
+            // Test Coverage view all follow.
+            true => {
+                self.testing.coverage.selected = None;
+                cx.notify();
+            }
             false => self.open_coverage(result, *task, true, cx),
         }
     }
@@ -379,14 +383,14 @@ impl Workbench {
                 };
                 (result.name(), None, Some(state))
             }
-            ResultsElement::Older { count: 1 } => ("1 older result".into(), None, None),
-            ResultsElement::Older { count } => (format!("{count} older results"), None, None),
+            ResultsElement::Older { count: 1 } => (crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#oneOlderResult"), "1 older result").into_owned(), None, None),
+            ResultsElement::Older { count } => (crate::nls::localize_args("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#nOlderResults", "{0} older results", &[&count.to_string()]), None, None),
             ResultsElement::Task { result, task } => {
                 let task = &self.result_by_id(result).expect("rows come from the results").tasks[*task];
                 (task.name.clone(), None, task.running.then_some(ResultState::Running))
             }
-            ResultsElement::Coverage { .. } if self.is_coverage_open(element) => ("Close Test Coverage".into(), None, None),
-            ResultsElement::Coverage { .. } => ("View Test Coverage".into(), None, None),
+            ResultsElement::Coverage { .. } if self.is_coverage_open(element) => (crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#closeTestCoverage"), "Close Test Coverage").into_owned(), None, None),
+            ResultsElement::Coverage { .. } => (crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#openTestCoverage"), "View Test Coverage").into_owned(), None, None),
             ResultsElement::Test { result, task, test } => {
                 let result = self.result_by_id(result).expect("rows come from the results");
                 let item = &result.items[test];
@@ -411,8 +415,8 @@ impl Workbench {
                 let lines = text.trim_end().matches('\n').count();
                 let description = match lines {
                     0 => None,
-                    1 => Some("+ 1 more line".to_owned()),
-                    lines => Some(format!("+ {lines} more lines")),
+                    1 => Some(crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#messageMoreLines1"), "+ 1 more line").into_owned()),
+                    lines => Some(crate::nls::localize_args("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#messageMoreLinesN", "+ {0} more lines", &[&lines.to_string()])),
                 };
                 (text.split('\n').next().unwrap_or_default().to_owned(), description, None)
             }
@@ -472,29 +476,29 @@ impl Workbench {
         match element {
             ResultsElement::Task { result: result_id, task } => {
                 let result = self.result_by_id(result_id).expect("rows come from the results");
-                primary.push(ResultsAction::new("terminal", "Show Result Output", "_testing.results.showOutput", vec![json!(result_id), json!(task)]));
+                primary.push(ResultsAction::new("terminal", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.showResultOutput"), "Show Result Output"), "_testing.results.showOutput", vec![json!(result_id), json!(task)]));
                 if result.tasks[*task].running {
-                    primary.push(ResultsAction::new("debug-stop", "Cancel Test Run", "testing.cancelRun", vec![json!(result_id), json!(result.tasks[*task].id)]));
+                    primary.push(ResultsAction::new("debug-stop", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.cancelRun"), "Cancel Test Run"), "testing.cancelRun", vec![json!(result_id), json!(result.tasks[*task].id)]));
                 } else {
                     let failed = result.items.values().any(|item| matches!(item.own_state, ResultState::Failed | ResultState::Errored));
-                    primary.push(ResultsAction::new("debug-rerun", "Rerun Last Run", "testing.reRunLastRun", vec![json!(result_id)]));
+                    primary.push(ResultsAction::new("debug-rerun", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunLastRun"), "Rerun Last Run"), "testing.reRunLastRun", vec![json!(result_id)]));
                     if failed {
-                        primary.push(ResultsAction::new("debug-rerun", "Rerun Failed Tests", "testing.reRunFailedFromLastRun", vec![json!(result_id)]));
+                        primary.push(ResultsAction::new("debug-rerun", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunFailedFromLastRun"), "Rerun Failed Tests"), "testing.reRunFailedFromLastRun", vec![json!(result_id)]));
                     }
-                    primary.push(ResultsAction::new("debug-alt-small", "Debug Last Run", "testing.debugLastRun", vec![json!(result_id)]));
+                    primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.debugLastRun"), "Debug Last Run"), "testing.debugLastRun", vec![json!(result_id)]));
                     if failed {
-                        primary.push(ResultsAction::new("debug-alt-small", "Debug Failed Tests", "testing.debugFailedFromLastRun", vec![json!(result_id)]));
+                        primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.debugFailedFromLastRun"), "Debug Failed Tests"), "testing.debugFailedFromLastRun", vec![json!(result_id)]));
                     }
                 }
             }
             ResultsElement::Result { result: result_id } => {
                 let result = self.result_by_id(result_id).expect("rows come from the results");
                 if result.tasks.len() == 1 {
-                    primary.push(ResultsAction::new("terminal", "Show Result Output", "_testing.results.showOutput", vec![json!(result_id), json!(0)]));
+                    primary.push(ResultsAction::new("terminal", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.showResultOutput"), "Show Result Output"), "_testing.results.showOutput", vec![json!(result_id), json!(0)]));
                 }
-                primary.push(ResultsAction::new("run", "Rerun Test", "testing.reRunLastRun", vec![json!(result_id)]));
+                primary.push(ResultsAction::new("run", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunTest"), "Rerun Test"), "testing.reRunLastRun", vec![json!(result_id)]));
                 if result.items.values().any(|item| matches!(item.own_state, ResultState::Failed | ResultState::Errored)) {
-                    primary.push(ResultsAction::new("debug-rerun", "Rerun Failed Tests", "testing.reRunFailedFromLastRun", vec![json!(result_id)]));
+                    primary.push(ResultsAction::new("debug-rerun", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.reRunFailedFromLastRun"), "Rerun Failed Tests"), "testing.reRunFailedFromLastRun", vec![json!(result_id)]));
                 }
             }
             ResultsElement::Test { result: result_id, task, test } | ResultsElement::Message { result: result_id, task, test, .. } => {
@@ -505,17 +509,17 @@ impl Workbench {
                 context.insert("testResultOutdated".into(), json!(item.retired));
                 context.insert("testResultState".into(), json!(result_state_context(item.own_state)));
                 if !item.item["uri"].is_null() {
-                    primary.push(ResultsAction::new("go-to-file", "Go to Test", "vscode.revealTest", vec![json!(test)]));
+                    primary.push(ResultsAction::new("go-to-file", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.goToTest"), "Go to Test"), "vscode.revealTest", vec![json!(test)]));
                 }
                 if item.tasks[*task].messages.iter().any(|message| !is_error_message(message)) {
-                    primary.push(ResultsAction::new("terminal", "Show Result Output", "_testing.results.showOutput", vec![json!(result_id), json!(task), json!(test)]));
+                    primary.push(ResultsAction::new("terminal", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.showResultOutput"), "Show Result Output"), "_testing.results.showOutput", vec![json!(result_id), json!(task), json!(test)]));
                 }
-                secondary.push(ResultsAction::new("list-tree", "Reveal in Test Explorer", "_revealTestInExplorer", vec![json!(test)]));
+                secondary.push(ResultsAction::new("list-tree", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.revealInExplorer"), "Reveal in Test Explorer"), "_revealTestInExplorer", vec![json!(test)]));
                 if capabilities & GROUP_RUN != 0 {
-                    primary.push(ResultsAction::new("run", "Run Test", "vscode.runTestsById", vec![json!(GROUP_RUN), json!(test)]));
+                    primary.push(ResultsAction::new("run", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#run test"), "Run Test"), "vscode.runTestsById", vec![json!(GROUP_RUN), json!(test)]));
                 }
                 if capabilities & GROUP_DEBUG != 0 {
-                    primary.push(ResultsAction::new("debug-alt-small", "Debug Test", "vscode.runTestsById", vec![json!(GROUP_DEBUG), json!(test)]));
+                    primary.push(ResultsAction::new("debug-alt-small", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#debug test"), "Debug Test"), "vscode.runTestsById", vec![json!(GROUP_DEBUG), json!(test)]));
                 }
             }
             ResultsElement::Older { .. } | ResultsElement::Coverage { .. } => {}
@@ -526,7 +530,7 @@ impl Workbench {
             context.insert("testMessage".into(), message["contextValue"].clone());
             // testingOutputPeek.ts `TestResultsView` passes `showRevealLocationOnMessages: true`.
             if message["location"].is_object() {
-                primary.push(ResultsAction::new("debug-stackframe", "Go to Error", "_testing.results.goToError", vec![message["location"].clone()]));
+                primary.push(ResultsAction::new("debug-stackframe", &crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsTree#testing.goToError"), "Go to Error"), "_testing.results.goToError", vec![message["location"].clone()]));
             }
         }
         context.insert("peek".into(), json!("editor.contrib.testingOutputPeek"));
@@ -568,7 +572,7 @@ impl Workbench {
     }
 
     /// listService.ts keys of the focused results tree: `listFocus` and the focused row's `treeElement*` keys.
-    pub(super) fn testing_results_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_results_list_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.testing_view.results_focus.is_focused(window) {
             return;
         }
@@ -761,7 +765,7 @@ impl Workbench {
                     let editor = self.editors.peek_editor(PeekOwner::CallStackFrame(index)).map(|editor| editor.model_id);
                     CallStackRow { icon: None, label, suffix: None, description: folder, editor }
                 }
-                None => CallStackRow { icon: Some("file-binary"), label: frame.label.clone(), suffix: Some(format!(":{}", frame.line)), description: Some(format!("Line {} column {}", frame.line, frame.column)), editor: None },
+                None => CallStackRow { icon: Some("file-binary"), label: frame.label.clone(), suffix: Some(format!(":{}", frame.line)), description: Some(crate::nls::localize_args("vs/workbench/contrib/debug/browser/callStackWidget#stackFrameLocation", "Line {0} column {1}", &[&frame.line.to_string(), &frame.column.to_string()])), editor: None },
             });
         }
         rows
@@ -828,8 +832,8 @@ impl Workbench {
         let zone = editor.view_zone(id)?;
         let title = match document.path.to_string_lossy() {
             _ if document.scheme != TEST_DATA_SCHEME || zone.anchor.is_some() => return None,
-            path if path.contains(&format!("/{EXPECTED_PART}?")) => "Expected",
-            path if path.contains(&format!("/{ACTUAL_PART}?")) => "Actual",
+            path if path.contains(&format!("/{EXPECTED_PART}?")) => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#expected.title"), "Expected").into_owned(),
+            path if path.contains(&format!("/{ACTUAL_PART}?")) => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingDecorations#actual.title"), "Actual").into_owned(),
             _ => return None,
         };
         let setting = self.suggest_setting(editor, "editor.codeLensFontSize").as_f64().unwrap_or(0.);
@@ -853,15 +857,16 @@ impl Workbench {
             }
         };
         let result = self.result_by_id(result_id)?;
-        let (output, notice) = match test {
-            None => (result.tasks.get(task)?.output.clone(), "The test run did not record any output."),
-            Some(test) => {
-                let messages = &result.items.get(test)?.tasks[task].messages;
-                (messages.iter().filter(|message| message["type"] == 1).map(message_text).collect(), "The test case did not report any output.")
-            }
+        let output = match test {
+            None => result.tasks.get(task)?.output.clone(),
+            Some(test) => result.items.get(test)?.tasks[task].messages.iter().filter(|message| message["type"] == 1).map(message_text).collect(),
         };
         if output.is_empty() && result.completed_at.is_some() {
-            return Some(format!("\r\n{}", crate::terminal::format_message_for_terminal(notice)));
+            let notice = match test {
+                None => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsOutput#runNoOutput"), "The test run did not record any output."),
+                Some(_) => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testResultsView/testResultsOutput#caseNoOutput"), "The test case did not report any output."),
+            };
+            return Some(format!("\r\n{}", crate::terminal::format_message_for_terminal(&notice)));
         }
         Some(output)
     }
@@ -1215,7 +1220,7 @@ impl Workbench {
         let element = ResultsElement::Message { result: result.clone(), task: *task, test: test.clone(), message: *message };
         let item = &self.result_by_id(result)?.items[test];
         let value = &item.tasks[*task].messages[*message];
-        let mut context: HashMap<String, Value> = self.key_context(window);
+        let mut context: crate::contextkey::KeyContext = self.key_context(window);
         context.insert("testMessage".into(), json!(value["contextValue"].as_str().unwrap_or_default()));
         context.insert("testResultOutdated".into(), json!(item.retired));
         let first = menu_actions(&self.menus, MenuId::TestMessageContent, &context).into_iter().find_map(|action| match action {

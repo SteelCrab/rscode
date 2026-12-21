@@ -124,7 +124,7 @@ impl Workbench {
     }
 
     /// debugContext.ts `getContextForVariable` with the variable's name, value and type.
-    fn visualizer_when_context(&self, row: &RowKey, variable: &Variable, window: &Window) -> HashMap<String, Value> {
+    fn visualizer_when_context(&self, row: &RowKey, variable: &Variable, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         let menu_row = VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: row.0.clone(), parent_reference: row.1, variable: variable.clone() };
         self.variable_menu_context(&menu_row, &mut context);
@@ -272,7 +272,7 @@ impl Workbench {
             }
             _ => {
                 let (row, tracked_row, tracked) = (row.clone(), row.clone(), self.debug.visualizers.pick_buttons.clone());
-                self.visualizer_button(&id, Some("eye".into()), "Visualize Variable...".into(), foreground)
+                self.visualizer_button(&id, Some("eye".into()), crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/variablesView#useVisualizer"), "Visualize Variable...").into_owned(), foreground)
                     .debug_selector(|| "visualize-variable".into())
                     .child(gpui::canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(tracked_row, bounds), |_, _, _, _| {}).absolute().size_full())
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -288,7 +288,7 @@ impl Workbench {
     /// `VisualizedVariableRenderer.renderActionBar` on a visualized variable.
     pub(super) fn remove_visualizer_action(&self, key: &str, original: RowKey, shows: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let foreground = self.foreground_or("icon.foreground");
-        let button = self.visualizer_button(&format!("{key}/remove-viz"), Some("eye".into()), "Remove Visualizer".into(), foreground).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+        let button = self.visualizer_button(&format!("{key}/remove-viz"), Some("eye".into()), crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/variablesView#removeVisualizer"), "Remove Visualizer").into_owned(), foreground).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             workbench.remove_visualizer(&original, cx);
         }));

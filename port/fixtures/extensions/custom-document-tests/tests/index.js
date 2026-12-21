@@ -1,5 +1,5 @@
 // Editable custom documents (MainThreadCustomEditorModel): dirty state, undo and redo, save and revert through
-// the provider; run by port/tools/webview-check (FIXTURE=custom-document-tests) in both apps.
+// the provider; run by port/tools/extensions/webview-check (FIXTURE=custom-document-tests) in both apps.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

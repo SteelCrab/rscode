@@ -348,14 +348,17 @@ impl Grid {
         self.root.nth_branch(sash.branch, &mut 0).expect("the sash's branch").split.start_sash_drag(sash.index, position, alt);
     }
 
-    pub fn drag_sash(&mut self, position: f32, alt: bool) {
-        let Some(id) = self.dragged else { return };
+    pub fn drag_sash(&mut self, position: f32, alt: bool) -> bool {
+        let Some(id) = self.dragged else { return false };
         let branch = self.root.nth_branch(id, &mut 0).expect("the dragged branch");
-        branch.split.drag_sash(position, alt);
+        if !branch.split.drag_sash(position, alt) {
+            return false;
+        }
         // The dragged split keeps its size; its children and the limits a snapped view changes follow.
         branch.layout_children();
         self.root.update_limits(true);
         self.update_edge_snapping();
+        true
     }
 
     pub fn end_sash_drag(&mut self) {

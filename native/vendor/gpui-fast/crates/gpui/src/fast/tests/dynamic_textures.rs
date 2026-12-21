@@ -156,8 +156,10 @@ fn window(
     (window, paints, created)
 }
 
-#[test]
-fn an_upload_redraws_but_a_gpu_write_presents_the_cached_view() {
+/// Shows new contents of the texture a cached view painted with `show`,
+/// and checks that the window presents its last frame again, which samples
+/// the texture anew, without laying out or painting anything.
+fn presents_the_cached_view_without_a_redraw(what: &str, show: fn(&mut Window, DynamicTexture)) {
     let mut cx = TestAppContext::single();
     let (window, paints, created) = window(&mut cx);
     let platform = cx.test_window(window.into());
@@ -169,9 +171,33 @@ fn an_upload_redraws_but_a_gpu_write_presents_the_cached_view() {
     assert_eq!(paints.get(), 1, "the first draw paints the view");
     let texture = created.get().expect("the first draw created the texture");
 
-    // Update the texture from outside the view's paint, without notifying
-    // the view's entity: its cached subtree would otherwise be reused.
     cx.update_window(window.into(), |_, window, _| {
+        window.needs_present.set(false);
+        let sprite = window.rendered_frame.scene.polychrome_sprites[0];
+        show(window, texture);
+        assert!(window.needs_present.get(), "{what} presents the last frame");
+        assert!(!window.invalidator.is_dirty(), "{what} draws nothing");
+        assert_eq!(
+            window.rendered_frame.scene.polychrome_sprites[0].pad,
+            sprite.pad
+        );
+    })
+    .unwrap();
+    assert!(platform.simulate_scheduled_frame(), "{what} schedules a frame");
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(!window.needs_present.get(), "the scheduled frame presented");
+        texture.remove();
+    })
+    .unwrap();
+    assert_eq!(paints.get(), 1, "{what} renders no view");
+}
+
+#[test]
+fn an_upload_presents_the_cached_view_without_a_redraw() {
+    // Update the texture from outside the view's paint, without notifying
+    // the view's entity: the last frame painted the texture straight into
+    // its scene, so presenting that frame again shows the new contents.
+    presents_the_cached_view_without_a_redraw("an upload", |window, texture| {
         window
             .update_dynamic_texture(
                 texture,
@@ -183,39 +209,54 @@ fn an_upload_redraws_but_a_gpu_write_presents_the_cached_view() {
                 8,
             )
             .expect("the update succeeds");
-    })
-    .unwrap();
+    });
+}
 
+#[test]
+fn a_gpu_write_presents_the_cached_view_without_a_redraw() {
+    presents_the_cached_view_without_a_redraw("a GPU write", |window, texture| {
+        window
+            .refresh_dynamic_texture(texture)
+            .expect("the texture is live");
+    });
+}
+
+/// New contents of a texture the last frame did not paint (a hidden
+/// webview's, still uploading) change nothing on screen: the window neither
+/// draws nor presents. A redraw of the whole window per upload was what a
+/// webview behind another tab cost every other view.
+#[test]
+fn an_upload_to_a_texture_no_frame_paints_draws_nothing() {
+    let mut cx = TestAppContext::single();
+    let (window, paints, created) = window(&mut cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    assert_eq!(
-        paints.get(),
-        2,
-        "the cached view must be rendered again after an update"
-    );
+    let painted = created.get().expect("the first draw created the texture");
 
     cx.update_window(window.into(), |_, window, _| {
+        let unpainted = window
+            .create_dynamic_texture(size(DevicePixels(4), DevicePixels(4)), &[0u8; 64], 16)
+            .expect("the backend is installed");
         window.needs_present.set(false);
-        let scene = &window.rendered_frame.scene;
-        let sprite = scene.polychrome_sprites[0];
         window
-            .refresh_dynamic_texture(texture)
-            .expect("the texture is live");
-        assert!(window.needs_present.get());
-        assert!(!window.invalidator.is_dirty());
-        assert_eq!(
-            window.rendered_frame.scene.polychrome_sprites[0].pad,
-            sprite.pad
-        );
+            .update_dynamic_texture(
+                unpainted,
+                Bounds {
+                    origin: crate::point(DevicePixels(0), DevicePixels(0)),
+                    size: size(DevicePixels(2), DevicePixels(2)),
+                },
+                &[0u8; 16],
+                8,
+            )
+            .expect("the update succeeds");
+        assert!(!window.invalidator.is_dirty(), "an upload nothing shows draws nothing");
+        assert!(!window.refreshing, "nor marks the window for a full redraw");
+        assert!(!window.needs_present.get(), "nor presents the last frame again");
+        unpainted.remove();
+        painted.remove();
     })
     .unwrap();
-    assert!(platform.simulate_scheduled_frame());
-    cx.update_window(window.into(), |_, window, _| {
-        assert!(!window.needs_present.get());
-        texture.remove();
-    })
-    .unwrap();
-    assert_eq!(paints.get(), 2);
+    assert_eq!(paints.get(), 1, "no view rendered again");
 }

@@ -3,6 +3,7 @@
 //! the views with their headers and count badges, and the 72px extension rows with icon, name, install count,
 //! rating, description, publisher and action buttons.
 
+use crate::nls::localize_key;
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, ScrollStrategy, Stateful, Window, div, img, prelude::*, px, uniform_list};
 use serde_json::{Value, json};
 
@@ -40,7 +41,7 @@ impl Workbench {
     pub(super) fn extensions_title(&self) -> String {
         let container = crate::nls::localize_in(super::extensions_view::VIEWLET_ID, "Extensions");
         match self.extensions_viewlet.panes.as_slice() {
-            [pane] => format!("{container}: {}", crate::nls::localize_in(pane.descriptor.id, pane.descriptor.title)),
+            [pane] => format!("{container}: {}", pane.descriptor.title),
             _ => container.into_owned(),
         }
     }
@@ -66,25 +67,20 @@ impl Workbench {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
         let auto_update_on = self.auto_update_on();
         vec![
-            command("workbench.extensions.action.checkForUpdates", "Check for Extension Updates"),
+            command("workbench.extensions.action.checkForUpdates", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#checkForUpdates"), "Check for Extension Updates")),
             match auto_update_on {
-                true => command("workbench.extensions.action.disableAutoUpdate", "Disable Auto Update for All Extensions"),
-                false => command("workbench.extensions.action.enableAutoUpdate", "Enable Auto Update for All Extensions"),
+                true => command("workbench.extensions.action.disableAutoUpdate", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#disableAutoUpdate"), "Disable Auto Update for Extensions")),
+                false => command("workbench.extensions.action.enableAutoUpdate", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#enableAutoUpdate"), "Enable Auto Update for Extensions")),
             },
-            command("workbench.extensions.action.updateAllExtensions", "Update All Extensions"),
+            command("workbench.extensions.action.updateAllExtensions", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions")),
             MenuAction::Separator,
-            command("workbench.extensions.action.enableAll", "Enable All Extensions"),
-            command("workbench.extensions.action.disableAll", "Disable All Installed Extensions"),
-            MenuAction::Command { id: "extension.bisect.start".into(), title: "Start Extension Bisect".into(), enabled: self.extensions_viewlet.bisect.is_none(), checked: false, alt: None },
+            command("workbench.extensions.action.enableAll", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#enableAll"), "Enable All Extensions")),
+            command("workbench.extensions.action.disableAll", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#disableAll"), "Disable All Installed Extensions")),
+            MenuAction::Command { id: "extension.bisect.start".into(), title: localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#title.start"), "Start Extension Bisect").into_owned(), enabled: self.extensions_viewlet.bisect.is_none(), checked: false, alt: None },
             MenuAction::Separator,
-            MenuAction::Submenu { title: "Views".into(), actions: Vec::new(), checked: false },
-            MenuAction::Separator,
-            command("workbench.extensions.action.installVSIX", "Install from VSIX..."),
+            command("workbench.extensions.action.installVSIX", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#InstallFromVSIX"), "Install from VSIX...")),
             command(super::manage_stores::MANAGE_STORES, "Manage Stores..."),
         ]
-        .into_iter()
-        .filter(|action| !matches!(action, MenuAction::Submenu { actions, .. } if actions.is_empty()))
-        .collect()
     }
 
     /// The viewlet's body: the search header, then the views as the panes of its `ViewPaneContainer`. A single view
@@ -99,7 +95,7 @@ impl Workbench {
             _ => {
                 let view_panes = panes.iter().enumerate().map(|(index, pane)| ViewPane {
                     id: pane.descriptor.id,
-                    title: pane.descriptor.title.to_owned(),
+                    title: pane.descriptor.title.to_string(),
                     description: None,
                     actions: self.extensions_pane_actions(pane, cx),
                     draws_more: false,
@@ -122,7 +118,7 @@ impl Workbench {
             "workbench.views.extensions.searchOutdated" if !pane.extensions.is_empty() => {
                 let command = "workbench.extensions.action.updateAllExtensions";
                 // actionbar.css `.action-label` of an action without an icon: its title, 11px, 3px padding.
-                let label = div().id(command).px(px(3.)).rounded(px(4.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child("Update All Extensions").on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                let label = div().id(command).px(px(3.)).rounded(px(4.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#updateAll"), "Update All Extensions").into_owned()).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     drop(workbench.execute_command(command, Vec::new(), window, cx));
                 }));
@@ -148,7 +144,7 @@ impl Workbench {
         let viewlet = &self.extensions_viewlet;
         let focused = viewlet.search_focus.is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(self.color("input.background")) };
-        let placeholder = Some("Search Extensions in Marketplace".to_owned());
+        let placeholder = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#searchExtensions"), "Search Extensions in Marketplace").into_owned());
         let has_value = !viewlet.search.value.is_empty();
         let clear = self.search_action("clear-all", "workbench.extensions.action.clearExtensionsSearchResults", has_value, cx);
         let filter = self.icon("filter", 22., 16., self.foreground_or("icon.foreground")).id("extensions-filter").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(self.color("toolbar.hoverBackground"))).on_mouse_down(
@@ -459,27 +455,27 @@ impl Workbench {
     /// The label buttons an extension shows in its current state, primary first.
     pub(super) fn extension_buttons(&self, extension: &Extension, in_editor: bool) -> Vec<ButtonSpec> {
         let id = extension.identifier().id;
-        let button = |label: &str, prominent: bool, command: &'static str, args: Vec<Value>| ButtonSpec { label: label.into(), prominent, command, args, dropdown: Vec::new() };
+        let button = |label: std::borrow::Cow<'static, str>, prominent: bool, command: &'static str, args: Vec<Value>| ButtonSpec { label: label.into(), prominent, command, args, dropdown: Vec::new() };
         let mut buttons = Vec::new();
         match extension.state {
             ExtensionState::Uninstalled => {
                 let has_pre_release = extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version);
                 buttons.push(install_dropdown(id, has_pre_release, extension.store()));
             }
-            ExtensionState::Installing => buttons.push(button("Installing", false, "", Vec::new())),
-            ExtensionState::Uninstalling => buttons.push(button("Uninstalling", false, "", Vec::new())),
+            ExtensionState::Installing => buttons.push(button(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#installing"), "Installing"), false, "", Vec::new())),
+            ExtensionState::Uninstalling => buttons.push(button(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#Uninstalling"), "Uninstalling"), false, "", Vec::new())),
             ExtensionState::Installed => {
                 if extension.restart_required && !extension.is_builtin() {
-                    buttons.push(button("Restart Extensions", true, "workbench.action.restartExtensionHost", Vec::new()));
+                    buttons.push(button(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#restart extensions"), "Restart Extensions"), true, "workbench.action.restartExtensionHost", Vec::new()));
                 }
                 if extension.outdated() && extension.enablement.is_enabled() {
-                    let label = if in_editor { format!("Update to v{}", extension.latest_version()) } else { "Update".into() };
+                    let label = if in_editor { crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsActions#update to", "Update to v{0}", &[extension.latest_version()]) } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#update"), "Update").into_owned() };
                     buttons.push(ButtonSpec { label, prominent: true, command: "extensions.update", args: vec![json!(id)], dropdown: Vec::new() });
                 }
                 if in_editor {
                     buttons.extend(self.enablement_buttons(extension));
                     if !extension.is_builtin() {
-                        buttons.push(button("Uninstall", false, "extensions.uninstall", vec![json!(id)]));
+                        buttons.push(button(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#uninstallAction"), "Uninstall"), false, "extensions.uninstall", vec![json!(id)]));
                     }
                 }
             }
@@ -491,21 +487,21 @@ impl Workbench {
     fn enablement_buttons(&self, extension: &Extension) -> Vec<ButtonSpec> {
         let id = json!(extension.identifier().id);
         let has_workspace = self.folder.is_some();
-        let command = |command: &str, title: &str| MenuAction::Command { id: command.into(), title: title.into(), enabled: true, checked: false, alt: None };
+        let command = |command: &str, title: std::borrow::Cow<'static, str>| MenuAction::Command { id: command.into(), title: title.into(), enabled: true, checked: false, alt: None };
         match extension.enablement {
             EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace => {
                 let mut dropdown = Vec::new();
                 if has_workspace {
-                    dropdown.push(command("extensions.enableForWorkspace", "Enable (Workspace)"));
+                    dropdown.push(command("extensions.enableForWorkspace", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableForWorkspaceAction"), "Enable (Workspace)")));
                 }
-                vec![ButtonSpec { label: "Enable".into(), prominent: false, command: "extensions.enableGlobally", args: vec![id], dropdown }]
+                vec![ButtonSpec { label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableGloballyAction"), "Enable").into_owned(), prominent: false, command: "extensions.enableGlobally", args: vec![id], dropdown }]
             }
             EnablementState::EnabledGlobally | EnablementState::EnabledWorkspace if !extension.is_language_pack() => {
                 let mut dropdown = Vec::new();
                 if has_workspace {
-                    dropdown.push(command("extensions.disableForWorkspace", "Disable (Workspace)"));
+                    dropdown.push(command("extensions.disableForWorkspace", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#disableForWorkspaceAction"), "Disable (Workspace)")));
                 }
-                vec![ButtonSpec { label: "Disable".into(), prominent: false, command: "extensions.disableGlobally", args: vec![id], dropdown }]
+                vec![ButtonSpec { label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#disableGloballyAction"), "Disable").into_owned(), prominent: false, command: "extensions.disableGlobally", args: vec![id], dropdown }]
             }
             _ => Vec::new(),
         }
@@ -580,7 +576,7 @@ impl Workbench {
 
     /// extensionsActions.ts `getContextMenuActionsGroups`: the keys `MenuId.ExtensionContext` is read with, those the
     /// port can tell.
-    fn extension_context(&self, extension: &Extension, in_editor: bool, window: &Window) -> std::collections::HashMap<String, Value> {
+    fn extension_context(&self, extension: &Extension, in_editor: bool, window: &Window) -> crate::contextkey::KeyContext {
         let manifest = extension.local.as_ref().map(|local| &local.description["contributes"]);
         let contributes = |key: &str| manifest.is_some_and(|contributes| !contributes[key].is_null());
         let status = match extension.state {
@@ -656,22 +652,22 @@ impl Workbench {
             let user_enabled = matches!(extension.enablement, EnablementState::EnabledGlobally | EnablementState::EnabledWorkspace);
             let action = |id: &str, title: &str, enabled: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled, checked: false, alt: None };
             groups.push(vec![
-                action("extensions.enableGlobally", "Enable", self.is_disabled_globally(&identifier) && can_change),
-                action("extensions.enableForWorkspace", "Enable (Workspace)", !extension.enablement.is_enabled() && can_change_workspace),
+                action("extensions.enableGlobally", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableGloballyAction"), "Enable"), self.is_disabled_globally(&identifier) && can_change),
+                action("extensions.enableForWorkspace", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableForWorkspaceAction"), "Enable (Workspace)"), !extension.enablement.is_enabled() && can_change_workspace),
             ]);
             groups.push(vec![
-                action("extensions.disableGlobally", "Disable", extension.running && user_enabled && can_change),
-                action("extensions.disableForWorkspace", "Disable (Workspace)", extension.running && has_workspace && user_enabled && can_change_workspace),
+                action("extensions.disableGlobally", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#disableGloballyAction"), "Disable"), extension.running && user_enabled && can_change),
+                action("extensions.disableForWorkspace", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#disableForWorkspaceAction"), "Disable (Workspace)"), extension.running && has_workspace && user_enabled && can_change_workspace),
             ]);
             if !extension.is_builtin() {
                 let checked = self.is_auto_update_enabled_for(extension);
-                update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None });
+                update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableAutoUpdateLabel"), "Auto Update").into_owned(), enabled: true, checked, alt: None });
             }
             let another_version = !extension.is_builtin() && identifier.uuid.is_some();
-            install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", another_version));
-            install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
+            install.push(action("workbench.extensions.action.install.anotherVersion", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install another version"), "Install Specific Version..."), another_version));
+            install.push(action("extensions.uninstall", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#uninstallAction"), "Uninstall"), !extension.is_builtin()));
         } else if extension.state == ExtensionState::Uninstalled && gallery && !extension.gallery.as_ref().is_some_and(|gallery| needs_install_anyway(&self.stores, gallery)) {
-            install.insert(0, command("extensions.install", "Install"));
+            install.insert(0, command("extensions.install", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install"), "Install")));
         }
         update.extend(menu(&|group| group == UPDATE_ACTIONS_GROUP));
         groups.push(update);
@@ -715,10 +711,10 @@ impl Workbench {
 /// The button and its dropdown install from `store`, the store of the row.
 fn install_dropdown(id: String, has_pre_release: bool, store: Option<&str>) -> ButtonSpec {
     let prefer_pre_release = !crate::product::is_stable();
-    let (label, command) = if has_pre_release && prefer_pre_release { ("Install Pre-Release", "extensions.installPreRelease") } else { ("Install", "extensions.install") };
+    let (label, command) = if has_pre_release && prefer_pre_release { (localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install pre-release"), "Install Pre-Release"), "extensions.installPreRelease") } else { (localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install"), "Install"), "extensions.install") };
     let mut dropdown = Vec::new();
     if has_pre_release {
-        let (command, title) = if prefer_pre_release { ("extensions.install", "Install Release Version") } else { ("extensions.installPreRelease", "Install Pre-Release Version") };
+        let (command, title) = if prefer_pre_release { ("extensions.install", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install release version"), "Install Release Version")) } else { ("extensions.installPreRelease", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install pre-release version"), "Install Pre-Release Version")) };
         dropdown.push(MenuAction::Command { id: command.into(), title: title.into(), enabled: true, checked: false, alt: None });
     }
     ButtonSpec { label: label.into(), prominent: true, command, args: vec![json!(id), json!(false), json!(store)], dropdown }
@@ -745,24 +741,24 @@ pub(super) fn row_publisher(stores: &exthost::stores::Stores, extension: &Extens
 pub(super) fn extensions_filter_actions(stores: &exthost::stores::Stores) -> Vec<MenuAction> {
     let command = |id: String, title: &str| MenuAction::Command { id, title: title.into(), enabled: true, checked: false, alt: None };
     let categories = crate::extensions_model::CATEGORIES.iter().map(|category| command(format!("extensions.actions.searchByCategory.{category}"), category)).collect();
-    let sorts = SORTS.iter().map(|(id, title)| command(format!("extensions.sort.{id}"), title)).collect();
+    let sorts = SORTS.iter().map(|(id, title)| command(format!("extensions.sort.{id}"), &title())).collect();
     let store_searches: Vec<MenuAction> = stores.enabled().map(|store| command(format!("{}{}", super::manage_stores::SEARCH_BY_STORE, store.id), &store.name)).collect();
     let mut actions = vec![
-        command("extensions.filter.featured".into(), "Featured"),
-        command("workbench.extensions.action.showPopularExtensions".into(), "Most Popular"),
-        command("workbench.extensions.action.showRecommendedExtensions".into(), "Recommended"),
-        command("workbench.extensions.action.recentlyPublishedExtensions".into(), "Recently Published"),
+        command("extensions.filter.featured".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#featured filter"), "Featured")),
+        command("workbench.extensions.action.showPopularExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#most popular filter"), "Most Popular")),
+        command("workbench.extensions.action.showRecommendedExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#most popular recommended"), "Recommended")),
+        command("workbench.extensions.action.recentlyPublishedExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#recently published filter"), "Recently Published")),
         MenuAction::Separator,
-        MenuAction::Submenu { title: "Category".into(), actions: categories, checked: false },
+        MenuAction::Submenu { title: localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#filter by category"), "Category").into_owned(), actions: categories, checked: false },
         MenuAction::Separator,
-        command("workbench.extensions.action.listBuiltInExtensions".into(), "Built-in"),
-        command("workbench.extensions.action.extensionUpdates".into(), "Updates"),
-        command("workbench.extensions.action.listWorkspaceUnsupportedExtensions".into(), "Workspace Unsupported"),
-        command("workbench.extensions.action.showEnabledExtensions".into(), "Enabled"),
-        command("workbench.extensions.action.showDisabledExtensions".into(), "Disabled"),
-        command("workbench.extensions.action.installedExtensions".into(), "Installed"),
+        command("workbench.extensions.action.listBuiltInExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#builtin filter"), "Built-in")),
+        command("workbench.extensions.action.extensionUpdates".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#extension updates filter"), "Updates")),
+        command("workbench.extensions.action.listWorkspaceUnsupportedExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#workspace unsupported filter"), "Workspace Unsupported")),
+        command("workbench.extensions.action.showEnabledExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#enabled filter"), "Enabled")),
+        command("workbench.extensions.action.showDisabledExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#disabled filter"), "Disabled")),
+        command("workbench.extensions.action.installedExtensions".into(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#installed filter"), "Installed")),
         MenuAction::Separator,
-        MenuAction::Submenu { title: "Sort By".into(), actions: sorts, checked: false },
+        MenuAction::Submenu { title: localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sorty by"), "Sort By").into_owned(), actions: sorts, checked: false },
     ];
     if store_searches.len() > 1 {
         actions.insert(6, MenuAction::Submenu { title: "Store".into(), actions: store_searches, checked: false });
@@ -771,7 +767,14 @@ pub(super) fn extensions_filter_actions(stores: &exthost::stores::Stores) -> Vec
 }
 
 /// The Sort By submenu: `extensions.sort.<id>` and its title.
-pub(super) const SORTS: [(&str, &str); 5] = [("installs", "Install Count"), ("rating", "Rating"), ("name", "Name"), ("publishedDate", "Published Date"), ("updateDate", "Updated Date")];
+type SortLabel = fn() -> std::borrow::Cow<'static, str>;
+pub(super) const SORTS: [(&str, SortLabel); 5] = [
+    ("installs", || localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sort by installs"), "Install Count")),
+    ("rating", || localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sort by rating"), "Rating")),
+    ("name", || localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sort by name"), "Name")),
+    ("publishedDate", || localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sort by published date"), "Published Date")),
+    ("updateDate", || localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sort by update date"), "Updated Date")),
+];
 
 fn extension_local_icon(extension: &Extension) -> Option<std::path::PathBuf> {
     let local = extension.local.as_ref()?;

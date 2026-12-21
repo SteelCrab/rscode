@@ -81,3 +81,15 @@ fn display_language_restart_dialog_uses_the_language_pack_templates() {
     assert_eq!(message, "要重新啟動 RSCode 以切換到 English 嗎?");
     assert_eq!(detail, "若要將顯示語言變更為 English，RSCode 必須重新啟動。");
 }
+
+#[test]
+fn display_language_restart_preserves_the_language_name_when_reordered() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/services/localization/electron-browser/localeService": {
+            "restartDisplayLanguageMessage1": "{1} auswählen und {0} neu starten?"
+        }
+    }));
+    let (message, detail) = restart_dialog_text("Deutsch {0}");
+    assert_eq!(message, format!("Deutsch {{0}} auswählen und {} neu starten?", crate::product::name_long()));
+    assert_eq!(detail, format!("To change the display language to Deutsch {{0}}, {} needs to restart.", crate::product::name_long()));
+}

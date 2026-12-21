@@ -5,6 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::nls::localize_args;
+
 /// Ports the `IVariableResolveContext` data plus the environment and user home that
 /// `AbstractVariableResolverService` awaits. `folder` is the `folderUri` passed to `resolveAsync`.
 #[derive(Clone, Debug, Default)]
@@ -146,7 +148,7 @@ fn evaluate_single_variable(
     config: &dyn Fn(&str) -> Option<Value>,
 ) -> Result<String, String> {
     let inner = &id[2..id.len() - 1];
-    let (variable, argument) = match inner.split_once(':') {
+    let (variable, argument) = match inner.split_once(':').filter(|_| inner != ":") {
         Some((name, arg)) => (name, Some(arg).filter(|arg| !arg.is_empty())),
         None => (inner, None),
     };
@@ -154,8 +156,10 @@ fn evaluate_single_variable(
     let file_path = || -> Result<String, String> {
         match &context.file {
             Some(file) => Ok(file.to_string_lossy().into_owned()),
-            None => Err(format!(
-                "Variable {id} can not be resolved. Please open an editor."
+            None => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveFile",
+                "Variable {0} can not be resolved. Please open an editor.",
+                &[id],
             )),
         }
     };
@@ -163,9 +167,10 @@ fn evaluate_single_variable(
         let file = file_path()?;
         match workspace_folder_for_file(&context.folders, Path::new(&file)) {
             Some(folder) => Ok(folder.to_string_lossy().into_owned()),
-            None => Err(format!(
-                "Variable {id}: can not find workspace folder of '{}'.",
-                basename(&file)
+            None => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveFolderForFile",
+                "Variable {0}: can not find workspace folder of '{1}'.",
+                &[id, basename(&file)],
             )),
         }
     };
@@ -177,8 +182,10 @@ fn evaluate_single_variable(
                 .find(|(folder_name, _)| folder_name == name)
             {
                 Some((_, path)) => Ok(path.to_string_lossy().into_owned()),
-                None => Err(format!(
-                    "Variable {kind} can not be resolved. No such folder '{name}'."
+                None => Err(localize_args(
+                    "vs/workbench/services/configurationResolver/common/variableResolver#canNotFindFolder",
+                    "Variable {0} can not be resolved. No such folder '{1}'.",
+                    &[kind, name],
                 )),
             };
         }
@@ -186,12 +193,16 @@ fn evaluate_single_variable(
             return Ok(folder.to_string_lossy().into_owned());
         }
         if context.folders.len() > 1 {
-            return Err(format!(
-                "Variable {kind} can not be resolved in a multi folder workspace. Scope this variable using ':' and a workspace folder name."
+            return Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveWorkspaceFolderMultiRoot",
+                "Variable {0} can not be resolved in a multi folder workspace. Scope this variable using ':' and a workspace folder name.",
+                &[kind],
             ));
         }
-        Err(format!(
-            "Variable {kind} can not be resolved. Please open a folder."
+        Err(localize_args(
+            "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveWorkspaceFolder",
+            "Variable {0} can not be resolved. Please open a folder.",
+            &[kind],
         ))
     };
     let has_folder = context.folder.is_some() || argument.is_some();
@@ -199,8 +210,10 @@ fn evaluate_single_variable(
     match variable {
         "env" => {
             let Some(name) = argument else {
-                return Err(format!(
-                    "Variable {id} can not be resolved because no environment variable name is given."
+                return Err(localize_args(
+                    "vs/workbench/services/configurationResolver/common/variableResolver#missingEnvVarName",
+                    "Variable {0} can not be resolved because no environment variable name is given.",
+                    &[id],
                 ));
             };
             // Windows names variables in any case (variableResolver.ts lowercases them there).
@@ -211,16 +224,22 @@ fn evaluate_single_variable(
         }
         "config" => {
             let Some(section) = argument else {
-                return Err(format!(
-                    "Variable {id} can not be resolved because no settings name is given."
+                return Err(localize_args(
+                    "vs/workbench/services/configurationResolver/common/variableResolver#missingConfigName",
+                    "Variable {0} can not be resolved because no settings name is given.",
+                    &[id],
                 ));
             };
             match config(section) {
-                None | Some(Value::Null) => Err(format!(
-                    "Variable {id} can not be resolved because setting '{section}' not found."
+                None | Some(Value::Null) => Err(localize_args(
+                    "vs/workbench/services/configurationResolver/common/variableResolver#configNotFound",
+                    "Variable {0} can not be resolved because setting '{1}' not found.",
+                    &[id, section],
                 )),
-                Some(Value::Object(_)) => Err(format!(
-                    "Variable {id} can not be resolved because '{section}' is a structured value."
+                Some(Value::Object(_)) => Err(localize_args(
+                    "vs/workbench/services/configurationResolver/common/variableResolver#configNoString",
+                    "Variable {0} can not be resolved because '{1}' is a structured value.",
+                    &[id, section],
                 )),
                 Some(value) => Ok(js_string(&value)),
             }
@@ -233,26 +252,34 @@ fn evaluate_single_variable(
         }
         "userHome" => match &context.home {
             Some(home) => Ok(home.to_string_lossy().into_owned()),
-            None => Err(format!(
-                "Variable {id} can not be resolved. UserHome path is not defined"
+            None => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveUserHome",
+                "Variable {0} can not be resolved. UserHome path is not defined",
+                &[id],
             )),
         },
         "lineNumber" => match context.line_number {
             Some(line) => Ok(line.to_string()),
-            None => Err(format!(
-                "Variable {id} can not be resolved. Make sure to have a line selected in the active editor."
+            None => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveLineNumber",
+                "Variable {0} can not be resolved. Make sure to have a line selected in the active editor.",
+                &[id],
             )),
         },
         "columnNumber" => match context.column_number {
             Some(column) => Ok(column.to_string()),
-            None => Err(format!(
-                "Variable {id} can not be resolved. Make sure to have a column selected in the active editor."
+            None => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveColumnNumber",
+                "Variable {0} can not be resolved. Make sure to have a column selected in the active editor.",
+                &[id],
             )),
         },
         "selectedText" => match context.selected_text.as_deref() {
             Some(text) if !text.is_empty() => Ok(text.to_string()),
-            _ => Err(format!(
-                "Variable {id} can not be resolved. Make sure to have some text selected in the active editor."
+            _ => Err(localize_args(
+                "vs/workbench/services/configurationResolver/common/variableResolver#canNotResolveSelectedText",
+                "Variable {0} can not be resolved. Make sure to have some text selected in the active editor.",
+                &[id],
             )),
         },
         "file" => file_path(),
@@ -288,7 +315,8 @@ fn evaluate_single_variable(
             || id.to_string(),
             |path| path.to_string_lossy().into_owned(),
         )),
-        "pathSeparator" | "/" => Ok("/".to_string()),
+        "pathSeparator" | "/" => Ok(config::variables::PATH_SEPARATOR.to_string()),
+        "pathListSeparator" | ":" => Ok(config::variables::PATH_LIST_SEPARATOR.to_string()),
         _ => Ok(id.to_string()),
     }
 }
@@ -312,6 +340,7 @@ fn js_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_string(),
+        Value::Number(number) => config::variables::js_number(number.as_f64().expect("JSON numbers are finite")),
         other => other.to_string(),
     }
 }
@@ -391,6 +420,25 @@ mod tests {
 
     fn run(text: &str, folder: bool) -> Result<String, String> {
         resolve(text, &context(folder), &no_config)
+    }
+
+    #[test]
+    fn localized_variable_errors_preserve_identifiers() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/configurationResolver/common/variableResolver": {
+                "configNotFound": "Brak {1} dla {0}",
+                "canNotFindFolder": "Brak {1} ({0})"
+            }
+        }));
+        assert_eq!(run("${config:editor.fontFamily}", true).unwrap_err(), "Brak editor.fontFamily dla ${config:editor.fontFamily}");
+        assert_eq!(run("${workspaceFolder:src}", true).unwrap_err(), "Brak src (workspaceFolder)");
+        assert_eq!(run("${command:foo} ${input:bar}", true).unwrap(), "${command:foo} ${input:bar}");
+    }
+
+    #[test]
+    fn configuration_numbers_resolve_like_javascript() {
+        let config = settings(json!({ "editor": { "fontSize": 2.0, "lineHeight": 1.5 } }));
+        assert_eq!(resolve("${config:editor.fontSize} ${config:editor.lineHeight}", &context(true), &config).unwrap(), "2 1.5");
     }
 
     #[test]
@@ -742,7 +790,8 @@ mod tests {
             ("${selectedText}", "hello"),
             ("${userHome}", "/Users/me"),
             ("${cwd}", "/VSCode/workspaceLocation"),
-            ("${pathSeparator}${/}", "//"),
+            ("${pathSeparator}${/}", if cfg!(windows) { r"\\" } else { "//" }),
+            ("${pathListSeparator}${:}", if cfg!(windows) { ";;" } else { "::" }),
             ("${execPath}", "${execPath}"),
         ];
         for (text, expected) in cases {

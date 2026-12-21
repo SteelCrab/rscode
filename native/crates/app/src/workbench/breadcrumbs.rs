@@ -127,7 +127,7 @@ impl Workbench {
         if !self.breadcrumbs_visible(editor) {
             return;
         }
-        let last = self.breadcrumb_elements().len() - 1;
+        let Some(last) = self.breadcrumb_elements().len().checked_sub(1) else { return };
         self.focus_breadcrumb(last, window, cx);
         if select {
             self.select_breadcrumb(last, Payload::Pick(None), window, cx);
@@ -170,7 +170,7 @@ impl Workbench {
     /// `_onSelectEvent`: Reveal opens a file or reveals a symbol, else `breadcrumbs.useQuickPick` opens Quick Open,
     /// else the item's picker shows.
     fn select_breadcrumb(&mut self, index: usize, payload: Payload, window: &mut Window, cx: &mut Context<Self>) {
-        let element = self.breadcrumb_elements().swap_remove(index);
+        let Some(element) = self.breadcrumb_elements().into_iter().nth(index) else { return };
         let group = self.editors.id;
         if payload == Payload::Reveal {
             return self.reveal_breadcrumb(index, element, window, cx);
@@ -221,10 +221,12 @@ impl Workbench {
         let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, super::editor_view::BREADCRUMBS_HEIGHT).unzip();
         let (scheme, path) = self.breadcrumbs_resource(editor, notebook_path);
         let (segments, _, has_root_folder) = self.breadcrumb_file_segments(&scheme, &path);
-        let file = segments.len() - 1;
-        // Each item above the file is the folder as many levels up, `~` the home and a workspace's name its folder.
-        let mut elements: Vec<_> = (0..file).map(|index| BreadcrumbElement::Folder(scheme.clone(), path.ancestors().nth(file - index).expect("an ancestor per item").to_path_buf(), has_root_folder && index == 0)).collect();
-        elements.push(BreadcrumbElement::File(scheme, path));
+        let mut elements = Vec::with_capacity(segments.len());
+        if let Some(file) = segments.len().checked_sub(1) {
+            // Each item above the file is the folder as many levels up, `~` the home and a workspace's name its folder.
+            elements.extend((0..file).map(|index| BreadcrumbElement::Folder(scheme.clone(), path.ancestors().nth(file - index).expect("an ancestor per item").to_path_buf(), has_root_folder && index == 0)));
+            elements.push(BreadcrumbElement::File(scheme, path));
+        }
         match notebook_items {
             Some(items) => elements.extend(items.iter().map(|_| BreadcrumbElement::Symbol(None))),
             None => {

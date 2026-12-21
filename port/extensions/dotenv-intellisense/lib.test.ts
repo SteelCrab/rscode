@@ -20,3 +20,21 @@ test('the variables of a .env file', () => {
 test('the files dotenv reads', () => {
 	expect(['.env', '.env.local', '.envrc', 'env', 'prod.env'].map(isEnvFile)).toEqual([true, true, false, false, false]);
 });
+
+test('completes dotted and dashed names inside quoted environment lookups', () => {
+	const keys = variableNames('APP.CONFIG=example\nAPP-CONFIG=example\n');
+	const inputs = [
+		['process.env["APP.CO', 'APP.CONFIG'],
+		["Deno.env.get('APP-CO", 'APP-CONFIG'],
+		['os.getenv("APP.CO', 'APP.CONFIG'],
+		['std::env::var("APP-CO', 'APP-CONFIG'],
+	] as const;
+	for (const [input, key] of inputs) {
+		const typed = typedName(input, false);
+		expect(typed).toBeDefined();
+		expect(keys.filter(name => name.startsWith(typed!))).toEqual([key]);
+	}
+	expect(typedName('process.env.APP.CO', false)).toBeUndefined();
+	expect(typedName('process.env.APP-CO', false)).toBeUndefined();
+	expect(typedName('VALUE=http://${APP.CO', true)).toBeUndefined();
+});

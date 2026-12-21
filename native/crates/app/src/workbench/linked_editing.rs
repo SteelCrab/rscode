@@ -57,7 +57,7 @@ impl Workbench {
     }
 
     /// `LinkedEditingInputVisible`.
-    pub(super) fn linked_editing_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn linked_editing_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("LinkedEditingInputVisible".into(), json!(!self.linked_editing.ranges.is_empty()));
     }
 

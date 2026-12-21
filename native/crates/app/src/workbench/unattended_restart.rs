@@ -93,7 +93,7 @@ impl Workbench {
 
     /// `describeEditors`' kind: the upstream input's `typeId`, then its `editorId` when that differs.
     fn editor_kind(&self, editor: &OpenEditor) -> String {
-        use super::modal_editor_group::{PREFERENCES_EDITOR_SCHEME, PROFILES_EDITOR_PATH, SETTINGS_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH};
+        use super::modal_editor_group::{APPEARANCE_EDITOR_PATH, PREFERENCES_EDITOR_SCHEME, PROFILES_EDITOR_PATH, SETTINGS_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH};
         let document = editor.document();
         let custom = self.webview_panels.panels.iter().any(|panel| panel.custom.is_some() && panel.shows(editor));
         let type_id = match document.scheme.as_str() {
@@ -116,6 +116,7 @@ impl Workbench {
                 Some(SETTINGS_EDITOR_PATH) => "workbench.input.settings2",
                 Some(PROFILES_EDITOR_PATH) => "workbench.input.userDataProfiles",
                 Some(WORKSPACE_TRUST_EDITOR_PATH) => "workbench.input.workspaceTrust",
+                Some(APPEARANCE_EDITOR_PATH) => "workbench.input.appearanceEditor",
                 _ => "workbench.input.keybindings",
             },
             _ => "workbench.editors.resourceEditorInput",

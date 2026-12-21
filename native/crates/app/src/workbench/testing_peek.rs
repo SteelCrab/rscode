@@ -91,7 +91,7 @@ impl Workbench {
     }
 
     /// `testing.isPeekVisible` on the editor that has the peek.
-    pub(super) fn testing_peek_context(&self, editor: &OpenEditor, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn testing_peek_context(&self, editor: &OpenEditor, context: &mut crate::contextkey::KeyContext) {
         if self.testing_peek.as_ref().is_some_and(|peek| peek.layout.model_id == editor.model_id) {
             context.insert("testing.isPeekVisible".into(), json!(true));
         }

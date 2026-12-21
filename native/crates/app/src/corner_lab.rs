@@ -1,11 +1,11 @@
 //! Rounded quads against Chromium: port/fixtures/corners/lab.json drawn by GPUI must give the pixels the
-//! reference's Chromium gives the same boxes as CSS (port/fixtures/corners/chromium.png, from port/tools/corner-lab).
+//! reference's Chromium gives the same boxes as CSS (port/fixtures/corners/chromium.png, from port/tools/ui/corner-lab).
 
 use gpui::{AppContext, BoxShadow, Div, HeadlessAppContext, IntoElement, ParentElement, Render, Styled, div, point, px, rgba, size};
 use serde_json::Value;
 use std::sync::Arc;
 
-/// port/tools/corner-lab's grid: 8 columns of 48px cells, each box 8px into its cell.
+/// port/tools/ui/corner-lab's grid: 8 columns of 48px cells, each box 8px into its cell.
 const CELL: f32 = 48.;
 const COLUMNS: usize = 8;
 const INSET: f32 = 8.;

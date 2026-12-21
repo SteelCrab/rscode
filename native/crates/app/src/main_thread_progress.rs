@@ -48,7 +48,7 @@ impl ProgressTask {
     /// `updateNotification`'s `titleAndMessage`.
     fn title_and_message(&self) -> Option<String> {
         match (&self.title, &self.step_message) {
-            (Some(title), Some(message)) => Some(format!("{title}: {message}")),
+            (Some(title), Some(message)) => Some(crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.text2", "{0}: {1}", &[title, message])),
             (title, message) => title.clone().or_else(|| message.clone()),
         }
     }
@@ -57,8 +57,12 @@ impl ProgressTask {
 impl Workbench {
     /// `$startProgress(handle, options, extensionId)`.
     pub(crate) fn start_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
-        let options = &args[1];
+        // An extension can send fewer arguments than the method takes, so a missing one reads as null rather than
+        // indexing out of bounds and aborting the window (#629).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let handle = at(0).as_u64().unwrap_or_default();
+        let options = at(1);
         self.hold_active_during_progress(handle, cx);
         let (priority, delayed) = match options["location"].as_u64() {
             Some(LOCATION_NOTIFICATION) => (Priority::Default, false),
@@ -72,7 +76,7 @@ impl Workbench {
         };
         let cancellable = match &options["cancellable"] {
             Value::String(label) => Some(label.clone()),
-            Value::Bool(true) => Some("Cancel".to_owned()),
+            Value::Bool(true) => Some(crate::nls::localize_key(Some("vs/workbench/services/progress/browser/progressService#cancel"), "Cancel").into_owned()),
             _ => None,
         };
         let task = ProgressTask {
@@ -97,22 +101,24 @@ impl Workbench {
 
     /// `$progressReport(handle, { message, increment })`.
     pub(crate) fn report_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
-        self.report_activity_progress(handle, &args[1], cx);
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let handle = at(0).as_u64().unwrap_or_default();
+        self.report_activity_progress(handle, at(1), cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
-        let message = args[1]["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
+        let message = at(1)["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
         if message.is_some() {
             task.window_message = message.clone();
         }
         task.step_message = message;
-        self.update_progress_notification(handle, args[1]["increment"].as_f64(), window, cx);
+        self.update_progress_notification(handle, at(1)["increment"].as_f64(), window, cx);
         Outcome::done()
     }
 
     /// `$progressEnd(handle)`: the notification closes, after `MIN_NOTIFICATION_TIME` from the start when it showed
     /// without a delay; a shown window progress entry stays `WINDOW_DELAY` at least.
     pub(crate) fn end_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
+        let handle = args.first().and_then(Value::as_u64).unwrap_or_default();
         self.release_progress_activity(handle, cx);
         self.end_activity_progress(handle, window, cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
@@ -192,7 +198,11 @@ impl Workbench {
             notification.primary.push(Action { id: "progress.cancel".into(), label: label.clone(), run: Run::Reply(0) });
         }
         if let Some(id) = &task.extension_id {
-            notification.secondary.push(Action { id: id.clone(), label: "Manage Extension".into(), run: Run::Command("_extensions.manage".into(), vec![json!(id)]) });
+            notification.secondary.push(Action {
+                id: id.clone(),
+                label: crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadProgress#manageExtension"), "Manage Extension").into(),
+                run: Run::Command("_extensions.manage".into(), vec![json!(id)]),
+            });
         }
         let Some(key) = self.notify(notification) else { return };
         let (sender, receiver) = oneshot::channel();
@@ -236,17 +246,25 @@ impl Workbench {
         let message = task.window_message.as_deref().map(strip_icons);
         let (text, tooltip) = match (title, message, &task.source) {
             (Some(title), Some(message), source) => {
-                let text = format!("{title}: {message}");
-                (text.clone(), source.as_ref().map_or(text, |source| format!("[{source}] {title}: {message}")))
+                let text = crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.text2", "{0}: {1}", &[&title, &message]);
+                (
+                    text.clone(),
+                    source
+                        .as_ref()
+                        .map_or(text, |source| crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.title3", "[{0}] {1}: {2}", &[source, &title, &message])),
+                )
             }
-            (Some(text), None, source) | (None, Some(text), source) => (text.clone(), source.as_ref().map_or(text.clone(), |source| format!("[{source}]: {text}"))),
+            (Some(text), None, source) | (None, Some(text), source) => (
+                text.clone(),
+                source.as_ref().map_or(text.clone(), |source| crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.title2", "[{0}]: {1}", &[source, &text])),
+            ),
             (None, None, _) => return None,
         };
         Some(StatusEntry {
             entry_id: "status.progress".into(),
             extension_id: None,
             id: "status.progress".into(),
-            name: "Progress Message".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/services/progress/browser/progressService#status.progress"), "Progress Message").into(),
             text,
             tooltip: Some(strip_icons(&tooltip).trim().to_owned()),
             command: Some(json!("notifications.showList")),

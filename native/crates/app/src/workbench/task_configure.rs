@@ -18,18 +18,13 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task};
 use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
-/// `TaskService.requestTrust`.
-const TRUST_MESSAGE: &str = "Listing and running tasks requires that some of the files in this workspace be executed as code.";
-/// The `tasksJsonComment` a new tasks.json starts with.
-const TASKS_JSON_COMMENT: &str = "\t// See https://go.microsoft.com/fwlink/?LinkId=733558 \n\t// for the documentation about the tasks.json format";
-
 impl Workbench {
     /// `_trust`: in an untrusted workspace the workspace trust request comes first; `run` only once trusted.
     pub(super) fn with_task_trust(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> Outcome + 'static) -> Outcome {
         if self.workspace_trust.is_trusted() {
             return run(self, window, cx);
         }
-        let answer = match self.request_workspace_trust(&json!({ "message": TRUST_MESSAGE }), window, cx) {
+        let answer = match self.request_workspace_trust(&json!({ "message": crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.requestTrust"), "Listing and running tasks requires that some of the files in this workspace be executed as code.") }), window, cx) {
             Outcome::Ready(Ok(Value::Bool(true))) => return run(self, window, cx),
             Outcome::Ready(_) => return Outcome::done(),
             Outcome::Pending(answer) => answer,
@@ -79,7 +74,7 @@ impl Workbench {
         if needs_create_or_open || user == configured {
             let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
             let exists = folder.as_ref().is_some_and(|folder| folder.join(".vscode/tasks.json").exists());
-            let label = if exists { "Open tasks.json file" } else { "Create tasks.json file from template" };
+            let label = if exists { crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.openJsonFile"), "Open tasks.json file") } else { crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.createJsonFile"), "Create tasks.json file from template") };
             if !entries.is_empty() {
                 entries.push(Entry::Separator(None));
             }
@@ -98,12 +93,12 @@ impl Workbench {
             if self.setting(&format!("{task_type}.autoDetect")) == "off" {
                 let mut name = task_type.to_owned();
                 name[..1].make_ascii_uppercase();
-                let label = format!("$(gear) {name} task detection is turned off. Enable {task_type} task detection...");
+                let label = format!("$(gear) {}", crate::nls::localize_args("vs/workbench/contrib/tasks/browser/taskQuickPick#TaskQuickPick.changeSettingsOptions", "{0} task detection is turned off. Enable {1} task detection...", &[&name, task_type]));
                 push_entry(&mut entries, &mut picks, Item { label, always_show: true, ..Item::default() }, TaskPick::EnableDetection(task_type.into()));
             }
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a task to configure".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickTask"), "Select a task to configure").into_owned());
         input.match_on_description = true;
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Configure, pins: None }));
@@ -142,8 +137,8 @@ impl Workbench {
         let mut picks = Vec::new();
         if let Some(selected) = &selected {
             let label = match group {
-                "build" => format!("{} is already marked as the default build task", selected.label),
-                _ => format!("{} is already marked as the default test task.", selected.label),
+                "build" => crate::nls::localize_args("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.defaultBuildTaskExists", "{0} is already marked as the default build task", &[&selected.label]),
+                _ => crate::nls::localize_args("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.defaultTestTaskExists", "{0} is already marked as the default test task.", &[&selected.label]),
             };
             let item = Item { label, ..self.task_item(selected) };
             push_entry(&mut entries, &mut picks, Item { buttons: Vec::new(), ..item }, TaskPick::Task(selected.clone()));
@@ -158,7 +153,10 @@ impl Workbench {
             push_entry(&mut entries, &mut picks, item, TaskPick::Task(task));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(format!("Select the task to be used as the default {group} task"));
+        input.placeholder = Some(match group {
+            "build" => crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickDefaultBuildTask"), "Select the task to be used as the default build task").into_owned(),
+            _ => crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.pickDefaultTestTask"), "Select the task to be used as the default test task").into_owned(),
+        });
         input.match_on_description = true;
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::ConfigureDefault(group), pins: None }));
@@ -187,7 +185,7 @@ impl Workbench {
     pub(super) fn customize_task(&mut self, task: &Task, properties: Map<String, Value>, open_config: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.task_file(task) else { return };
         if file.has_parse_errors {
-            self.notify(Notification::new(Severity::Warning, "The current task configuration has errors. Please fix the errors first before customizing a task."));
+            self.notify(Notification::new(Severity::Warning, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#customizeParseErrors"), "The current task configuration has errors. Please fix the errors first before customizing a task.")));
             return;
         }
         let (index, mut to_customize) = customizable_task(task, file.config.as_ref());
@@ -198,7 +196,7 @@ impl Workbench {
                 let content = new_tasks_json(&to_customize, self.setting(INSERT_SPACES.key) == true, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
                 let parent = file.path.parent().expect("tasks.json is in a folder");
                 if let Err(error) = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&file.path, content)) {
-                    return self.notify_error(format!("Unable to write {}: {error}", file.path.display()));
+                    return self.notify_error(crate::nls::localize_args("vs/platform/files/common/fileService#err.write", "Unable to write file '{0}' ({1})", &[&file.path.to_string_lossy(), &error.to_string()]));
                 }
                 self.reload_task_settings();
             }
@@ -356,7 +354,8 @@ fn group_kind(group: &Value) -> Value {
 /// The content of a new tasks.json holding `task`, tabs turned into spaces with `editor.insertSpaces`.
 pub(super) fn new_tasks_json(task: &Value, insert_spaces: bool, tab_size: usize) -> String {
     let value = json!({ "version": "2.0.0", "tasks": [task] });
-    let content = format!("{{\n{TASKS_JSON_COMMENT}{}", &stringify_tabs(&value)[1..]);
+    let comment = crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#tasksJsonComment"), "\t// See https://go.microsoft.com/fwlink/?LinkId=733558 \n\t// for the documentation about the tasks.json format");
+    let content = format!("{{\n{comment}{}", &stringify_tabs(&value)[1..]);
     if !insert_spaces {
         return content;
     }

@@ -3,6 +3,7 @@
 //! ones by `GalleryExtension::publisher_trust_key`, and `workbench.extensions.action.manageTrustedPublishers`
 //! (extensions.contribution.ts) untrusts them.
 
+use crate::nls::localize_key;
 use exthost::stores::{ExtensionInfo, GalleryExtension, Stores};
 use futures::channel::oneshot;
 use gpui::Context;
@@ -68,8 +69,8 @@ impl Workbench {
             let rows = trusted_rows(&workbench.trusted_publishers());
             let mut input = QuickInput::new(0, Kind::QuickPick);
             input.can_select_many = true;
-            input.title = Some("Manage Trusted Extension Publishers".into());
-            input.placeholder = Some("Choose which publishers to trust".into());
+            input.title = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#trustedPublishers"), "Manage Trusted Extension Publishers").into());
+            input.placeholder = Some(localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#trustedPublishersPlaceholder"), "Choose which publishers to trust").into());
             input.set_items(rows.iter().enumerate().map(|(handle, row)| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: row.label.clone(), description: Some(row.description.clone()), picked: true, ..Item::default() })).collect());
             let picked = workbench.choose(input, window, cx);
             cx.spawn(async move |workbench, cx| {
@@ -132,7 +133,7 @@ impl Workbench {
         if self.skip_dialogs {
             anyhow::bail!("DialogService: refused to show dialog in tests. Contents: {}", title(&publishers));
         }
-        let install = if publishers.len() > 1 { "Trust Publishers & Install" } else { "Trust Publisher & Install" };
+        let install = if publishers.len() > 1 { localize_key(Some("vs/workbench/services/extensionManagement/common/extensionManagementService#trust publishers and install"), "Trust Publishers & &&Install") } else { localize_key(Some("vs/workbench/services/extensionManagement/common/extensionManagementService#trust and install"), "Trust Publisher & &&Install") };
         let dialog = CustomDialog {
             icon: "warning",
             message: title(&publishers),
@@ -141,7 +142,7 @@ impl Workbench {
             inputs: Vec::new(),
             checkbox: None,
             checkbox_checked: false,
-            buttons: [install, "Learn More", "Cancel"].map(|label| DialogButton { label: label.into(), detail: None }).into(),
+            buttons: [install, localize_key(Some("vs/workbench/services/extensionManagement/common/extensionManagementService#learnMore"), "&&Learn More"), localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")].map(|label| DialogButton { label: label.into(), detail: None }).into(),
             cancel: Some(2),
         };
         let answer = self.show_custom_dialog(dialog, cx);
@@ -218,9 +219,9 @@ fn is_publisher_trusted(extension: &GalleryExtension, product_trusted: &Value, u
 
 fn title(publishers: &[Publisher]) -> String {
     match publishers {
-        [one] => format!("Do you trust the publisher \"{}\"?", one.display_name),
-        [first, second] => format!("Do you trust publishers \"{}\" and \"{}\"?", first.display_name, second.display_name),
-        [first, rest @ ..] => format!("Do you trust the publisher \"{}\" and {} others?", first.display_name, rest.len()),
+        [one] => crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#checkTrustedPublisherTitle", "Do you trust the publisher \"{0}\"?", &[&one.display_name]),
+        [first, second] => crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#checkTwoTrustedPublishersTitle", "Do you trust publishers \"{0}\" and \"{1}\"?", &[&first.display_name, &second.display_name]),
+        [first, rest @ ..] => crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#checkAllTrustedPublishersTitle", "Do you trust the publisher \"{0}\" and {1} others?", &[&first.display_name, &rest.len().to_string()]),
         [] => unreachable!("the dialog names at least the extension's publisher"),
     }
 }
@@ -229,23 +230,26 @@ fn title(publishers: &[Publisher]) -> String {
 fn details(untrusted: &[&GalleryExtension], others: &[Publisher], publishers: &[Publisher]) -> Vec<String> {
     let [extension] = untrusted else {
         let (first, last) = (&publishers[0], &publishers[publishers.len() - 1]);
-        let first = format!("This is the first time you're installing extensions from publishers {} and {}.", registered_publisher(first), registered_publisher(last));
+        let first = crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#multiInstallMessage", "This is the first time you're installing extensions from publishers {0} and {1}.", &[&registered_publisher(first), &registered_publisher(last)]);
         return publisher_paragraphs(first, publishers);
     };
-    let mut first = format!("The extension {} is published by {}.", extension_link(extension), registered_publisher(&Publisher::of(extension)));
-    if others.is_empty() {
-        first.push_str(" This is the first extension you're installing from this publisher.");
+    let extension_name = extension_link(extension);
+    let publisher = registered_publisher(&Publisher::of(extension));
+    let first = if others.is_empty() {
+        crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#message1", "The extension {0} is published by {1}. This is the first extension you're installing from this publisher.", &[&extension_name, &publisher])
     } else {
+        let first = crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#extension published by message", "The extension {0} is published by {1}.", &[&extension_name, &publisher]);
         let kind = if extension.extension_pack.is_empty() { "dependencies" } else { "extensionPack" };
         let command = format!("command:extension.open?{}", urlencoding(&json!([extension.id, kind]).to_string()));
         let links: Vec<String> = others.iter().map(registered_publisher).collect();
-        let named = match links.as_slice() {
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        let additional = match links.as_slice() {
+            [one] => crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#singleUntrustedPublisher", "Installing this extension will also install [extensions]({0}) published by {1}.", &[&command, one]),
+            [rest @ .., last] => crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#message3", "Installing this extension will also install [extensions]({0}) published by {1} and {2}.", &[&command, &rest.join(", "), last]),
             [] => unreachable!(),
         };
-        first.push_str(&format!("&nbsp;Installing this extension will also install [extensions]({command}) published by {named}.&nbsp;This is the first time you're installing extensions from these publishers."));
-    }
+        let notice = localize_key(Some("vs/workbench/services/extensionManagement/common/extensionManagementService#firstTimeInstallingMessage"), "This is the first time you're installing extensions from these publishers.");
+        format!("{first}&nbsp;{additional}&nbsp;{notice}")
+    };
     publisher_paragraphs(first, publishers)
 }
 
@@ -260,18 +264,21 @@ fn publisher_paragraphs(first: String, publishers: &[Publisher]) -> Vec<String> 
             let authority = link.split("://").nth(1).unwrap_or(link).split('/').next().unwrap_or_default();
             let domain = format!("$(link-external) {}", escape_label(authority));
             let domain = gallery_href(link).map_or(domain.clone(), |link| format!("[{domain}]({link})"));
-            paragraphs.push(format!("$(verified-filled)&nbsp;{} has verified ownership of {domain}.", publisher_link(publisher)));
+            paragraphs.push(format!("$(verified-filled)&nbsp;{}", crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#verifiedPublisherWithName", "{0} has verified ownership of {1}.", &[&publisher_link(publisher), &domain])));
         }
         match unverified.as_slice() {
             [] => {}
-            [one] => paragraphs.push(format!("$(unverified)&nbsp;{} is [**not** verified]({UNVERIFIED_LINK}).", publisher_link(one))),
-            [rest @ .., last] => paragraphs.push(format!("$(unverified)&nbsp;{} and {} are [**not** verified]({UNVERIFIED_LINK}).", rest.iter().map(|publisher| publisher_link(publisher)).collect::<Vec<_>>().join(", "), publisher_link(last))),
+            [one] => paragraphs.push(format!("$(unverified)&nbsp;{}", crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#unverifiedPublisherWithName", "{0} is [**not** verified]({1}).", &[&publisher_link(one), UNVERIFIED_LINK]))),
+            [rest @ .., last] => paragraphs.push(format!("$(unverified)&nbsp;{}", crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#unverifiedPublishers", "{0} and {1} are [**not** verified]({2}).", &[&rest.iter().map(|publisher| publisher_link(publisher)).collect::<Vec<_>>().join(", "), &publisher_link(last), UNVERIFIED_LINK]))),
         }
     } else {
-        paragraphs.push(format!("$(unverified)&nbsp;All publishers are [**not** verified]({UNVERIFIED_LINK})."));
+        paragraphs.push(format!("$(unverified)&nbsp;{}", crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#allUnverifed", "All publishers are [**not** verified]({0}).", &[UNVERIFIED_LINK])));
     }
-    let publisher = if publishers.len() > 1 { "publishers" } else { "publisher" };
-    paragraphs.push(format!("{} has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the {publisher}.", crate::product::name_long()));
+    paragraphs.push(if publishers.len() > 1 {
+        crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#message4", "{0} has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the publishers.", &[crate::product::name_long()])
+    } else {
+        crate::nls::localize_args("vs/workbench/services/extensionManagement/common/extensionManagementService#message2", "{0} has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the publisher.", &[crate::product::name_long()])
+    });
     paragraphs
 }
 
@@ -359,6 +366,21 @@ mod tests {
             publisher_domain: verified.map(|verified| ("https://example.com".to_owned(), verified)),
             ..GalleryExtension::default()
         }
+    }
+
+    #[test]
+    fn publisher_trust_reorders_names_and_keeps_links() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/extensionManagement/common/extensionManagementService": {
+                "checkTwoTrustedPublishersTitle": "Czy ufasz {1} i {0}?",
+                "message1": "Wydawca {1} udostępnia {0}."
+            }
+        }));
+        let first = extension("alpha", "Alpha", None);
+        let second = extension("beta", "Beta {0}", None);
+        let publishers = [Publisher::of(&first), Publisher::of(&second)];
+        assert_eq!(title(&publishers), "Czy ufasz Beta {0} i Alpha?");
+        assert_eq!(details(&[&first], &[], &publishers[..1])[0], "Wydawca [Alpha](https://open-vsx.org/namespace/alpha) udostępnia [Deutsch Language Pack](https://open-vsx.org/extension/alpha/pack).");
     }
 
     #[test]

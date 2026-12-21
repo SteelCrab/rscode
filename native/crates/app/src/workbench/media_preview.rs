@@ -27,8 +27,6 @@ const AUDIO_PREVIEW_FILE_PATTERN: &str = "*.{mp3,wav,ogg,oga}";
 const SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID: &str = "imagePreview.selectZoomLevel";
 /// `webviewGenericCspSource`.
 const CSP_SOURCE: &str = "'self' https://*.vscode-cdn.net";
-const OPEN_IN_TEXT_EDITOR: &str = "Open in Text Editor";
-const FULLSCREEN_DESCRIPTION: &str = "Use the player's fullscreen control to view the video in a floating dialog. Press Escape to return to the inline player.";
 const IMAGE_PAGE: &str = include_str!("media_preview/image.html");
 const PLAYER_PAGE: &str = include_str!("media_preview/player.html");
 /// mediaPlayerEditorInput.ts `maxMediaSourceSize`.
@@ -68,7 +66,7 @@ pub(super) fn media_preview_contributions() -> Vec<Contribution> {
     let contribution = |view_type: &str, display_name: &str, pattern: &str| Contribution {
         view_type: view_type.to_owned(),
         display_name: display_name.to_owned(),
-        provider: "Built-in".to_owned(),
+        provider: crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
         patterns: vec![pattern.to_owned()],
         rank: RANK_BUILTIN,
         diff_rank: RANK_BUILTIN,
@@ -77,9 +75,9 @@ pub(super) fn media_preview_contributions() -> Vec<Contribution> {
         accessibility_help: None,
     };
     vec![
-        contribution(IMAGE_PREVIEW_EDITOR_ID, "Image Preview", IMAGE_PREVIEW_FILE_PATTERN),
-        contribution(VIDEO_PREVIEW_EDITOR_ID, "Video Preview", VIDEO_PREVIEW_FILE_PATTERN),
-        contribution(AUDIO_PREVIEW_EDITOR_ID, "Audio Preview", AUDIO_PREVIEW_FILE_PATTERN),
+        contribution(IMAGE_PREVIEW_EDITOR_ID, &crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution#imagePreview.displayName"), "Image Preview"), IMAGE_PREVIEW_FILE_PATTERN),
+        contribution(VIDEO_PREVIEW_EDITOR_ID, &crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution#videoPreview.displayName"), "Video Preview"), VIDEO_PREVIEW_FILE_PATTERN),
+        contribution(AUDIO_PREVIEW_EDITOR_ID, &crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution#audioPreview.displayName"), "Audio Preview"), AUDIO_PREVIEW_FILE_PATTERN),
     ]
 }
 
@@ -109,8 +107,11 @@ impl Workbench {
         });
     }
 
-    /// mediaPreview.contribution.ts `createEditorInput`: one preview per file and editor, opened in the active group.
+    /// mediaPreview.contribution.ts `createEditorInput`: one preview per file and editor in the target group.
     pub(super) fn open_media_preview(&mut self, kind: MediaKind, view_type: &str, resource: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if !self.enter_requested_modal_group(&options["position"], window, cx) {
+            self.activate_column(&options["position"], None);
+        }
         // mediaPreview.contribution.ts registers without `singlePerResource`: a preview in another group stays, the
         // active group gets its own.
         let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
@@ -127,7 +128,7 @@ impl Workbench {
                 let roots = json!({ "enableScripts": true, "localResourceRoots": [{ "scheme": root.scheme, "authority": root.authority, "path": root.path }] });
                 // mediaPlayerEditorInput.ts keeps the webview while hidden, so playback goes on.
                 let retain = kind != MediaKind::Image;
-                let custom = Some(CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, diff: None });
+                let custom = Some(CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, outline: None, diff: None });
                 let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, view_type, title, &Value::Null, roots, retain, custom);
                 let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
                 panel.media = Some(media);
@@ -318,7 +319,7 @@ impl Workbench {
     fn show_zoom_level_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entries = ZOOM_LEVEL_PICKS.iter().enumerate().map(|(handle, scale)| Entry::Item(Item { handle: handle as i64, label: zoom_label(*scale), ..Item::default() })).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select zoom level".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions#imagePreview.selectZoomLevelPlaceholder"), "Select zoom level").into_owned());
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::ImageZoom);
         self.show_quick_input(id, window, cx);
@@ -354,15 +355,15 @@ impl MediaPreview {
             MediaKind::Image => {
                 // A Git LFS pointer gets no source, so the page shows its message where a decode error goes.
                 let (src, load_error) = match self.git_lfs {
-                    true => (String::new(), "The image is stored with Git LFS and is not available for preview."),
-                    false => (src, "An error occurred while loading the image."),
+                    true => (String::new(), crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor#imagePreview.gitLfs"), "The image is stored with Git LFS and is not available for preview.")),
+                    false => (src, crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor#imagePreview.loadError"), "An error occurred while loading the image.")),
                 };
                 IMAGE_PAGE
-                    .replace("{{aria_label}}", &escape(&format!("Image Preview: {name}")))
+                    .replace("{{aria_label}}", &escape(&crate::nls::localize_args("vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor#imagePreview.ariaLabel", "Image Preview: {0}", &[&name])))
                     .replace("{{src}}", &json!(src).to_string())
                     // The view state comes back from the page: `<` escaped so a `</script>` in it stays a string.
                     .replace("{{view_state}}", &self.view_state.to_string().replace('<', "\\u003c"))
-                    .replace("{{load_error}}", &json!(load_error).to_string())
+                    .replace("{{load_error}}", &json!(load_error).to_string().replace('<', "\\u003c"))
             }
             MediaKind::Audio | MediaKind::Video => {
                 let audio = self.kind == MediaKind::Audio;
@@ -373,28 +374,32 @@ impl MediaPreview {
                         let looped = if *looped == true { " loop" } else { "" };
                         // The page hands the native fullscreen control to the modal part.
                         let fullscreen = match fullscreen {
-                            true => format!(" data-fullscreen-dialog aria-description=\"{}\"", escape(FULLSCREEN_DESCRIPTION)),
+                            true => format!(" data-fullscreen-dialog aria-description=\"{}\"", escape(&crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.fullscreenDescription"), "Use the player's fullscreen control to view the video in a floating dialog. Press Escape to return to the inline player."))),
                             false => String::new(),
                         };
                         format!("<video src=\"{}\" controls playsinline{fullscreen}{auto_play}{looped}></video>", escape(&src))
                     }
                 };
                 let error = match (audio, self.git_lfs) {
-                    (true, true) => "The audio file is stored with Git LFS and is not available for preview.",
-                    (false, true) => "The video file is stored with Git LFS and is not available for preview.",
-                    (true, false) => "An error occurred while loading the audio file.",
-                    (false, false) => "An error occurred while loading the video file.",
+                    (true, true) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#audioPreview.gitLfs"), "The audio file is stored with Git LFS and is not available for preview."),
+                    (false, true) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.gitLfs"), "The video file is stored with Git LFS and is not available for preview."),
+                    (true, false) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#audioPreview.loadError"), "An error occurred while loading the audio file."),
+                    (false, false) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.loadError"), "An error occurred while loading the video file."),
                 };
                 // The file only holds a pointer to the media, so the page does not try to play it.
                 let (media, body_class) = if self.git_lfs { (String::new(), " class=\"error\"") } else { (media, "") };
                 PLAYER_PAGE
                     .replace("{{body_class}}", body_class)
                     .replace("{{media}}", &media)
-                    .replace("{{error_message}}", &escape(error))
+                    .replace("{{error_message}}", &escape(&error))
                     .replace("{{max_media_source_size}}", &MAX_MEDIA_SOURCE_SIZE.to_string())
             }
         };
-        page.replace("{{csp_source}}", CSP_SOURCE).replace("{{nonce}}", &nonce).replace("{{open_in_text_editor}}", &escape(OPEN_IN_TEXT_EDITOR))
+        let open = match self.kind {
+            MediaKind::Image => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor#mediaPreview.openInTextEditor"), "Open in Text Editor"),
+            _ => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#mediaPreview.openInTextEditor"), "Open in Text Editor"),
+        };
+        page.replace("{{csp_source}}", CSP_SOURCE).replace("{{nonce}}", &nonce).replace("{{open_in_text_editor}}", &escape(&open))
     }
 }
 
@@ -411,7 +416,7 @@ fn codecs_message(kind: MediaKind, resource: &files::Resource, info: Option<code
     let info = info?;
     let preview_kind = if kind == MediaKind::Audio { "audio" } else { "video" };
     let open_externally: Vec<Value> = match can_open_externally(resource) {
-        true => vec![json!({ "label": "Open File", "message": "open-externally" })],
+        true => vec![json!({ "label": crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#mediaPreview.openExternally"), "Open File"), "message": "open-externally" })],
         false => Vec::new(),
     };
     let codecs = |track_kind: &str| {
@@ -420,7 +425,7 @@ fn codecs_message(kind: MediaKind, resource: &files::Resource, info: Option<code
         let mut actions = open_externally.clone();
         // Only a file whose own kind of track cannot play fails to load.
         if track_kind == preview_kind {
-            actions.push(json!({ "label": OPEN_IN_TEXT_EDITOR, "message": "reopen-as-text" }));
+            actions.push(json!({ "label": crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#mediaPreview.openInTextEditor"), "Open in Text Editor"), "message": "reopen-as-text" }));
         }
         let mime_types: Vec<String> = tracks.iter().map(|track| format!("{track_kind}/{}; codecs=\"{}\"", info.container, track.codec)).collect();
         Some(json!({ "mimeTypes": mime_types, "warning": unsupported_codec_warning(preview_kind, first), "actions": actions }))
@@ -435,14 +440,13 @@ fn codecs_message(kind: MediaKind, resource: &files::Resource, info: Option<code
 
 /// mediaPlayerEditorInput.ts `_getUnsupportedCodecWarning`.
 fn unsupported_codec_warning(preview_kind: &str, track: &codecs::Track) -> String {
-    let (named, unnamed) = match (track.kind, preview_kind) {
-        ("video", _) => ("This video uses the {0} codec, which can't be played in the video preview.", "This video uses a codec that can't be played in the video preview."),
-        (_, "audio") => ("This audio file uses the {0} codec, which can't be played in the audio preview.", "This audio file uses a codec that can't be played in the audio preview."),
-        _ => ("This video's audio uses the {0} codec, which can't be played in the video preview.", "This video's audio uses a codec that can't be played in the video preview."),
-    };
-    match track.name {
-        Some(name) => named.replace("{0}", name),
-        None => unnamed.to_owned(),
+    match (track.kind, preview_kind, track.name) {
+        ("video", _, Some(name)) => crate::nls::localize_args("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.unsupportedVideoCodec", "This video uses the {0} codec, which can't be played in the video preview.", &[name]),
+        ("video", _, None) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.unsupportedUnknownVideoCodec"), "This video uses a codec that can't be played in the video preview.").into_owned(),
+        (_, "audio", Some(name)) => crate::nls::localize_args("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#audioPreview.unsupportedCodec", "This audio file uses the {0} codec, which can't be played in the audio preview.", &[name]),
+        (_, "audio", None) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#audioPreview.unsupportedUnknownCodec"), "This audio file uses a codec that can't be played in the audio preview.").into_owned(),
+        (_, _, Some(name)) => crate::nls::localize_args("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.unsupportedAudioCodec", "This video's audio uses the {0} codec, which can't be played in the video preview.", &[name]),
+        (_, _, None) => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPlayerEditorInput#videoPreview.unsupportedUnknownAudioCodec"), "This video's audio uses a codec that can't be played in the video preview.").into_owned(),
     }
 }
 
@@ -468,8 +472,8 @@ fn can_open_externally(resource: &files::Resource) -> bool {
 /// mediaPreviewStatusBar.ts `getImageZoomLabel`, None for `fit`.
 fn zoom_label(scale: Option<f64>) -> String {
     match scale {
-        Some(scale) => format!("{}%", (scale * 100.).round()),
-        None => "Whole Image".into(),
+        Some(scale) => crate::nls::localize_args("vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.zoomPercent", "{0}%", &[&(scale * 100.).round().to_string()]),
+        None => crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.zoomFit"), "Whole Image").into_owned(),
     }
 }
 
@@ -478,11 +482,11 @@ pub(super) fn format_size(size: u64) -> String {
     const KB: f64 = 1024.;
     let size = size as f64;
     match size {
-        size if size < KB => format!("{size}B"),
-        size if size < KB * KB => format!("{:.2}KB", size / KB),
-        size if size < KB * KB * KB => format!("{:.2}MB", size / KB / KB),
-        size if size < KB * KB * KB * KB => format!("{:.2}GB", size / KB / KB / KB),
-        size => format!("{:.2}TB", size / KB / KB / KB / KB),
+        size if size < KB => crate::nls::localize_args("vs/platform/files/common/files#sizeB", "{0}B", &[&size.to_string()]),
+        size if size < KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeKB", "{0}KB", &[&format!("{:.2}", size / KB)]),
+        size if size < KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeMB", "{0}MB", &[&format!("{:.2}", size / KB / KB)]),
+        size if size < KB * KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        size => crate::nls::localize_args("vs/platform/files/common/files#sizeTB", "{0}TB", &[&format!("{:.2}", size / KB / KB / KB / KB)]),
     }
 }
 
@@ -504,7 +508,7 @@ pub(super) fn encode_path(path: &Path) -> String {
 }
 
 /// webview.ts `asWebviewUri` without a remote, with `encodeAuthority`.
-fn as_webview_uri(resource: &files::Resource) -> String {
+pub(super) fn as_webview_uri(resource: &files::Resource) -> String {
     let mut authority = String::new();
     for character in resource.authority.chars() {
         if character.is_ascii_alphanumeric() {
@@ -569,6 +573,25 @@ mod tests {
         assert_eq!(codecs_message(MediaKind::Video, &file("/w/a.mp4"), Some(codecs::MediaInfo { container: "mp4", tracks: vec![] })), None);
         assert_eq!(webm_type_message(info())["mimeType"], "video/webm; codecs=\"vp9,opus\"");
         assert_eq!(webm_type_message(None)["mimeType"], Value::Null);
+    }
+
+    #[test]
+    fn preview_translates_controls_and_escapes_the_image_name_and_script_text() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor": {
+                "imagePreview.ariaLabel": "{0} — podgląd",
+                "imagePreview.loadError": "Błąd </script>",
+                "mediaPreview.openInTextEditor": "Otwórz w edytorze"
+            },
+            "vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar": { "imagePreview.zoomPercent": "% {0}" }
+        }));
+        let media = MediaPreview { kind: MediaKind::Image, resource: files::Resource::file("/w/A&B{0}.png"), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
+        let page = media.page(&Value::Null, &Value::Null, false);
+        assert!(page.contains("A&amp;B{0}.png — podgląd"));
+        assert!(page.contains("Otwórz w edytorze"));
+        assert!(page.contains(r"Błąd \u003c/script>"));
+        assert_eq!(zoom_label(Some(1.25)), "% 125");
+        assert_eq!(zoom_label(None), "Whole Image");
     }
 
     #[test]

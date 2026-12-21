@@ -37,7 +37,7 @@ pub(super) fn format_pinned<P: Clone>(mut entries: Vec<Entry>, picks: &mut Vec<P
     }
     let mut with_pinned = Vec::new();
     if !pinned_items.is_empty() {
-        with_pinned.push(Entry::Separator(Some("pinned".into())));
+        with_pinned.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickPickPin#terminal.commands.pinned"), "pinned").into_owned())));
         with_pinned.extend(pinned_items.into_iter().map(Entry::Item));
     }
     with_pinned.extend(entries.iter().cloned());
@@ -61,8 +61,8 @@ pub(super) fn toggle_pin(mut stored: Vec<Value>, item: &Item, unpin: bool) -> Ve
 }
 
 fn pin_button(pinned: bool) -> Button {
-    let (handle, codicon, tooltip) = if pinned { (PINNED_BUTTON, "pinned", "Pinned command") } else { (PIN_BUTTON, "pin", "Pin command") };
-    Button { handle, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), ..Button::default() }
+    let (handle, codicon, tooltip) = if pinned { (PINNED_BUTTON, "pinned", crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickPickPin#pinnedCommand"), "Pinned command")) } else { (PIN_BUTTON, "pin", crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickPickPin#pinCommand"), "Pin command")) };
+    Button { handle, codicon: Some(codicon.into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }
 }
 
 /// `getItemIdentifier`: the item's `id`, else label, description and detail as a template string joins them,

@@ -35,15 +35,15 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         let choices = [
-            ("Continue without scanning the task output".to_owned(), MatcherChoice::Continue),
-            ("Never scan the task output for this task".to_owned(), MatcherChoice::Never),
-            (format!("Never scan the task output for {task_type} tasks"), MatcherChoice::NeverForType(task_type.clone())),
-            ("Learn more about scanning the task output".to_owned(), MatcherChoice::LearnMore),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.attachProblemMatcher.continueWithout"), "Continue without scanning the task output").into_owned(), MatcherChoice::Continue),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.attachProblemMatcher.never"), "Never scan the task output for this task").into_owned(), MatcherChoice::Never),
+            (crate::nls::localize_args("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.attachProblemMatcher.neverType", "Never scan the task output for {0} tasks", &[&task_type]), MatcherChoice::NeverForType(task_type.clone())),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.attachProblemMatcher.learnMoreAbout"), "Learn more about scanning the task output").into_owned(), MatcherChoice::LearnMore),
         ];
         for (label, choice) in choices {
             push_entry(&mut entries, &mut picks, Item { label, ..Item::default() }, TaskPick::Matcher(task.clone(), choice));
         }
-        entries.push(Entry::Separator(Some("associate".into())));
+        entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.associate"), "associate").into_owned())));
         let mut matchers: Vec<_> = self.tasks.matchers.pickable().collect();
         matchers.sort_by(|a, b| locale_compare(a.label.as_deref().unwrap_or_default(), b.label.as_deref().unwrap_or_default()));
         for matcher in matchers {
@@ -54,7 +54,7 @@ impl Workbench {
             push_entry(&mut entries, &mut picks, Item { label, description, ..Item::default() }, TaskPick::Matcher(task.clone(), choice));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select for which kind of errors and warnings to scan the task output".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#selectProblemMatcher"), "Select for which kind of errors and warnings to scan the task output").into_owned());
         input.match_on_description = true;
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::AttachMatcher, pins: None }));

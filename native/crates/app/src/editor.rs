@@ -98,6 +98,9 @@ pub struct TextDocument {
     pub tokens: Tokenization,
     /// `TextModel.isTooLargeForTokenization`, decided at creation: no tokens, folding, word highlights or sticky scroll.
     pub too_large_for_tokenization: bool,
+    /// `TextModel.isTooLargeForSyncing`, decided at creation: over `_MODEL_SYNC_LIMIT`, so the extension host never
+    /// gets the model (`shouldSynchronizeModel`).
+    pub too_large_for_syncing: bool,
     /// Why the file editor shows the editor placeholder in place of this empty model.
     pub open_error: Option<OpenError>,
 }
@@ -113,6 +116,9 @@ pub enum OpenError {
     NotFound,
     /// Any other read error.
     Failed,
+    /// `createEditorOpenError(message, [], { forceMessage: true, forceSeverity: Severity.Info })`: the message
+    /// with the info icon and the default Try Again and Show Logs.
+    Info(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,7 +195,8 @@ impl TextDocument {
         let eol = found_eol.unwrap_or_else(|| default_eol(settings, path, &language_id));
         let too_large_for_tokenization = too_large_for_tokenization(text, lines.len(), settings, path, &language_id);
         let tokens = languages.tokenization(&language_id, settings, too_large_for_tokenization, &lines);
-        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, open_error: None }
+        let too_large_for_syncing = too_large_for_syncing(text);
+        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, too_large_for_syncing, open_error: None }
     }
 
     pub fn uri_string(&self) -> String {
@@ -456,25 +463,27 @@ pub fn active_indent_guide(levels: &[usize], line: usize) -> (Range<usize>, usiz
 /// The indent level of each line, as `getLinesIndentGuides` (guidesTextModelPart.ts) computes it:
 /// a blank line takes its level from the lines with content around it.
 pub fn indent_guides(lines: &[String], tab_size: usize, indent_size: usize, off_side: bool) -> Vec<usize> {
-    let indents: Vec<Option<usize>> = lines.iter().map(|line| indent_level(line, tab_size)).collect();
     let mut levels = Vec::with_capacity(lines.len());
-    for (index, indent) in indents.iter().enumerate() {
-        if let Some(indent) = indent {
-            levels.push(indent.div_ceil(indent_size));
+    let mut previous_indent = None;
+    for (index, line) in lines.iter().enumerate() {
+        let Some(indent) = indent_level(line, tab_size) else {
             continue;
-        }
-        let above = indents[..index].iter().rev().find_map(|indent| *indent);
-        let below = indents[index + 1..].iter().find_map(|indent| *indent);
-        let level = match (above, below) {
-            (Some(above), Some(below)) if above < below => 1 + above / indent_size,
-            (Some(above), Some(below)) if above == below => below.div_ceil(indent_size),
-            (Some(_), Some(below)) if off_side => below.div_ceil(indent_size),
-            (Some(_), Some(below)) => 1 + below / indent_size,
-            // At the top or bottom of the file.
-            _ => 0,
         };
+        let level = indent.div_ceil(indent_size);
+        // Fill the whole run of blank lines now that both surrounding indents are known.
+        if levels.len() < index {
+            let blank_level = match previous_indent {
+                Some(above) if above < indent => 1 + above / indent_size,
+                Some(above) if above == indent || off_side => level,
+                Some(_) => 1 + indent / indent_size,
+                None => 0,
+            };
+            levels.resize(index, blank_level);
+        }
         levels.push(level);
+        previous_indent = Some(indent);
     }
+    levels.resize(lines.len(), 0);
     levels
 }
 
@@ -558,21 +567,37 @@ pub fn pattern_words(pattern: &onig::Regex, line: &str) -> Vec<Range<usize>> {
     words
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times `word_occurrences` scanned a document on this thread.
+    pub(crate) static OCCURRENCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whole-word, case-sensitive occurrences of `word` in char ranges, as `TextualDocumentHighlightProvider` finds them.
+/// The lines are searched as UTF-8, whose matches start on char boundaries; only a match's char columns are counted.
 pub fn word_occurrences(lines: &[String], word: &str) -> Vec<(usize, Range<usize>)> {
-    let word: Vec<char> = word.chars().collect();
+    #[cfg(test)]
+    OCCURRENCE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let mut found = Vec::new();
+    if word.is_empty() {
+        return found;
+    }
+    let word_chars = word.chars().count();
     for (line_index, line) in lines.iter().enumerate() {
-        let chars: Vec<char> = line.chars().collect();
-        let mut start = 0;
-        while start + word.len() <= chars.len() {
+        // The byte the char columns are counted to, and its char column.
+        let (mut counted, mut column) = (0, 0);
+        let mut from = 0;
+        while let Some(offset) = line[from..].find(word) {
+            let start = from + offset;
             let end = start + word.len();
-            let bounded = (start == 0 || !is_word_char(chars[start - 1])) && (end == chars.len() || !is_word_char(chars[end]));
-            if bounded && chars[start..end] == word[..] {
-                found.push((line_index, start..end));
-                start = end;
+            let bounded = line[..start].chars().next_back().is_none_or(|c| !is_word_char(c)) && line[end..].chars().next().is_none_or(|c| !is_word_char(c));
+            if bounded {
+                column += line[counted..start].chars().count();
+                counted = start;
+                found.push((line_index, column..column + word_chars));
+                from = end;
             } else {
-                start += 1;
+                from = start + line[start..].chars().next().map_or(1, char::len_utf8);
             }
         }
     }
@@ -584,7 +609,7 @@ pub fn word_occurrences(lines: &[String], word: &str) -> Vec<(usize, Range<usize
 pub fn line_overflow(text: &str, limit: Option<usize>) -> Option<(usize, usize, String)> {
     let limit = limit.filter(|limit| text.len() > *limit)?;
     let (byte, _) = text.char_indices().nth(limit)?;
-    Some((limit, byte, format!("Show more ({})", overflowing_char_count(text[byte..].chars().count()))))
+    Some((limit, byte, crate::nls::localize_args("vs/editor/common/viewLayout/viewLineRenderer#showMore", "Show more ({0})", &[&overflowing_char_count(text[byte..].chars().count())])))
 }
 
 /// viewLines.css .mtkoverflow: the label in the editor font, 4px padding and a 1px border on both sides.
@@ -595,7 +620,7 @@ pub fn show_more_width(label: &str, char_width: f32) -> f32 {
 /// viewLineRenderer.ts `renderOverflowingCharCount`.
 fn overflowing_char_count(count: usize) -> String {
     match count {
-        0..1024 => format!("{count} chars"),
+        0..1024 => crate::nls::localize_args("vs/editor/common/viewLayout/viewLineRenderer#overflow.chars", "{0} chars", &[&count.to_string()]),
         1024..1_048_576 => format!("{:.1} KB", count as f64 / 1024.),
         _ => format!("{:.1} MB", count as f64 / 1024. / 1024.),
     }
@@ -627,6 +652,12 @@ pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
 }
 
+/// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
+/// joiner. `_renderLine` counts each as a column for the tab stops; the caret's x is the drawn one, as in the DOM.
+fn is_zero_width_character(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}')
+}
+
 /// The visible columns char `c` takes at visible column `visible` (`charWidth` of `_renderLine`): a full-width
 /// char two, a char past U+FFFF two (upstream counts its two UTF-16 units).
 pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
@@ -639,8 +670,11 @@ pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
 }
 
 /// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
-/// it (`typicalFullwidthCharacterWidth`), the rest their `char_columns`.
+/// it (`typicalFullwidthCharacterWidth`), a zero-width one takes no room, the rest their `char_columns`.
 pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
+    if is_zero_width_character(c) {
+        return 0.;
+    }
     if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
 }
 
@@ -659,18 +693,28 @@ pub fn set_full_width_columns(columns: f32) {
     FULL_WIDTH_COLUMNS.set(columns);
 }
 
-/// The char index nearest to x `target` in columns, for a click on the text.
+/// The char index nearest to x `target` in columns, for a click on the text. The left one on a tie, as
+/// `LineLayout::position_at`: a zero-width char starts and ends at one x, and the caret goes before it.
 pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
     let (mut visible, mut x) = (0, 0.);
     for (index, c) in line.chars().enumerate() {
         let width = char_advance(c, visible, tab_size);
-        if target < x + width / 2. {
+        if target <= x + width / 2. {
             return index;
         }
         x += width;
         visible += char_columns(c, visible, tab_size);
     }
     line.chars().count()
+}
+
+/// textModel.ts `_MODEL_SYNC_LIMIT`: 50 MB of UTF-16 units, the line ends counted.
+const MODEL_SYNC_LIMIT: usize = 50 * 1024 * 1024;
+
+/// textModel.ts `_isTooLargeForSyncing`: the text is over `MODEL_SYNC_LIMIT`. A UTF-16 length is at most the UTF-8
+/// one, so only a long text needs counting.
+pub(crate) fn too_large_for_syncing(text: &str) -> bool {
+    text.len() > MODEL_SYNC_LIMIT && text.encode_utf16().count() > MODEL_SYNC_LIMIT
 }
 
 /// textModel.ts `LARGE_FILE_SIZE_THRESHOLD` (UTF-16 units) and `LARGE_FILE_LINE_COUNT_THRESHOLD`, with
@@ -781,6 +825,9 @@ pub struct OpenEditor {
     cursor_states: cursor_undo::CursorStates,
     /// Occurrences of the word at the cursor, by line and char range.
     pub highlights: Vec<(usize, Range<usize>)>,
+    /// The last textual query of `refresh_highlights`: the model version, the word and its occurrences, which another
+    /// selection on the same word and version shows again without scanning the document.
+    word_query: Option<(u32, String, Vec<(usize, Range<usize>)>)>,
     /// inPlaceReplace.ts `valueSetReplacement`: the replaced value's line and char range, under the version that made it.
     pub value_set_replacement: Option<(u32, usize, Range<usize>)>,
     /// anchorSelect.ts: the selection anchor, while the group's code editor shows this model.
@@ -862,7 +909,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1037,6 +1084,21 @@ pub struct EditorGroup {
 }
 
 impl EditorGroup {
+    pub fn active_tab_id(&self) -> Option<u32> {
+        self.recent.first().copied()
+    }
+
+    /// textModelTokens.ts isAttachedToEditor. A cached editor remains attached without another draw.
+    pub fn shows_tokenizing_model(&self, tab: u32, model: &SharedModel) -> bool {
+        if self.active_tab_id() == Some(tab) || self.other_groups.iter().any(|group| group.recent.first() == Some(&tab)) {
+            return true;
+        }
+        // A split can still display the same model after the original tab closes.
+        std::iter::once(self.id).chain(self.other_groups.iter().map(|group| group.id))
+            .filter_map(|id| self.group_active(id))
+            .any(|(editor, _)| Rc::ptr_eq(&editor.model, model))
+    }
+
     /// The model the code editor edits: the active editor's, or the modified side of the active diff editor.
     pub fn active(&self) -> Option<&OpenEditor> {
         if let Some(id) = self.drawn {
@@ -1654,11 +1716,15 @@ impl EditorGroup {
         }
     }
 
+    /// Every code editor of every group: `code_editors` and the other groups' tabs. `active` can return any of
+    /// them, so one left out keeps a cursor past the end of a line another editor of its model shortened.
     fn synced_editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
         let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors)
+        let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
+        let peek_editors = self.peek_editors.iter_mut().map(|peek| &mut peek.editor);
+        self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
     }
 
     /// Shows the model at `index` of `models` in a new editor.
@@ -1798,8 +1864,11 @@ impl EditorGroup {
         }
     }
 
+    /// editorGroupModel.ts `setEditorActive`: an editor the group does not have changes nothing. A click or key can
+    /// name a tab of an earlier frame that is gone by now (rscode#867).
     pub fn activate(&mut self, index: usize) {
-        let id = self.editors[index].model_id;
+        let Some(editor) = self.editors.get(index) else { return };
+        let id = editor.model_id;
         let shown = self.recent.first().copied();
         self.recent.retain(|recent| *recent != id);
         self.recent.insert(0, id);
@@ -1983,6 +2052,21 @@ mod tests {
     }
 
     #[test]
+    fn activating_an_editor_the_group_does_not_have_changes_nothing() {
+        // editorGroupModel.ts `setEditorActive` returns when `findEditor` finds no editor (rscode#867).
+        let mut group = EditorGroup::default();
+        group.activate(0);
+        assert_eq!(group.active_index(), None);
+
+        let mut document = TextDocument::untitled(Path::new("/w/a.txt"), "a", None, &Languages::new(&[]), &crate::default_settings().lock().unwrap());
+        document.scheme = "file".into();
+        group.open(document, false);
+        let recent = group.recent.clone();
+        group.activate(1);
+        assert_eq!((group.active_index(), &group.recent), (Some(0), &recent));
+    }
+
+    #[test]
     fn long_lines_stop_rendering_after_the_limit() {
         // viewLineRenderer.test.ts 'overflow': "Hello " then "Show more (6 chars)".
         assert_eq!(line_overflow("Hello world!", Some(6)), Some((6, 6, "Show more (6 chars)".to_string())));
@@ -2071,6 +2155,27 @@ mod tests {
         let python = lines("def f():\n    x\n\ny\n");
         assert_eq!(indent_guides(&python, 4, 4, false), [0, 1, 1, 0, 0]);
         assert_eq!(indent_guides(&python, 4, 4, true), [0, 1, 0, 0, 0]);
+        for off_side in [false, true] {
+            assert_eq!(indent_guides(&lines("a\n\n\tb"), 4, 4, off_side), [0, 1, 1]);
+            assert_eq!(indent_guides(&lines("  a\n\n\t\tb"), 4, 4, off_side), [1, 1, 2]);
+            assert_eq!(indent_guides(&lines("    a\n\n\t\tb"), 4, 4, off_side), [1, 2, 2]);
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_blank_lines_takes_one_indent_guide_level() {
+        let blank_count = 16_000;
+        let mut text = lines("\n\tdeep");
+        text.extend([String::new(), " \t".into()].into_iter().cycle().take(blank_count));
+        let after_blanks = text.len();
+        text.extend(lines("  shallow\n\n  same\n"));
+
+        for (off_side, blank_level) in [(false, 2), (true, 1)] {
+            let levels = indent_guides(&text, 4, 2, off_side);
+            assert_eq!(levels[..2], [0, 2]);
+            assert!(levels[2..after_blanks].iter().all(|&level| level == blank_level));
+            assert_eq!(levels[after_blanks..], [1, 1, 1, 0]);
+        }
     }
 
     #[test]
@@ -2090,6 +2195,16 @@ mod tests {
     fn finds_whole_word_occurrences() {
         let text = lines("Port port Port.\nexport Port");
         assert_eq!(word_occurrences(&text, "Port"), [(0, 0..4), (0, 10..14), (1, 7..11)]);
+    }
+
+    /// The occurrences are char ranges: multi-byte chars before and inside a match count once, and a match touching a
+    /// word char on either side is skipped.
+    #[test]
+    fn finds_whole_word_occurrences_by_char_column() {
+        let text = lines("über über_x xüber über\nü über\nüberüber über");
+        assert_eq!(word_occurrences(&text, "über"), [(0, 0..4), (0, 18..22), (1, 2..6), (2, 9..13)]);
+        assert_eq!(word_occurrences(&text, "über_x"), [(0, 5..11)]);
+        assert!(word_occurrences(&text, "x").is_empty(), "each x touches a word char");
     }
 
     #[test]
@@ -2123,6 +2238,25 @@ mod tests {
     }
 
     #[test]
+    fn background_tokenization_follows_tabs_across_splits_without_drawing() {
+        let settings = crate::default_settings();
+        let languages = Languages::new(&[]);
+        let document = |name: &str| TextDocument::untitled(Path::new(name), "", None, &languages, &settings.lock().unwrap());
+        let mut group = EditorGroup::default();
+        group.open(document("a"), false);
+        let tab = group.active_tab_id().unwrap();
+        let model = group.active().unwrap().model.clone();
+        assert!(group.shows_tokenizing_model(tab, &model));
+        let split = group.add_group(true);
+        group.open(document("b"), false);
+        assert!(group.shows_tokenizing_model(tab, &model));
+        group.remove_group(split);
+        assert!(!group.shows_tokenizing_model(tab, &model));
+        group.activate(0);
+        assert!(group.shows_tokenizing_model(tab, &model));
+    }
+
+    #[test]
     fn previews_replace_each_other_and_closing_activates_the_recent_editor() {
         let document = |name: &str| TextDocument {
             scheme: "file".into(),
@@ -2138,6 +2272,7 @@ mod tests {
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         let names = |group: &EditorGroup| group.editors.iter().map(|editor| editor.document().name()).collect::<Vec<_>>();
@@ -2170,6 +2305,7 @@ mod tests {
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         // A sticky editor's name ends in `*`.
@@ -2230,6 +2366,7 @@ mod tests {
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         group.open(document, false);
@@ -2249,6 +2386,38 @@ mod tests {
         editor.selections[0].head = Position::new(1, 5);
         editor.refresh_highlights();
         assert!(editor.highlights.is_empty());
+    }
+
+    /// wordHighlighter.ts asks the providers again only for another word or another model version: a selection change
+    /// inside the same word, or one that keeps the cursor where an edit left it, does not scan the document again.
+    #[test]
+    fn the_word_highlights_scan_the_document_once_per_word_and_version() {
+        let languages = Languages::new(&[]);
+        let settings = crate::default_settings();
+        let text = "port notes\nport Port\n".repeat(200);
+        let document = TextDocument::from_text("file", Path::new("/w/a.txt"), &text, "utf8".into(), None, &languages, &settings.lock().unwrap());
+        let mut group = EditorGroup::default();
+        group.open(document, false);
+        let editor = group.active_mut().unwrap();
+        let scans = || OCCURRENCE_SCANS.with(std::cell::Cell::get);
+        editor.move_to(Position::new(0, 1), false);
+        let (before, highlights) = (scans(), editor.highlights.clone());
+        assert_eq!(highlights.len(), 400);
+        for column in [2, 3, 4, 0] {
+            editor.move_to(Position::new(0, column), false);
+            assert_eq!(editor.highlights, highlights, "column {column}");
+        }
+        editor.move_to(Position::new(1, 2), false);
+        assert_eq!(editor.highlights, highlights, "the same word on another line");
+        assert_eq!(scans(), before, "one word, one version: no scan after the first");
+        editor.move_to(Position::new(1, 7), false);
+        assert_eq!(editor.highlights.len(), 200, "Port is another word");
+        assert_eq!(scans(), before + 1);
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("x");
+        editor.move_to(Position::new(0, 2), false);
+        assert_eq!(editor.highlights.len(), 1, "the edit made xport, another version");
+        assert_eq!(scans(), before + 3, "each version and word scans once");
     }
 
     /// textualHighlightProvider.ts `getWordAtPosition`: the language's `wordPattern`, here one with `$` as a word char.

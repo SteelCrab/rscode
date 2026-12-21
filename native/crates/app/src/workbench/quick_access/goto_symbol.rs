@@ -40,10 +40,15 @@ impl Workbench {
     /// `provideWithTextEditor`: the picks of the active editor's symbols, asked once per picker; a label pick
     /// without an editor or a provider.
     pub(in crate::workbench) fn symbol_picks(&mut self, id: i64, value: &str, window: &Window, cx: &mut Context<Self>) -> Option<(Vec<Entry>, Vec<Accept>, bool)> {
-        let Some(editor) = self.editors.active() else { return Some(label_pick(NO_EDITOR)) };
+        let Some(editor) = self.editors.active() else { return Some(label_pick(&crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#cannotRunGotoSymbolWithoutEditor"), NO_EDITOR))) };
         let model_id = editor.model_id;
+        // `provideWithoutTextEditor` with `canPickWithOutlineService`: a custom editor's outline (customEditorOutline.ts).
+        if let Some(picks) = self.custom_outline_symbol_picks(value) {
+            self.quick_access.symbols = Some(SymbolPickState { input: id, model_id, symbols: None, _request: Task::ready(()) });
+            return Some(picks);
+        }
         if !self.has_document_symbol_provider(model_id) {
-            return Some(label_pick(NO_PROVIDER));
+            return Some(label_pick(&crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#cannotRunGotoSymbolWithoutSymbolProvider"), NO_PROVIDER)));
         }
         self.quick_access.goto_line.get_or_insert_with(|| GotoLineState::new(editor));
         if self.quick_access.symbols.as_ref().is_none_or(|state| state.input != id || state.model_id != model_id) {
@@ -59,9 +64,9 @@ impl Workbench {
         let filter = value[PREFIX.len()..].trim();
         let (mut entries, accepts) = symbol_entries(symbols, filter);
         if accepts.is_empty() {
-            return Some(label_pick(if filter.is_empty() { "No editor symbols" } else { "No matching editor symbols" }));
+            return Some(label_pick(&if filter.is_empty() { crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#noSymbolResults"), "No editor symbols") } else { crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#noMatchingSymbolResults"), "No matching editor symbols") }));
         }
-        let button = self.open_to_side_button();
+        let button = self.open_to_side_button("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#openToSide", "vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#openToBottom");
         for entry in &mut entries {
             if let Entry::Item(item) = entry {
                 item.buttons = vec![button.clone()];
@@ -189,65 +194,72 @@ pub fn symbol_entries(symbols: &[DocumentSymbol], filter: &str) -> (Vec<Entry>, 
         (Some(_), None) => std::cmp::Ordering::Less,
         (a_score, b_score) => b_score.cmp(&a_score).then(a.index.cmp(&b.index)),
     };
+    // Resolve each symbol kind once before comparing translated separator labels.
+    let mut labels = std::collections::HashMap::new();
     match filter_by_kind {
-        true => picks.sort_by(|a, b| crate::command_palette::locale_compare(kind_label(a.kind), kind_label(b.kind)).then_with(|| by_score(a, b))),
+        true => {
+            for pick in &picks {
+                labels.entry(pick.kind).or_insert_with(|| kind_label(pick.kind));
+            }
+            picks.sort_by(|a, b| crate::command_palette::locale_compare(&labels[&a.kind], &labels[&b.kind]).then_with(|| by_score(a, b)));
+        }
         false => picks.sort_by(by_score),
     }
     let mut entries = Vec::new();
     let mut targets = Vec::new();
     if !filter_by_kind && !picks.is_empty() {
-        entries.push(Entry::Separator(Some(format!("symbols ({})", picks.len()))));
+        entries.push(Entry::Separator(Some(crate::nls::localize_args("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#symbols", "symbols ({0})", &[&picks.len().to_string()]))));
     }
     let mut kind_start: Option<(usize, u64)> = None;
     for pick in picks {
         if filter_by_kind && kind_start.is_none_or(|(_, kind)| kind != pick.kind) {
-            close_kind_separator(&mut entries, kind_start);
+            close_kind_separator(&mut entries, kind_start, &labels);
             kind_start = Some((entries.len(), pick.kind));
             entries.push(Entry::Separator(None));
         }
         entries.push(Entry::Item(Item { handle: targets.len() as i64, ..pick.item }));
         targets.push(pick.target);
     }
-    close_kind_separator(&mut entries, kind_start);
+    close_kind_separator(&mut entries, kind_start, &labels);
     (entries, targets)
 }
 
 /// `updateLastSeparatorLabel`: the kind's separator gets the count of picks after it.
-fn close_kind_separator(entries: &mut [Entry], kind_start: Option<(usize, u64)>) {
+fn close_kind_separator(entries: &mut [Entry], kind_start: Option<(usize, u64)>, labels: &std::collections::HashMap<u64, std::borrow::Cow<'static, str>>) {
     let Some((at, kind)) = kind_start else { return };
     let count = entries[at + 1..].len();
-    entries[at] = Entry::Separator(Some(kind_label(kind).replace("{0}", &count.to_string())));
+    entries[at] = Entry::Separator(Some(labels[&kind].replace("{0}", &count.to_string())));
 }
 
 /// `NLS_SYMBOL_KIND_CACHE`, `FALLBACK_NLS_SYMBOL_KIND` for the kinds it lacks.
-fn kind_label(kind: u64) -> &'static str {
+fn kind_label(kind: u64) -> std::borrow::Cow<'static, str> {
     match kind {
-        5 => "methods ({0})",
-        11 => "functions ({0})",
-        8 => "constructors ({0})",
-        12 => "variables ({0})",
-        4 => "classes ({0})",
-        22 => "structs ({0})",
-        23 => "events ({0})",
-        24 => "operators ({0})",
-        10 => "interfaces ({0})",
-        2 => "namespaces ({0})",
-        3 => "packages ({0})",
-        25 => "type parameters ({0})",
-        1 => "modules ({0})",
-        6 => "properties ({0})",
-        9 => "enumerations ({0})",
-        21 => "enumeration members ({0})",
-        14 => "strings ({0})",
-        0 => "files ({0})",
-        17 => "arrays ({0})",
-        15 => "numbers ({0})",
-        16 => "booleans ({0})",
-        18 => "objects ({0})",
-        19 => "keys ({0})",
-        7 => "fields ({0})",
-        13 => "constants ({0})",
-        _ => "properties ({0})",
+        5 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#method"), "methods ({0})"),
+        11 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#function"), "functions ({0})"),
+        8 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#_constructor"), "constructors ({0})"),
+        12 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#variable"), "variables ({0})"),
+        4 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#class"), "classes ({0})"),
+        22 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#struct"), "structs ({0})"),
+        23 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#event"), "events ({0})"),
+        24 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#operator"), "operators ({0})"),
+        10 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#interface"), "interfaces ({0})"),
+        2 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#namespace"), "namespaces ({0})"),
+        3 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#package"), "packages ({0})"),
+        25 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#typeParameter"), "type parameters ({0})"),
+        1 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#modules"), "modules ({0})"),
+        6 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#property"), "properties ({0})"),
+        9 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#enum"), "enumerations ({0})"),
+        21 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#enumMember"), "enumeration members ({0})"),
+        14 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#string"), "strings ({0})"),
+        0 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#file"), "files ({0})"),
+        17 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#array"), "arrays ({0})"),
+        15 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#number"), "numbers ({0})"),
+        16 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#boolean"), "booleans ({0})"),
+        18 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#object"), "objects ({0})"),
+        19 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#key"), "keys ({0})"),
+        7 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#field"), "fields ({0})"),
+        13 => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#constant"), "constants ({0})"),
+        _ => crate::nls::localize_key(Some("vs/editor/contrib/quickAccess/browser/gotoSymbolQuickAccess#property"), "properties ({0})"),
     }
 }
 

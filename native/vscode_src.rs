@@ -1,6 +1,6 @@
 // The VS Code tree the port reads (milestone 22): $VSCODE_SRC (relative to the repo root), else upstream/.
 // Included by the build scripts of app, diff, exthost and files, which export it as env!("VSCODE_SRC");
-// port/tools/vscode-src.sh and port/tools/vscode-src.ts resolve it the same way.
+// port/tools/lib/vscode-src.sh and port/tools/lib/vscode-src.ts resolve it the same way.
 // Read at run time, not with env!: sccache serves one compiled build script to every checkout (Studio mirrors),
 // and a baked-in path pointed all of them at the first checkout's upstream.
 fn manifest_dir() -> std::path::PathBuf {

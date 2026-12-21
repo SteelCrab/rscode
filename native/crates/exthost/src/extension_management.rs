@@ -234,13 +234,34 @@ impl UserExtensions {
             }
         }
         let removed = self.removed()?;
+        let in_use = self.locations_in_profiles();
         for key in removed.keys() {
             let location = self.folder.join(key);
             // Only folders the installer wrote (with `installedTimestamp`) are deleted.
             let installed = scan_extension(&location, false).is_ok_and(|extension| extension.description["__metadata"]["installedTimestamp"].is_number());
             if installed && delete_folder(&location).is_ok() {
                 self.unset_for_removal(key)?;
+                continue;
             }
+            // Older versions wrote `<id>-<version>` even when the gallery folder had a platform suffix.
+            // Match the manifest as well as the prefix, and leave anything another profile still uses alone.
+            let Some((id, version)) = key.rsplit_once('-') else { continue };
+            if version.is_empty() || !version.as_bytes()[0].is_ascii_digit() { continue }
+            let candidates: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten()
+                .map(|child| child.path())
+                .filter(|path| path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{key}-"))))
+                .filter(|path| scan_extension(path, false).is_ok_and(|extension| {
+                    extension.id.eq_ignore_ascii_case(id)
+                        && extension.description["version"].as_str() == Some(version)
+                        && extension.description["__metadata"]["installedTimestamp"].is_number()
+                }))
+                .collect();
+            if candidates.iter().any(|path| in_use.contains(path)) { continue }
+            let mut deleted = true;
+            for candidate in candidates {
+                if delete_folder(&candidate).is_err() { deleted = false; }
+            }
+            if deleted { self.unset_for_removal(key)?; }
         }
         Ok(())
     }
@@ -394,7 +415,9 @@ impl UserExtensions {
         for entry in entries {
             let location = self.entry_location(entry);
             if location.exists() && !in_use.contains(&location) {
-                removed.insert(format!("{}-{}", entry_id(entry).to_lowercase(), entry["version"].as_str().unwrap_or_default()), json!(true));
+                let key = location.file_name().map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{}-{}", entry_id(entry).to_lowercase(), entry["version"].as_str().unwrap_or_default()));
+                removed.insert(key, json!(true));
             }
         }
         self.write_removed(&removed)

@@ -3,7 +3,6 @@
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px};
 
-use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -64,7 +63,7 @@ const ICON_COLORS: [(&str, &str); 10] = [
 impl Workbench {
     /// debugToolBar.ts: `getFlatActionBarActions` of `MenuId.DebugToolBar`, the workbench's and the extensions' items.
     /// menuEntryActionViewItem.ts `updateAltState`: with Alt held an item shows and runs its enabled alt command.
-    fn debug_toolbar_actions(&self, context: &HashMap<String, Value>, alt_held: bool) -> Vec<(String, String, bool)> {
+    fn debug_toolbar_actions(&self, context: &crate::contextkey::KeyContext, alt_held: bool) -> Vec<(String, String, bool)> {
         let mut actions = Vec::new();
         for action in menu_actions(&self.menus, MenuId::DebugToolBar, context) {
             match action {
@@ -201,7 +200,7 @@ impl Workbench {
     }
 
     /// An item of the toolbar, floating or docked: the session select, Stop or Disconnect with its dropdown, else a button.
-    pub(super) fn debug_toolbar_item(&self, command: String, title: String, enabled: bool, context: &HashMap<String, Value>, stop_actions: &[MenuAction], window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn debug_toolbar_item(&self, command: String, title: String, enabled: bool, context: &crate::contextkey::KeyContext, stop_actions: &[MenuAction], window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if command == FOCUS_SESSION_ID {
             return self.focus_session_select(window, cx).into_any_element();
         }
@@ -319,7 +318,7 @@ impl Workbench {
             .relative()
             .cursor_pointer()
             .child(gpui::canvas(move |bounds, _, _| tracked.set(bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugToolBar#notebook.moreRunActionsLabel"), "More...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let context = workbench.key_context(window);
@@ -377,9 +376,9 @@ impl Workbench {
             entry_id: DEBUG_STATUS_ID.into(),
             extension_id: None,
             id: DEBUG_STATUS_ID.into(),
-            name: "Debug".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#status.debug"), "Debug").into_owned(),
             text: format!("$(debug-alt-small) {text}"),
-            tooltip: Some("Select and Start Debug Configuration".into()),
+            tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#selectAndStartDebug"), "Select and Start Debug Configuration").into_owned()),
             command: Some(serde_json::json!("workbench.action.debug.selectandstart")),
             color: None,
             background_color: None,

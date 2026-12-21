@@ -37,7 +37,7 @@ pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtensio
 }
 
 /// extensionsScannerService.ts `scanDevSystemExtensions`: the named extensions (product.json `builtInExtensions` and
-/// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/fetch-builtin-extensions puts them.
+/// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/build/fetch-builtin-extensions puts them.
 pub fn scan_dev_system_extensions<'a>(app_root: &Path, names: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Vec<ScannedExtension>> {
     let folders = names.into_iter().map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| folder.join("package.json").is_file());
     folders.map(|folder| scan_extension(&folder, true)).collect()

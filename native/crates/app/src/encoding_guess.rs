@@ -19,6 +19,7 @@ static APP_ROOT: OnceLock<PathBuf> = OnceLock::new();
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 struct Worker {
+    _job: exthost::BackgroundJob,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
@@ -71,9 +72,8 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    exthost::hide_console(&mut command);
-    let mut child = command.spawn()?;
-    Ok(Worker { stdin: child.stdin.take().expect("piped"), stdout: BufReader::new(child.stdout.take().expect("piped")) })
+    let (mut child, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
+    Ok(Worker { _job, stdin: child.stdin.take().expect("piped"), stdout: BufReader::new(child.stdout.take().expect("piped")) })
 }
 
 #[cfg(test)]

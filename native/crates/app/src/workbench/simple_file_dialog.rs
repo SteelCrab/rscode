@@ -74,6 +74,8 @@ pub struct SimpleFileDialogPrompt {
     path: String,
     create: bool,
     is_resolving: bool,
+    /// simpleFileDialog.ts: what was typed in the prompt, with its selection, kept for the file picker.
+    edited: Option<(String, (usize, usize))>,
 }
 
 impl Workbench {
@@ -140,8 +142,8 @@ impl Workbench {
         pick.sort_by_label = false;
         pick.ignore_focus_out = true;
         pick.placeholder = Some(match pick.can_select_many {
-            true => "Folder path (use Space to select items)".into(),
-            false => "Folder path".into(),
+            true => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.multiSelectPlaceholder"), "Folder path (use Space to select items)").into(),
+            false => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.placeholder"), "Folder path").into(),
         });
         pick.ok = Some(true);
         pick.ok_label = dialog.button_label;
@@ -225,11 +227,14 @@ impl Workbench {
         prompt.title = Some(message);
         prompt.ignore_focus_out = true;
         prompt.ok = Some(true);
-        prompt.custom_label = Some("Cancel".into());
+        prompt.custom_label = Some(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.cancel"), "Cancel").into());
         prompt.custom_secondary = true;
         prompt.set_value(path_from(&path, false));
+        // The caret starts after the path, so a typed character continues it.
+        let end = prompt.input_box.len();
+        prompt.set_value_selection(Some((end, end)));
         prompt.events.clear();
-        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false }));
+        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false, edited: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -249,27 +254,43 @@ impl Workbench {
                     Ok(()) => self.resolve_simple_file_dialog(dialog, vec![path], window, cx),
                     Err(error) => {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
-                            pick.validation_message = Some(format!("Could not create folder: {error}"));
+                            pick.validation_message = Some(crate::nls::localize_args(
+                                "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.createFolderFailed",
+                                "Could not create folder: {0}",
+                                &[&error.to_string()],
+                            ));
                         }
-                        self.show_simple_file_dialog_again(dialog, window, cx);
+                        self.show_simple_file_dialog_again(dialog, None, window, cx);
                     }
                 }
             }
             Event::Hide => {
-                let (dialog, resolving) = (prompt.dialog, prompt.is_resolving);
+                let (dialog, resolving, edited) = (prompt.dialog, prompt.is_resolving, prompt.edited.clone());
                 self.quick_inputs.remove(id);
                 if !resolving {
-                    self.show_simple_file_dialog_again(dialog, window, cx);
+                    self.show_simple_file_dialog_again(dialog, edited, window, cx);
                 }
             }
-            Event::ChangeValue(_) | Event::Custom => self.hide_quick_input_by_id(id, window, cx),
+            Event::ChangeValue(_) => {
+                // Typing continues in the file picker, at the caret the prompt had (simpleFileDialog.ts `onDidChangeValue`).
+                let edited = self.quick_inputs.get(id).map(|pick| {
+                    let range = pick.input_box.selected_range();
+                    (pick.input_box.value.clone(), (range.start, range.end))
+                });
+                if let Some(Owner::SimpleFileDialogPrompt(prompt)) = self.quick_inputs.owner_mut(id) {
+                    prompt.edited = edited;
+                }
+                self.hide_quick_input_by_id(id, window, cx);
+            }
+            Event::Custom => self.hide_quick_input_by_id(id, window, cx),
             _ => {}
         }
         cx.notify();
     }
 
     /// The prompt answered no: the file pick shows again with its items, and the accept is over.
-    fn show_simple_file_dialog_again(&mut self, dialog: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `edited` is the path typed in the prompt, which the picker continues.
+    fn show_simple_file_dialog_again(&mut self, dialog: i64, edited: Option<(String, (usize, usize))>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Owner::SimpleFileDialog(state)) = self.quick_inputs.owner_mut(dialog) else { return };
         state.hidden = false;
         state.is_resolving -= 1;
@@ -279,16 +300,24 @@ impl Workbench {
         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
             let items = pick.items().to_vec();
             pick.set_items(items);
+            if let Some((value, _)) = &edited {
+                pick.set_value(value.clone());
+            }
         }
         self.flush_quick_input_events(window, cx);
+        if let Some((_, selection)) = edited
+            && let Some(pick) = self.quick_inputs.get_mut(dialog)
+        {
+            pick.set_value_selection(Some(selection));
+        }
     }
 }
 
 impl SimpleFileDialog {
     fn dot_files_button(&self) -> Button {
         let (codicon, tooltip) = match self.show_dot_files {
-            true => ("eye", "Hide dot files"),
-            false => ("eye-closed", "Show dot files"),
+            true => ("eye", crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.hideDotFiles"), "Hide dot files")),
+            false => ("eye-closed", crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.showDotFiles"), "Show dot files")),
         };
         Button { handle: DOT_FILES_BUTTON, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), always_visible: true, ..Button::default() }
     }
@@ -488,7 +517,10 @@ impl SimpleFileDialog {
                 return updated(self.update_items(pick, &folder, false, None));
             } else if ends_with_slash(value) {
                 // A stat for every typed character is slow; more typing after a bad path is compared against it.
-                pick.validation_message = Some("The path does not exist. Use ~ to go to your home directory.".into());
+                pick.validation_message = Some(
+                    crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.badPath"), "The path does not exist. Use ~ to go to your home directory.")
+                        .into(),
+                );
                 self.bad_path = Some(value.to_owned());
                 return UpdateResult::InvalidPath;
             }
@@ -628,7 +660,7 @@ impl SimpleFileDialog {
 
     fn validate(&self, pick: &mut QuickInput, uri: Option<&str>) -> Validation {
         let Some(uri) = uri else {
-            pick.validation_message = Some("Please enter a valid path.".into());
+            pick.validation_message = Some(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.invalidPath"), "Please enter a valid path.").into());
             return Validation::Invalid;
         };
         let stat_dirname = std::fs::metadata(fs_path(&dirname(uri))).ok();
@@ -639,21 +671,53 @@ impl SimpleFileDialog {
         };
         if self.requires_trailing {
             return match (stat, stat_dirname) {
-                (Some(stat), _) if stat.is_dir() => invalid(pick, "The folder already exists. Please use a new file name."),
-                (Some(_), _) => Validation::Prompt { message: format!("{} already exists. Are you sure you want to overwrite it?", basename(uri)), create: false },
-                _ if !crate::file_actions::is_valid_basename(&basename(uri)) => invalid(pick, "Please enter a valid file name."),
-                (None, None) => Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(&dirname(uri))), create: false },
-                (None, Some(parent)) if !parent.is_dir() => invalid(pick, "Please enter a path that exists."),
+                (Some(stat), _) if stat.is_dir() => invalid(
+                    pick,
+                    &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFolder"), "The folder already exists. Please use a new file name."),
+                ),
+                (Some(_), _) => Validation::Prompt {
+                    message: crate::nls::localize_args(
+                        "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateExisting",
+                        "{0} already exists. Are you sure you want to overwrite it?",
+                        &[&basename(uri)],
+                    ),
+                    create: false,
+                },
+                _ if !crate::file_actions::is_valid_basename(&basename(uri)) => {
+                    invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateBadFilename"), "Please enter a valid file name."))
+                }
+                (None, None) => Validation::Prompt {
+                    message: crate::nls::localize_args(
+                        "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateCreateDirectory",
+                        "The folder {0} does not exist. Would you like to create it?",
+                        &[&basename(&dirname(uri))],
+                    ),
+                    create: false,
+                },
+                (None, Some(parent)) if !parent.is_dir() => {
+                    invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateNonexistentDir"), "Please enter a path that exists."))
+                }
                 (None, Some(_)) => Validation::Valid,
             };
         }
         match stat {
-            None if self.allow_folders && !self.allow_files && can_create_folder(uri) => {
-                Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(uri)), create: true }
+            None if self.allow_folders && !self.allow_files && can_create_folder(uri) => Validation::Prompt {
+                message: crate::nls::localize_args(
+                    "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateCreateDirectoryOpen",
+                    "The folder {0} does not exist. Would you like to create it?",
+                    &[&basename(uri)],
+                ),
+                create: true,
+            },
+            None => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateNonexistentDir"), "Please enter a path that exists."))
             }
-            None => invalid(pick, "Please enter a path that exists."),
-            Some(stat) if stat.is_dir() && !self.allow_folders => invalid(pick, "Please select a file."),
-            Some(stat) if !stat.is_dir() && !self.allow_files => invalid(pick, "Please select a folder."),
+            Some(stat) if stat.is_dir() && !self.allow_folders => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFileOnly"), "Please select a file."))
+            }
+            Some(stat) if !stat.is_dir() && !self.allow_files => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFolderOnly"), "Please select a folder."))
+            }
             Some(_) => Validation::Valid,
         }
     }

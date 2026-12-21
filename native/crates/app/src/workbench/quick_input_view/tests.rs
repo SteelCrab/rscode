@@ -411,3 +411,81 @@ fn space_checks_the_focused_item_once_an_arrow_key_moved_into_the_list(cx: &mut 
     assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "the pick shown again");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// quickInputList.ts draws a hovered row's buttons in the widget alone: the Workbench draws its overlay again and
+/// the part views keep their frames.
+#[gpui::test]
+fn a_row_hover_draws_the_quick_input_without_notifying_the_workbench(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() });
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items((0..3).map(item).collect());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let row = cx.debug_bounds("quick-input-label").expect("the rows draw");
+    // The pointer's first move leaves wherever the window put it; the move measured goes from that row to its neighbor.
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    let first = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.hovered).expect("a row is hovered");
+    let (next, step) = if first > 0 { (first - 1, -super::ROW_HEIGHT) } else { (first + 1, super::ROW_HEIGHT) };
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    cx.simulate_mouse_move(row.center() + point(px(0.), px(step)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.hovered), Some(next), "the next row is hovered");
+    assert_eq!(notified.get(), 0, "the hover notifies the Workbench's root alone");
+    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None, "the hovered row equals a full redraw");
+}
+
+#[test]
+fn quick_pick_accessible_name_preserves_translated_and_user_supplied_text() {
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+    let mut input = QuickInput::new(0, Kind::QuickPick);
+    input.set_items(vec![Entry::Item(Item {
+        label: "$(file) Otwórz".into(),
+        description: Some("Copy Path".into()),
+        detail: Some("folder/{0}.txt".into()),
+        ..Item::default()
+    })]);
+    input.show();
+    let row = input.rows.first().expect("the visible picker has a row");
+    assert_eq!(super::quick_pick_aria_label(row), "file  Otwórz, Copy Path, folder/{0}.txt");
+}
+
+/// Frosted glass that GPUI cannot blur let the editor's text show sharp through the command palette's.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_quick_input_is_opaque_where_its_backdrop_is_not_blurred(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/keybindings.json".into());
+        workbench
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    cx.run_until_parked();
+    let (surface, bounds) = workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.frosted_glass_enabled());
+        (gpui::Hsla::from(workbench.color("quickInput.background")), workbench.quick_inputs.bounds.get())
+    });
+    cx.update(|window, _| {
+        let center = bounds.center().scale(window.scale_factor());
+        let painted = window.painted_quads().into_iter().filter(|quad| quad.bounds.contains(&center)).any(|quad| quad.background == surface.into());
+        assert!(surface.a == 1. && painted, "{surface:?}");
+    });
+}

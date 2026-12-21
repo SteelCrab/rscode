@@ -32,10 +32,10 @@ pub enum Source {
 
 impl Source {
     /// `SOURCE_USER`, `SOURCE_SYSTEM`; `None` for an extension.
-    pub fn label(&self) -> Option<&'static str> {
+    pub fn label(&self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
-            Source::User => Some("User"),
-            Source::System => Some("System"),
+            Source::User => Some(crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/keybindingsEditorModel#user"), "User")),
+            Source::System => Some(crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/keybindingsEditorModel#default"), "System")),
             Source::Contributed(_) => None,
         }
     }
@@ -325,7 +325,7 @@ fn item_matches(os: Os, row: &Row, search: &str, words: &[&str], keybinding_word
             }
             source => {
                 let label = source.label().expect("only extensions have no label");
-                matches.source = text_matches(Some(search), label, matches_contiguous_words, words);
+                matches.source = text_matches(Some(search), &label, matches_contiguous_words, words);
             }
         }
     }

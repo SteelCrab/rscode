@@ -161,6 +161,14 @@ fn the_startup_prompt_skips_a_virtual_workspace_but_not_a_network_one(cx: &mut T
     let folder = |uri: &str| WorkspaceFolder::new(Uri::parse(uri).unwrap(), "project".into());
     let vfs = "vscode-vfs://github/microsoft/vscode";
     let workspaces = [vec![folder(vfs)], vec![folder(vfs), folder("HTTPS://example.com/folder")], vec![folder(vfs), WorkspaceFolder::file(dir.clone(), "local".into())], Vec::new()];
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/workspace/browser/workspace.contribution": {
+            "workspaceTrust": "Czy ufasz autorom plików?",
+            "trustOption": "&&Tak",
+            "dontTrustOption": "&&Nie",
+            "workspaceStartupTrustDetails": "Program {0} może uruchamiać pliki."
+        }
+    }));
     let mut shown = Vec::new();
     for folders in workspaces {
         let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
@@ -171,7 +179,15 @@ fn the_startup_prompt_skips_a_virtual_workspace_but_not_a_network_one(cx: &mut T
             workbench
         });
         workbench.update_in(cx, |workbench, window, cx| workbench.show_trust_modal_on_start(window, cx));
-        shown.push(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()));
+        shown.push(workbench.read_with(cx, |workbench, _| {
+            if let Some(shown) = workbench.dialogs.first() {
+                let dialog = &shown.dialog;
+                assert_eq!(dialog.message, "Czy ufasz autorom plików?");
+                assert_eq!(dialog.details[0], format!("Program {} może uruchamiać pliki.", crate::product::name_short()));
+                assert_eq!(dialog.buttons.iter().map(|b| b.shown_label()).collect::<Vec<_>>(), ["Tak", "Nie"]);
+            }
+            workbench.dialogs.len()
+        }));
     }
     assert_eq!(shown, [0, 1, 1, 1]);
     std::fs::remove_dir_all(dir).unwrap();

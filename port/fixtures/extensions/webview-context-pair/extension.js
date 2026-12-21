@@ -1,4 +1,4 @@
-// A webview panel for the `webview/context` pair of `port/tools/ui-pair` with
+// A webview panel for the `webview/context` pair of `port/tools/ui/ui-pair` with
 // `ARGS=--extensionDevelopmentPath=<this folder>`: a selected textarea in a `data-vscode-context` section, so a right
 // click shows the extension's item and Cut, Copy and Paste, which run in the page. Below it a `contenteditable`, whose
 // caret WebKit moves to its start when the menu takes the keyboard, for Cmd+V and the menu's Paste.

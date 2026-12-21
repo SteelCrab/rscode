@@ -60,3 +60,18 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
     let previewed = main.read_with(cx, |workbench, _| workbench.user_data_profiles.editor.new_profile.as_ref().unwrap().preview.clone()).unwrap();
     assert!(previewed.is_none(), "Create after the window closed makes a new profile");
 }
+
+#[test]
+fn import_actions_translate_without_changing_the_profile_url() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor": {
+            "import from url": "Importuj z adresu URL", "import from file": "Wybierz plik..."
+        }
+    }));
+    let url = "https://example.org/Default.code-profile";
+    let items = super::import_items(url);
+    let [super::Entry::Item(from_url), super::Entry::Item(file)] = items.as_slice() else { panic!() };
+    assert_eq!(from_url.label, url);
+    assert_eq!(from_url.description.as_deref(), Some("Importuj z adresu URL"));
+    assert_eq!(file.label, "Wybierz plik...");
+}

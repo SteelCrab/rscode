@@ -76,6 +76,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadEditorInsets", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_editor_insets_request(&request.method, &request.args, cx)),
         ("MainThreadWebviews" | "MainThreadWebviewPanels", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_webview_request(&request.method, &request.args, window, cx)),
         ("MainThreadDecorations", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_decorations_request(&request.method, &request.args, cx)),
+        ("MainThreadExtensionService", "$acquireExtensionLock" | "$releaseExtensionLock") => (Forwarded, |workbench, request, _, cx| workbench.handle_extension_lock(&request.method, &request.args, cx)),
         ("MainThreadTreeViews", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_tree_view_request(&request.method, &request.args, window, cx)),
         ("MainThreadSCM", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_scm_request(&request.method, &request.args, window, cx)),
         ("MainThreadNotebook" | "MainThreadNotebookDocuments" | "MainThreadNotebookEditors" | "MainThreadNotebookKernels" | "MainThreadNotebookRenderers", _) => {

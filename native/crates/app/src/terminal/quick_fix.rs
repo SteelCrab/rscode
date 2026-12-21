@@ -66,13 +66,13 @@ impl QuickFix {
     /// The action's label: `Run: {0}`, `Open: {0}`, `Free port {0}` or the command's title.
     pub fn label(&self) -> String {
         match &self.fix {
-            Fix::Command { command, .. } => format!("Run: {command}"),
+            Fix::Command { command, .. } => crate::nls::localize_args("vs/workbench/contrib/terminalContrib/quickFix/browser/quickFixAddon#quickFix.command", "Run: {0}", &[command]),
             // `labelService.getUriLabel` for a file, the URI itself for a web link.
             Fix::Open(uri) => match crate::editor_history::file_path(uri) {
-                Some(path) => format!("Open: {}", path.display()),
-                None => format!("Open: {uri}"),
+                Some(path) => crate::nls::localize_args("vs/workbench/contrib/terminalContrib/quickFix/browser/quickFixAddon#quickFix.opener", "Open: {0}", &[&path.to_string_lossy()]),
+                None => crate::nls::localize_args("vs/workbench/contrib/terminalContrib/quickFix/browser/quickFixAddon#quickFix.opener", "Open: {0}", &[uri]),
             },
-            Fix::FreePort(port) => format!("Free port {port}"),
+            Fix::FreePort(port) => crate::nls::localize_args("vs/workbench/contrib/terminalContrib/quickFix/browser/terminalQuickFixBuiltinActions#terminal.freePort", "Free port {0}", &[port]),
             Fix::VscodeCommand { title, .. } => title.clone(),
         }
     }

@@ -17,8 +17,11 @@ pub fn read_file(settings: &Settings, resource: &Resource, default_settings_cont
     let content = match resource.authority.as_str() {
         // `getSchemaContent`: an unregistered schema is the empty schema.
         "schemas" => schema_content(settings, &uri_string(resource)),
-        // Only chat registers schema associations, and the port has no chat.
-        "schemas-associations" => r#"{"schemas":[]}"#.to_string(),
+        // configurationService.ts registers the layout schema for the active resource only.
+        "schemas-associations" => match settings.layout_settings() {
+            Some(layout) => serde_json::json!({ "schemas": [{ "url": "vscode://schemas/settings/layout", "fileMatch": [layout.resource()] }] }).to_string(),
+            None => r#"{"schemas":[]}"#.to_string(),
+        },
         "defaultsettings" => default_settings_content.ok_or_else(|| not_found(resource))?,
         _ => return Err(not_found(resource)),
     };

@@ -197,3 +197,31 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     // NoopTextSystem shapes "util.ts" 54.6px wide at 13px; a text box rounded up to 55px put the description at 61.
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
 }
+
+/// historyService.ts keeps the editor input of a custom editor, whose resource is the file it shows
+/// (customEditorInput.ts), so Quick Open labels the entry with the file's name and not the webview panel's placeholder.
+#[gpui::test]
+fn a_media_preview_s_history_entry_is_the_file_it_shows(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/video.mp4");
+    let video = std::path::PathBuf::from(crate::uri::Uri::file(&video.to_string_lossy()).fs_path());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(video.clone(), true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some()), "the video opens in its preview");
+        assert_eq!(workbench.quick_access.editor_history.entries.first(), Some(&video));
+    });
+    // Picking the entry in Quick Open opens the preview again, not the file in a text editor.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some()), "the preview closed"));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file_pick(video.clone(), false, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().expect("an active editor");
+        assert!(workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some() && panel.shows(active)), "the entry reopens the media preview");
+    });
+}

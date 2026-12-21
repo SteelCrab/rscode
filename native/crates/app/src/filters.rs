@@ -262,6 +262,22 @@ pub struct ParsedLabel {
     pub icon_offsets: Vec<usize>,
 }
 
+/// iconLabels.ts escapeIcons: keep an existing escape and leave plain text borrowed.
+pub fn escape_icons(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("$(") {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let chars: Vec<_> = input.chars().collect();
+    let mut result = String::with_capacity(input.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '$' && (i == 0 || chars[i - 1] != '\\') && icon_marker_length(&chars[i..]).is_some() {
+            result.push('\\');
+        }
+        result.push(ch);
+    }
+    std::borrow::Cow::Owned(result)
+}
+
 pub fn parse_label_with_icons(input: &str) -> ParsedLabel {
     let chars: Vec<char> = input.chars().collect();
     let mut text = String::new();

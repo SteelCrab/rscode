@@ -559,7 +559,7 @@ pub fn render_line(target: &mut MinimapImage, style: &LineStyle, dy: usize, text
         while run + 1 < colors.len() && colors[run].0 <= offset {
             run += 1;
         }
-        let color = colors[run].1;
+        let Some(&(_, color)) = colors.get(run) else { return };
         for unit in c.encode_utf16(&mut [0; 2]).iter().map(|&unit| unit as u32) {
             if dx > max_dx {
                 return;

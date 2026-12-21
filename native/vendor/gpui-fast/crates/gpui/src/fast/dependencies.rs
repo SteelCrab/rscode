@@ -165,6 +165,10 @@ pub(crate) mod ambient {
     /// The modifier keys and caps lock: [`crate::Window::modifiers`] and
     /// [`crate::Window::capslock`].
     pub(crate) struct Keys;
+    /// Whether the last input was a key, the pointer or a touch:
+    /// [`crate::Window::last_input_was_keyboard`] and
+    /// [`crate::Window::last_input_was_touch`].
+    pub(crate) struct Modality;
 }
 
 /// A window's handle on the app's dependency recording, so that reading the
@@ -173,6 +177,7 @@ pub(crate) mod ambient {
 #[derive(Clone)]
 pub(crate) struct AmbientReads {
     globals: Rc<RefCell<Vec<TypeId>>>,
+    states: Rc<RefCell<Vec<(StateVersion, u64)>>>,
     recordings: Rc<Cell<usize>>,
 }
 
@@ -183,6 +188,22 @@ impl AmbientReads {
     pub(crate) fn note<T: 'static>(&self) {
         if self.recordings.get() > 0 {
             self.globals.borrow_mut().push(TypeId::of::<T>());
+        }
+    }
+
+    /// Whether a recording is open.
+    #[inline]
+    pub(crate) fn recording(&self) -> bool {
+        self.recordings.get() > 0
+    }
+
+    /// Records, for any recording that is open, that the window state
+    /// `version` belongs to was read as it is now. See
+    /// [`crate::fast::focus_reads`].
+    #[inline]
+    pub(crate) fn note_state(&self, version: &StateVersion) {
+        if self.recording() {
+            self.states.borrow_mut().push((version.clone(), version.get()));
         }
     }
 }
@@ -202,6 +223,13 @@ pub(crate) fn read_pointer(window: &crate::Window) {
 #[inline(always)]
 pub(crate) fn read_keys(window: &crate::Window) {
     window.retained_state.ambient_reads.note::<ambient::Keys>();
+}
+
+/// Notes, for any recording that is open, that `window`'s input modality was
+/// read.
+#[inline(always)]
+pub(crate) fn read_modality(window: &crate::Window) {
+    window.retained_state.ambient_reads.note::<ambient::Modality>();
 }
 
 /// The pointer and modifier keys before a window handled an input event, to
@@ -238,6 +266,7 @@ impl App {
     pub(crate) fn ambient_reads(&self) -> AmbientReads {
         AmbientReads {
             globals: self.dependencies.global_read_log.clone(),
+            states: self.dependencies.state_read_log.clone(),
             recordings: self.entities.access_log.recordings.clone(),
         }
     }

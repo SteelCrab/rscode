@@ -308,3 +308,28 @@ fn model_context_lines() {
     assert_eq!(model_context(&[1, 2], 1), vec![1, 4]);
     assert_eq!(model_context(&[0, 99], 1), vec![2, 99]);
 }
+
+#[test]
+fn localized_search_messages_preserve_patterns_and_replacements() {
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/search/browser/searchView": {
+                "noResultsIncludesExcludes": "Pomiń {1}, szukaj w {0}",
+                "search.file.result": "{0} wynik w {1} pliku",
+                "search.file.results": "{0} wyniki w {1} pliku",
+                "search.files.results": "Pliki: {1}, wyniki: {0}",
+                "removeAll.occurrences.files.confirmation.message": "Zamienić na {2} w {1} plikach ({0})?",
+                "replaceAll.occurrences.files.message": "Zamieniono {0} na {2}."
+            }
+        }));
+        let (message, link) = no_results_message(true, false, "src/{1}", "*.rs");
+        assert_eq!(message, "Pomiń *.rs, szukaj w src/{1}");
+        assert_eq!(link.label(), "Search again in all files");
+        assert_eq!(result_count_message(1, 1), "1 wynik w 1 pliku");
+        assert_eq!(result_count_message(3, 1), "3 wyniki w 1 pliku");
+        assert_eq!(result_count_message(3, 2), "Pliki: 2, wyniki: 3");
+        assert_eq!(replace_all_confirmation_message(3, 2, "$1 {0}"), "Zamienić na $1 {0} w 2 plikach (3)?");
+        assert_eq!(after_replace_all_message(3, 2, "$1 {0}"), "Zamieniono 3 na $1 {0}.");
+    }
+    assert_eq!(result_count_message(3, 2), "3 results in 2 files");
+}

@@ -2,8 +2,7 @@
 //! `@` or `:` opens the completions of the word before the caret.
 
 use gpui::{Context, MouseButton, ScrollEvent, Window, canvas, div, prelude::*, px};
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use serde_json::json;
 
 use super::super::Workbench;
 use super::super::input_box_view::InputId;
@@ -67,7 +66,7 @@ impl Workbench {
     }
 
     /// The keys the suggest widget's keybindings need while it shows under the focused search box.
-    pub(super) fn settings_suggest_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn settings_suggest_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(suggest) = &self.settings_editor.suggest else { return };
         let word: String = self.settings_editor.search.value.chars().skip(suggest.word_start).take(self.settings_editor.search.selection.1 - suggest.word_start).collect();
         context.insert("textInputFocus".into(), json!(true));

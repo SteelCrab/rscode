@@ -178,6 +178,59 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// rscode#909: an editor in another group shortens the line under the active editor's cursor, as a host edit applied
+/// through another editor of the model does. The next frame draws the selection highlights from the cursor the active
+/// editor follows to the edit, not from a column past the end of the line.
+#[gpui::test]
+fn an_edit_through_another_editor_of_the_model_moves_the_cursor_before_the_highlights(cx: &mut TestAppContext) {
+    use crate::editor::{EditReason, Position, Selection};
+    let (workbench, cx, dir) = open_find(cx, "find-stale-cursor", "the cat\nand the dog");
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(1, 11))]));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+
+    workbench.update(cx, |workbench, _| {
+        let left = workbench.editors.other_groups[0].editors.first_mut().unwrap();
+        left.execute_edits(vec![(Position::new(1, 3), Position::new(1, 11), String::new(), false)], None, EditReason::ApplyEdits);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!((head.line, head.column), (1, 3), "the cursor follows the edit to the end of \"and\"");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A peek editor shares the model of the file it previews (referencesWidget.ts `_preview.setModel`). An edit through
+/// the file's tab shortens the line under the focused peek editor's cursor, as a reload from disk does; the next frame
+/// draws the selection highlights from the cursor the peek editor follows to the edit, not from a column past the end
+/// of the line.
+#[gpui::test]
+fn an_edit_through_the_tab_moves_the_focused_peek_editors_cursor_before_the_highlights(cx: &mut TestAppContext) {
+    use crate::editor::{EditReason, PeekOwner, Position, Selection};
+    let (workbench, cx, dir) = open_find(cx, "find-stale-peek-cursor", "the cat\nand the dog");
+    workbench.update(cx, |workbench, _| {
+        let tab = workbench.editors.active().unwrap();
+        let (tab_id, scheme, path) = (tab.model_id, tab.document().scheme.clone(), tab.document().path.clone());
+        let peek = &mut workbench.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || unreachable!("the model is open")).editor;
+        peek.set_selections(vec![Selection::caret(Position::new(1, 11))]);
+        let peek_id = peek.model_id;
+        workbench.editors.zone_editor = Some((tab_id, peek_id));
+    });
+    workbench.update(cx, |workbench, _| {
+        let tab = workbench.editors.editors.first_mut().unwrap();
+        tab.execute_edits(vec![(Position::new(1, 3), Position::new(1, 11), String::new(), false)], None, EditReason::ApplyEdits);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (peek, head) = workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        (active.peek_preview.is_some(), active.selection().head)
+    });
+    assert!(peek, "the focused peek editor is the active code editor");
+    assert_eq!((head.line, head.column), (1, 3), "the peek editor's cursor follows the edit to the end of \"and\"");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn open_find<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -235,5 +288,42 @@ fn the_find_input_shows_a_crlf_seed_with_lf(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let find = workbench.read_with(cx, |workbench, _| (workbench.find.controller.state.search_string.clone(), workbench.find.find_input.value.clone()));
     assert_eq!(find, ("ab\r\ncd".into(), "ab\ncd".into()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// find.test.ts "large match sets keep the match foreground decoration" (1.151.0, #352678): past 1000 matches every
+/// match still paints its text in the high contrast match foreground.
+#[gpui::test]
+fn large_match_sets_keep_the_match_foreground_decoration(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Default High Contrast").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-find-large-foreground-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "match ".repeat(1001)).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 1))]);
+        workbench.execute_command("actions.find", vec![], window, cx)
+    });
+    cx.run_until_parked();
+    let (count, foregrounds) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let (_, _, colors) = workbench.find_line_decorations(editor, 0, 7., 0.);
+        let mut foregrounds: Vec<_> = colors.iter().map(|(_, style)| style.color).collect();
+        foregrounds.dedup();
+        (colors.len(), foregrounds)
+    });
+    assert_eq!(count, 1001);
+    assert_eq!(foregrounds, [Some(gpui::Hsla::from(gpui::rgb(0xffffff)))]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

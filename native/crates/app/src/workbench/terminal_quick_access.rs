@@ -10,7 +10,9 @@ use crate::quick_input::{Button, Entry, Item};
 
 /// `TerminalQuickAccessProvider.PREFIX`.
 pub const TERMINAL_PREFIX: &str = "term ";
-pub const PLACEHOLDER: &str = "Type the name of a terminal to open.";
+pub fn placeholder() -> String {
+    crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/quickAccess/browser/terminal.quickAccess.contribution#tasksQuickAccessPlaceholder"), "Type the name of a terminal to open.").into_owned()
+}
 const RENAME_BUTTON: i64 = 0;
 const KILL_BUTTON: i64 = 1;
 
@@ -26,7 +28,10 @@ impl Workbench {
                 let icon = instance.icon();
                 let label = format!("$({icon}) {index}: {}", instance.title());
                 let Some(highlights) = matches_fuzzy_icon_aware(filter, &parse_label_with_icons(&label)) else { continue };
-                let buttons = vec![button(RENAME_BUTTON, "edit", "Rename Terminal"), button(KILL_BUTTON, "trash", "Kill Terminal")];
+                let buttons = vec![
+                    button(RENAME_BUTTON, "edit", &crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/quickAccess/browser/terminalQuickAccess#renameTerminal"), "Rename Terminal")),
+                    button(KILL_BUTTON, "trash", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#killTerminal"), "Kill Terminal")),
+                ];
                 entries.push(Entry::Item(Item { handle: accepts.len() as i64, label, label_highlights: highlights, buttons, ..Item::default() }));
                 accepts.push(Accept::Terminal(id));
             }
@@ -36,7 +41,10 @@ impl Workbench {
             entries.push(Entry::Separator(Some("editor".into())));
             entries.push(Entry::Separator(None));
         }
-        for (label, command) in [("Create New Terminal", "workbench.action.terminal.new"), ("Create New Terminal With Profile...", "workbench.action.terminal.newWithProfile")] {
+        for (label, command) in [
+            (crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/quickAccess/browser/terminalQuickAccess#workbench.action.terminal.newplus"), "Create New Terminal"), "workbench.action.terminal.new"),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/quickAccess/browser/terminalQuickAccess#workbench.action.terminal.newWithProfilePlus"), "Create New Terminal With Profile..."), "workbench.action.terminal.newWithProfile"),
+        ] {
             entries.push(Entry::Item(Item { handle: accepts.len() as i64, label: format!("$(plus) {label}"), ..Item::default() }));
             accepts.push(Accept::Command { id: command.into(), label: label.into() });
         }

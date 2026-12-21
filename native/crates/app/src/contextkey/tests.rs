@@ -530,3 +530,40 @@ fn js_regex_anchors_and_flags_follow_javascript() {
     assert!(JsRegex::new("one.two", "s").unwrap().test(value.as_ref()));
     assert!(JsRegex::new("ab", "gg").is_none());
 }
+
+/// RSCode: the workbench's context shares the settings' `config.*` keys instead of copying them; it reads as the map
+/// it replaces, the settings' keys copied first and the workbench's written over them.
+#[test]
+fn key_context_reads_as_the_settings_keys_with_the_workbench_keys_over_them() {
+    let config = Arc::new(HashMap::from([
+        ("config.editor.fontSize".to_string(), json!(14)),
+        ("config.workbench.editor.showTabs".to_string(), json!("multiple")),
+    ]));
+    let mut context = KeyContext::new(config.clone());
+    let mut copied: HashMap<String, Value> = (*config).clone();
+    let both = |context: &mut KeyContext, copied: &mut HashMap<String, Value>, key: &str, value: Value| {
+        context.insert(key.into(), value.clone());
+        copied.insert(key.into(), value);
+        assert_eq!(context.get(key), copied.get(key), "{key}");
+    };
+    both(&mut context, &mut copied, "editorFocus", json!(true));
+    both(&mut context, &mut copied, "config.editor.fontSize", json!(20));
+    both(&mut context, &mut copied, "editorFocus", json!(false));
+    context.insert_if_absent("config.workbench.editor.showTabs".into(), json!("single"));
+    copied.entry("config.workbench.editor.showTabs".into()).or_insert(json!("single"));
+    context.insert_if_absent("listSupportsTypeNavigation".into(), json!(true));
+    copied.entry("listSupportsTypeNavigation".into()).or_insert(json!(true));
+    assert_eq!(context.remove("config.workbench.editor.showTabs"), copied.remove("config.workbench.editor.showTabs"));
+    assert_eq!(context.remove("missing"), copied.remove("missing"));
+    assert_eq!(context.iter().count(), copied.len());
+    assert!(context.iter().all(|(key, value)| copied.get(key) == Some(value)));
+    assert_eq!(context, KeyContext::from(copied.clone()));
+    for key in ["config.editor.fontSize", "config.workbench.editor.showTabs", "editorFocus", "listSupportsTypeNavigation", "missing"] {
+        assert_eq!(context.get(key), copied.get(key), "{key}");
+        assert_eq!(context.value(key), copied.value(key), "{key}");
+    }
+    assert_eq!(config["config.editor.fontSize"], json!(14), "the settings' keys are not written");
+    let when = deserialize("config.editor.fontSize == 20 && !editorFocus");
+    assert!(when.evaluate(&context));
+    assert_eq!(when.evaluate(&context), when.evaluate(&copied));
+}

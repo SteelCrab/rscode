@@ -157,7 +157,7 @@ impl SystemWide {
         }
         let mut warnings = Vec::new();
         if !newly_warned.is_empty() {
-            warnings.push(format!("The \"when\" clause is ignored for system-wide keybindings ({}); they are always active while {} is running.", newly_warned.join(", "), crate::product::name_long()));
+            warnings.push(crate::nls::localize_args("vs/workbench/contrib/keybindings/electron-browser/systemWideKeybindings.contribution#systemWideKeybindings.whenIgnored", "The \"when\" clause is ignored for system-wide keybindings ({0}); they are always active while {1} is running.", &[&newly_warned.join(", "), crate::product::name_long()]));
         }
         self.candidates = selection.candidates;
         warnings.extend(self.sync());
@@ -183,7 +183,7 @@ impl SystemWide {
             return None;
         }
         let warning = (!failed.is_empty()).then(|| {
-            format!("Some system-wide keybindings could not be registered ({}); the key combination may already be taken by the operating system or another application.", failed.join(", "))
+            crate::nls::localize_args("vs/workbench/contrib/keybindings/electron-browser/systemWideKeybindings.contribution#systemWideKeybindings.registrationFailed", "Some system-wide keybindings could not be registered ({0}); the key combination may already be taken by the operating system or another application.", &[&failed.join(", ")])
         });
         self.reported_failures = failed;
         warning

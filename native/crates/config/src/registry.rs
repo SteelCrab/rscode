@@ -78,8 +78,8 @@ pub struct Property {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    keys: Vec<String>,
-    properties: HashMap<String, Property>,
+    keys: Arc<Vec<String>>,
+    properties: Arc<HashMap<String, Property>>,
     /// `configurationDefaultsOverrides`: the merged value each key's `configurationDefaults` contributions give it.
     default_overrides: Vec<(String, Value, Option<String>)>,
     /// `registerOverrideIdentifiers`: the language ids languagesRegistry.ts registers.
@@ -106,10 +106,10 @@ pub struct Registry {
     cached_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
-/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
+/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/generate/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
-/// dumped with port/tools/dump-settings; null for one it does not register.
+/// dumped with port/tools/generate/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
 /// RSCode's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
@@ -254,7 +254,7 @@ impl Registry {
     /// formatActionsMultiple.ts `_updateConfigValues`: `editor.defaultFormatter` offers None, then the extensions with
     /// code: the ones with a registered formatter first, then Formatters or Programming Languages, each group by name.
     pub fn list_default_formatters(&mut self, extensions: &[(&str, &Value)], formatter_ids: &[String]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFormatter") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFormatter") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_boosted = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Formatters" || category == "Programming Languages"));
         let has_formatter = |id: &str| formatter_ids.iter().any(|formatter| formatter.eq_ignore_ascii_case(id));
@@ -278,7 +278,7 @@ impl Registry {
     pub fn list_code_actions_on_save(&mut self, source_kinds: &[&str]) {
         for kind in source_kinds {
             let description = format!("Controls whether '{kind}' actions should be run on file save.");
-            if let Some(property) = self.properties.get_mut("editor.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
                 Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
@@ -295,7 +295,7 @@ impl Registry {
                     "description": description,
                 });
             }
-            if let Some(property) = self.properties.get_mut("notebook.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("notebook.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
                 Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
@@ -317,7 +317,7 @@ impl Registry {
     /// folding.contribution.ts `_updateConfigValues`: `editor.defaultFoldingRangeProvider` offers All, then the
     /// extensions with code, Programming Languages first, each group by name.
     fn list_folding_range_providers(&mut self, extensions: &[(&str, &Value)]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFoldingRangeProvider") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFoldingRangeProvider") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_language = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Programming Languages"));
         with_code.sort_by_key(|(_, description)| (!is_language(description), description["name"].as_str().unwrap_or_default().to_lowercase()));
@@ -398,6 +398,16 @@ impl Registry {
             if js_truthy(&schema["agentHost"]) {
                 report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'agentHost' property on configuration '{key}'.")));
             }
+            // 1.151.0 (#352790): only core settings can let a named layout define them; the property is deleted.
+            let schema = match js_truthy(&schema["layoutOverridable"]) {
+                true => {
+                    report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'layoutOverridable' property on configuration '{key}'.")));
+                    let mut schema = schema.clone();
+                    schema.as_object_mut().expect("checked to be an object").remove("layoutOverridable");
+                    std::borrow::Cow::Owned(schema)
+                }
+                false => std::borrow::Cow::Borrowed(schema),
+            };
             accepted.push((key.clone(), schema));
         }
         let sub_nodes = &node["allOf"];
@@ -407,10 +417,10 @@ impl Registry {
         for (key, schema) in accepted {
             // `included: false` goes to the excluded properties, which only policies and experiments read.
             if schema["included"] == false {
-                self.excluded.insert(key, Arc::new(schema.clone()));
+                self.excluded.insert(key, Arc::new(schema.into_owned()));
                 continue;
             }
-            let mut schema = schema.clone();
+            let mut schema = schema.into_owned();
             schema["section"] = section.clone();
             let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
             let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
@@ -481,13 +491,22 @@ impl Registry {
         }
     }
 
+    /// Core properties as a workbench contribution registers them, for tests of what only core settings may declare.
+    #[cfg(test)]
+    pub(crate) fn register_core_properties(&mut self, properties: &Value) {
+        for (key, schema) in properties.as_object().into_iter().flatten() {
+            let default = schema.get("default").cloned();
+            self.insert(key.clone(), Property { scope: Scope::Window, restricted: false, default: Value::Null, default_default: default, source: None, schema: Arc::new(schema.clone()) });
+        }
+    }
+
     fn insert(&mut self, key: String, property: Property) {
         self.cached_default_model = None;
         self.cached_context_keys = None;
         if !self.properties.contains_key(&key) {
-            self.keys.push(key.clone());
+            Arc::make_mut(&mut self.keys).push(key.clone());
         }
-        self.properties.insert(key, property);
+        Arc::make_mut(&mut self.properties).insert(key, property);
     }
 
     /// Resolves every default (`updatePropertyDefaultValue`) and adds a `[lang]` property per language default
@@ -509,11 +528,12 @@ impl Registry {
                 self.insert(key, Property { schema: Arc::new(schema), scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
             }
         }
-        for property in self.properties.values_mut() {
+        let properties = Arc::make_mut(&mut self.properties);
+        for property in properties.values_mut() {
             property.default = property.default_default.clone().unwrap_or_else(|| default_for_type(&property.schema["type"]));
         }
         for (key, value, source) in &self.default_overrides {
-            let Some(property) = self.properties.get_mut(key) else { continue };
+            let Some(property) = properties.get_mut(key) else { continue };
             if is_override_key(key) || property.schema["disallowConfigurationDefault"] != true || source.is_none() {
                 property.default = value.clone();
             }
@@ -522,6 +542,11 @@ impl Registry {
 
     pub fn property(&self, key: &str) -> Option<&Property> {
         self.properties.get(key)
+    }
+
+    /// configuration.ts `isLayoutOverridableSetting` (1.151.0): a named layout can define the setting's value.
+    pub fn is_layout_overridable(&self, key: &str) -> bool {
+        self.properties.get(key).is_some_and(|property| property.schema["layoutOverridable"] == true)
     }
 
     /// Registered keys in registration order.
@@ -535,7 +560,7 @@ impl Registry {
             return (**model).clone();
         }
         let mut model = ConfigurationModel::default();
-        for key in &self.keys {
+        for key in self.keys.iter() {
             model.set_value(key, self.properties[key].default.clone());
         }
         model

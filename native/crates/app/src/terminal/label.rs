@@ -38,6 +38,7 @@ pub fn description(template: &str, separator: &str, input: &LabelInput) -> Strin
         }
     }
     let workspace_folder = input.workspace_folder.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned());
+    let task = input.task.then(|| crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#task"), "Task"));
     let values = [
         ("cwd", Some(cwd.as_str())),
         ("cwdFolder", Some(cwd_folder.as_str())),
@@ -45,7 +46,7 @@ pub fn description(template: &str, separator: &str, input: &LabelInput) -> Strin
         ("workspaceFolderName", workspace_folder.as_deref()),
         ("process", Some(input.process)),
         ("sequence", input.sequence),
-        ("task", input.task.then_some("Task")),
+        ("task", task.as_deref()),
         ("shellType", input.shell_type),
     ];
     template_label(template.trim(), separator, &values).replace(['\n', '\r', '\t'], "").trim().to_owned()

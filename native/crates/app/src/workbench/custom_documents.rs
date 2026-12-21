@@ -374,7 +374,7 @@ impl Workbench {
         drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));
         let retain = self.custom_editor_provider(view_type).is_some_and(|(_, retain)| retain);
         let title = meta["customTitle"].as_str().unwrap_or_default().to_owned();
-        let custom = Some(super::custom_editors::CustomEditor { resource, resolved: false, backup_id: Some(backup_id.to_owned()), navigation: super::custom_editors::Navigation::None, diff: None });
+        let custom = Some(super::custom_editors::CustomEditor { resource, resolved: false, backup_id: Some(backup_id.to_owned()), navigation: super::custom_editors::Navigation::None, outline: None, diff: None });
         let handle = self.add_custom_document_editor(view_type, title, &meta["extension"], retain, custom, false);
         if let Some(panel) = self.webview_panel_mut(&handle) {
             panel.state = meta["webview"]["state"].clone();

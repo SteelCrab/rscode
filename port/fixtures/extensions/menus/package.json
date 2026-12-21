@@ -2,7 +2,7 @@
 	"name": "menus",
 	"publisher": "port",
 	"version": "0.0.1",
-	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, for port/tools/ui-pair (port/fixtures/ui-pair/menus), and an inline completions provider for plain text.",
+	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, for port/tools/ui/ui-pair (port/fixtures/ui-pair/menus), and an inline completions provider for plain text.",
 	"main": "./extension.js",
 	"activationEvents": [
 		"onLanguage:plaintext"

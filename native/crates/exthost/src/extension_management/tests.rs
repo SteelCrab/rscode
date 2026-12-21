@@ -113,6 +113,33 @@ fn an_update_marks_the_old_version_for_removal() {
 }
 
 #[test]
+fn gallery_uninstall_marks_and_deletes_the_platform_folder() {
+    let fixture = Fixture::new("gallery-platform");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let installed = fixture.extensions.install_gallery(&vsix, &gallery).unwrap();
+    let folder_name = installed.location.file_name().unwrap().to_string_lossy().into_owned();
+    fixture.extensions.uninstall("port.sample").unwrap();
+    assert!(fixture.extensions.removed().unwrap().contains_key(&folder_name));
+    fixture.extensions.clean_up().unwrap();
+    assert!(!installed.location.exists());
+    assert!(fixture.extensions.removed().unwrap().is_empty());
+}
+
+#[test]
+fn cleanup_removes_folders_from_legacy_platformless_obsolete_keys() {
+    let fixture = Fixture::new("legacy-obsolete");
+    let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+    let vsix = fixture.vsix("1.0.0", "^1.80.0");
+    let installed = fixture.extensions.install_gallery(&vsix, &gallery).unwrap();
+    fixture.extensions.uninstall("port.sample").unwrap();
+    fixture.extensions.write_removed(&[("port.sample-1.0.0".to_owned(), json!(true))].into_iter().collect()).unwrap();
+    fixture.extensions.clean_up().unwrap();
+    assert!(!installed.location.exists());
+    assert!(fixture.extensions.removed().unwrap().is_empty());
+}
+
+#[test]
 fn uninstall_and_reinstall() {
     let fixture = Fixture::new("uninstall");
     let vsix = fixture.vsix("1.0.0", "^1.80.0");

@@ -222,12 +222,16 @@ impl Workbench {
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
+        if let Some(tree) = &self.folder {
+            tree.invalidate_rows();
+        }
         let theme_keys = ["workbench.colorTheme", "workbench.preferredDarkColorTheme", "workbench.preferredLightColorTheme", "workbench.preferredHighContrastColorTheme", "workbench.preferredHighContrastLightColorTheme", "window.autoDetectColorScheme", "window.autoDetectHighContrast"];
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
         }
         if affects(change, super::named_layouts::ENABLED_SETTING) {
-            self.named_layouts_enablement_changed();
+            self.named_layouts_enablement_changed(cx);
         }
         if affects(change, "workbench.iconTheme") {
             self.restore_file_icon_theme();

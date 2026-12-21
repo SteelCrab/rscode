@@ -79,7 +79,7 @@ impl Workbench {
     }
 
     /// `stickyScrollVisible` and `stickyScrollFocused`.
-    pub(in crate::workbench) fn sticky_scroll_context(&self, window: &Window, context: &mut std::collections::HashMap<String, serde_json::Value>) {
+    pub(in crate::workbench) fn sticky_scroll_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let visible = self.editors.active().is_some_and(|editor| !self.sticky_lines(editor).0.is_empty());
         context.insert(format!("config.{ENABLED}"), self.setting(ENABLED));
         context.insert("stickyScrollVisible".into(), json!(visible));

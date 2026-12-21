@@ -57,7 +57,7 @@ impl StackFrame {
     pub fn source_name(&self) -> String {
         match self.source["name"].as_str() {
             Some(name) => name.to_owned(),
-            None => self.source["path"].as_str().and_then(|path| path.rsplit(std::path::is_separator).next()).unwrap_or("Unknown Source").to_owned(),
+            None => self.source["path"].as_str().and_then(|path| path.rsplit(std::path::is_separator).next()).map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugSource#unknownSource"), "Unknown Source").into_owned(), str::to_owned),
         }
     }
 
@@ -85,15 +85,15 @@ impl Thread {
     /// callStackView.ts `getThreadLabel` state: "Paused on breakpoint", "Running".
     pub fn state_label(&self) -> String {
         if !self.stopped {
-            return "Running".into();
+            return crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#running"), "Running").into_owned();
         }
         let details = &self.stopped_details;
         if let Some(description) = details["description"].as_str() {
             return description.to_owned();
         }
         match details["reason"].as_str() {
-            Some(reason) => format!("Paused on {reason}"),
-            None => "Paused".into(),
+            Some(reason) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/callStackView#pausedOn", "Paused on {0}", &[reason]),
+            None => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#paused"), "Paused").into_owned(),
         }
     }
 }
@@ -516,7 +516,7 @@ fn uri_to_path(source: &mut Value) {
 }
 
 /// debugUtils.ts `isUriString`: a scheme of two or more characters.
-fn is_uri_scheme(scheme: &str) -> bool {
+pub(crate) fn is_uri_scheme(scheme: &str) -> bool {
     scheme.len() >= 2 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
 }
 

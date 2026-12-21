@@ -17,18 +17,17 @@ use crate::terminal::Recording;
 const DEFAULT_FONT_SIZE: f64 = 12.;
 /// `RecordSession`'s `Delayer(5000)`.
 const RECORDING_IDLE: Duration = Duration::from_millis(5000);
-const MANUAL_SIGNAL: &str = "Manually enter signal";
 /// terminal.sendSignal.contribution.ts: the signals the picker offers, with their descriptions.
-const SIGNALS: [(&str, &str); 9] = [
-    ("SIGINT", "Interrupt process (Ctrl+C)"),
-    ("SIGTERM", "Terminate process gracefully"),
-    ("SIGKILL", "Force kill process"),
-    ("SIGSTOP", "Stop process"),
-    ("SIGCONT", "Continue process"),
-    ("SIGHUP", "Hangup"),
-    ("SIGQUIT", "Quit process"),
-    ("SIGUSR1", "User-defined signal 1"),
-    ("SIGUSR2", "User-defined signal 2"),
+const SIGNALS: [(&str, &str, &str); 9] = [
+    ("SIGINT", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGINT", "Interrupt process (Ctrl+C)"),
+    ("SIGTERM", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGTERM", "Terminate process gracefully"),
+    ("SIGKILL", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGKILL", "Force kill process"),
+    ("SIGSTOP", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGSTOP", "Stop process"),
+    ("SIGCONT", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGCONT", "Continue process"),
+    ("SIGHUP", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGHUP", "Hangup"),
+    ("SIGQUIT", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGQUIT", "Quit process"),
+    ("SIGUSR1", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGUSR1", "User-defined signal 1"),
+    ("SIGUSR2", "vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#SIGUSR2", "User-defined signal 2"),
 ];
 
 impl Workbench {
@@ -55,7 +54,7 @@ impl Workbench {
             workbench.open_terminal_view(window, cx);
             let mut input = QuickInput::new(0, Kind::InputBox);
             input.placeholder = Some("Enter data (supports \\n, \\r, \\xAB)".into());
-            input.prompt = Some("Enter data to write directly to the terminal, bypassing the pty".into());
+            input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/developer/browser/terminal.developer.contribution#workbench.action.terminal.writeDataToTerminal.prompt"), "Enter data to write directly to the terminal, bypassing the pty").into_owned());
             let id = workbench.quick_inputs.add(input, Owner::Terminal(TerminalInput::WriteData));
             workbench.show_quick_input(id, window, cx);
             workbench.flush_quick_input_events(window, cx);
@@ -112,7 +111,7 @@ impl Workbench {
     /// The recording's status bar entry: "Recording terminal session..." with a progress spinner.
     pub(crate) fn terminal_recording_status_entry(&self) -> Option<StatusEntry> {
         self.terminal_view.instances.iter().find(|instance| instance.recording.is_some())?;
-        let text = "Recording terminal session...".to_owned();
+        let text = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/developer/browser/terminal.developer.contribution#workbench.action.terminal.recordSession.recording"), "Recording terminal session...").into_owned();
         Some(StatusEntry {
             entry_id: "recordSession".into(),
             extension_id: None,
@@ -170,18 +169,18 @@ impl Workbench {
     fn show_send_sequence_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.placeholder = Some("Enter sequence to send (supports \\n, \\r, \\xAB)".into());
-        input.prompt = Some("Enter sequence to send to the terminal".into());
+        input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSequence/browser/terminal.sendSequence.contribution#workbench.action.terminal.sendSequence.prompt"), "Enter sequence to send to the terminal").into_owned());
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::SendSequence));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
 
     fn show_signal_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut entries: Vec<Entry> = SIGNALS.iter().enumerate().map(|(index, (label, description))| Entry::Item(Item { handle: index as i64, label: (*label).into(), description: Some((*description).into()), ..Item::default() })).collect();
+        let mut entries: Vec<Entry> = SIGNALS.iter().enumerate().map(|(index, (label, key, description))| Entry::Item(Item { handle: index as i64, label: (*label).into(), description: Some(crate::nls::localize_key(Some(key), description).into_owned()), ..Item::default() })).collect();
         entries.push(Entry::Separator(None));
-        entries.push(Entry::Item(Item { handle: SIGNALS.len() as i64, label: MANUAL_SIGNAL.into(), ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: SIGNALS.len() as i64, label: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#manualSignal"), "Manually enter signal").into_owned(), ..Item::default() }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select signal to send to terminal process".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#selectSignal"), "Select signal to send to terminal process").into_owned());
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Signal));
         self.show_quick_input(id, window, cx);
@@ -218,7 +217,7 @@ impl Workbench {
                 Some(index) if index < SIGNALS.len() => self.send_signal(SIGNALS[index].0),
                 Some(_) => {
                     let mut input = QuickInput::new(0, Kind::InputBox);
-                    input.prompt = Some("Enter signal name (e.g., SIGTERM, SIGKILL)".into());
+                    input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/sendSignal/browser/terminal.sendSignal.contribution#enterSignal"), "Enter signal name (e.g., SIGTERM, SIGKILL)").into_owned());
                     let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::ManualSignal));
                     self.show_quick_input(id, window, cx);
                     self.flush_quick_input_events(window, cx);

@@ -163,7 +163,8 @@ fn analyze_lines(kind: LineCommentKind, insert_space: bool, lines: &[String], pr
                 LineCommentKind::ForceRemove => data.ignore = true,
             }
         }
-        if should_remove && insert_space {
+        // A token that ends with a space, such as `@REM `, brings its own separator.
+        if should_remove && insert_space && !data.comment.ends_with(' ') {
             let comment_end = content_start + data.length;
             if comment_end < content.len() && content[comment_end] == ' ' {
                 data.length += 1;
@@ -185,9 +186,13 @@ fn remove_line_comment_edits(preflight: &[LinePreflight], start_line: usize) -> 
 }
 
 fn add_line_comment_edits(preflight: &[LinePreflight], start_line: usize, insert_space: bool) -> Vec<Replace> {
-    let after = if insert_space { " " } else { "" };
     let counted = preflight.iter().enumerate().filter(|(_, data)| !data.ignore);
-    counted.map(|(index, data)| Replace::new(Position::new(start_line + index, data.offset), Position::new(start_line + index, data.offset), format!("{}{after}", data.comment))).collect()
+    counted
+        .map(|(index, data)| {
+            let after = if insert_space && !data.comment.ends_with(' ') { " " } else { "" };
+            Replace::new(Position::new(start_line + index, data.offset), Position::new(start_line + index, data.offset), format!("{}{after}", data.comment))
+        })
+        .collect()
 }
 
 /// `_normalizeInsertionPoint`: the tokens go in the same visible column, the smallest indentation rounded

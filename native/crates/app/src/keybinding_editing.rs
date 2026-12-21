@@ -56,11 +56,11 @@ fn valid_content(content: &str, options: &FormattingOptions) -> Result<String, S
     let mut errors = Vec::new();
     let parsed = json::parse(content, &mut errors, ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() });
     if !errors.is_empty() {
-        return Err("Unable to write to the keybindings configuration file. Please open it to correct errors/warnings in the file and try again.".into());
+        return Err(crate::nls::localize_key(Some("vs/workbench/services/keybinding/common/keybindingEditing#parseErrors"), "Unable to write to the keybindings configuration file. Please open it to correct errors/warnings in the file and try again.").into_owned());
     }
     match parsed {
         Some(Value::Array(_)) => Ok(content.to_string()),
-        Some(_) => Err("Unable to write to the keybindings configuration file. It has an object which is not of type Array. Please open the file to clean up and try again.".into()),
+        Some(_) => Err(crate::nls::localize_key(Some("vs/workbench/services/keybinding/common/keybindingEditing#errorInvalidConfiguration"), "Unable to write to the keybindings configuration file. It has an object which is not of type Array. Please open the file to clean up and try again.").into_owned()),
         None => Ok(format!("{content}{}[]", options.eol)),
     }
 }

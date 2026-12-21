@@ -93,3 +93,27 @@ fn the_grid_draws_glyphs_at_the_codicon_font_size() {
     let css = std::fs::read_to_string(std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/base/browser/ui/codicons/codicon/codicon.css")).unwrap();
     assert!(css.contains(&format!("font: normal normal normal {GLYPH_SIZE}px/1 codicon;")));
 }
+
+/// iconPicker.test.ts "excludes small and compact codicon variants and their aliases while keeping standard icons"
+/// and appearanceCustomization.test.ts "does not offer excluded codicon glyphs through exact icon search" (1.151.0,
+/// #352674): `debug-stackframe-dot` and `terminal-decoration-mark` share `circle-small-filled`'s glyph.
+#[test]
+fn profile_icon_picker_excludes_small_and_compact_codicon_variants() {
+    let icons = [
+        "add", "add-small", "add-compact", "arrow-down", "arrow-small-down", "circle-filled", "circle-filled-compact", "circle-small-filled", "circle-small-filled-compact",
+        "debug-stackframe-dot", "terminal-decoration-mark", "close", "close-small", "layout-density-compact",
+    ];
+    let profile = IconSelectBox::new(IconTarget::NewProfile);
+    assert!(profile.rendered.contains(&"terminal"));
+    assert!(!profile.rendered.iter().any(|id| id.ends_with("-small") || id.ends_with("-compact")));
+    let mut picker = IconSelectBox::new(IconTarget::AppearanceEditor);
+    let mut pickable: Vec<&str> = picker.rendered.iter().copied().filter(|id| icons.contains(id)).collect();
+    pickable.sort();
+    assert_eq!(pickable, ["add", "arrow-down", "circle-filled", "close", "layout-density-compact"]);
+    let excluded = ["add-compact", "add-small", "terminal-decoration-mark"];
+    for value in excluded {
+        picker.search = crate::input_box::InputBox::new(value.into());
+        picker.filter();
+        assert!(!picker.rendered.iter().any(|id| excluded.contains(id)), "{value}");
+    }
+}

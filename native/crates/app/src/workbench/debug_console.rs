@@ -94,7 +94,7 @@ impl Workbench {
         self.register_panel_view(PanelView {
             id: DEBUG_PANEL_ID,
             view_id: REPL_VIEW_ID,
-            title: "Debug Console",
+            title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debug.contribution#debugPanel"), "Debug Console")),
             open: |workbench, window, cx| workbench.open_debug_console(true, window, cx),
             render: |workbench, window, cx| workbench.debug_console_body(window, cx).into_any_element(),
             actions: |workbench, window, cx| {
@@ -180,9 +180,9 @@ impl Workbench {
                 container: REPL_VIEW_ID,
                 input: InputId::DebugConsoleFilter,
                 focused: console.filter_focus.is_focused(window),
-                placeholder: "Filter (e.g. text, !exclude, \\escape)",
+                placeholder: &crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/repl#workbench.debug.filter.placeholder"), "Filter (e.g. text, !exclude, \\escape)"),
                 more_filters_checked: false,
-                badge: (total != filtered && total != 0).then(|| format!("Showing {filtered} of {total}")),
+                badge: (total != filtered && total != 0).then(|| crate::nls::localize_args("vs/workbench/contrib/debug/browser/repl#showing filtered repl lines", "Showing {0} of {1}", &[&filtered.to_string(), &total.to_string()])),
                 menu_bounds: console.filter_menu_bounds.clone(),
                 show_menu: None,
             },

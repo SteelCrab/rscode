@@ -75,12 +75,15 @@ impl FrameReader {
         if self.buffer.len() < HEADER_LENGTH + len {
             return Ok(None);
         }
-        let kind = FrameType::from_u8(self.buffer[0])
-            .ok_or_else(|| anyhow::anyhow!("unknown frame type {}", self.buffer[0]))?;
+        let header = self.buffer[0];
         let id = u32::from_be_bytes(self.buffer[1..5].try_into()?);
         let ack = u32::from_be_bytes(self.buffer[5..9].try_into()?);
         let data = self.buffer[HEADER_LENGTH..HEADER_LENGTH + len].to_vec();
+        // The whole frame is consumed before its type is judged, so an unknown type does not leave its bytes at the
+        // head of the buffer for the next read to fail on again and the buffer to grow without bound (#632);
+        // ProtocolReader always advances past a frame it has read.
         self.buffer.drain(..HEADER_LENGTH + len);
+        let kind = FrameType::from_u8(header).ok_or_else(|| anyhow::anyhow!("unknown frame type {header}"))?;
         Ok(Some(Frame { kind, id, ack, data }))
     }
 }
@@ -102,5 +105,17 @@ mod tests {
         assert_eq!(reader.next_frame().unwrap(), Some(frame));
         assert_eq!(reader.next_frame().unwrap().unwrap().kind, FrameType::KeepAlive);
         assert_eq!(reader.next_frame().unwrap(), None);
+    }
+
+    #[test]
+    fn an_unknown_frame_type_does_not_wedge_the_reader() {
+        // A full 13-byte header whose type byte is 4, the one value below ten that is no frame type, with no data.
+        let mut bytes = vec![4, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0];
+        encode_frame(&Frame { kind: FrameType::Regular, id: 9, ack: 0, data: b"ok".to_vec() }, &mut bytes);
+        let mut reader = FrameReader::default();
+        reader.push(&bytes);
+        assert!(reader.next_frame().is_err());
+        // The reader resyncs to the frame after the one it rejected rather than failing on the same bytes forever.
+        assert_eq!(reader.next_frame().unwrap().unwrap().data, b"ok");
     }
 }

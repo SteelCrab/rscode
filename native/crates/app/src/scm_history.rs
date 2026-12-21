@@ -272,7 +272,7 @@ fn add_incoming_outgoing_changes_history_items(
         display_id,
         parent_ids: vec![revision.to_string()],
         author: Some(current_ref.name.clone()),
-        subject: "Outgoing Changes".to_string(),
+        subject: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistory#outgoingChanges"), "Outgoing Changes").into_owned(),
         ..HistoryItem::default()
     };
     let head_node = GraphNode { id: revision.to_string(), color: HISTORY_ITEM_REF_COLOR };
@@ -319,7 +319,7 @@ fn add_incoming_changes_history_item(view_models: &mut Vec<HistoryItemViewModel>
         display_id: Some("0".repeat(display_id_length)),
         parent_ids: vec![merge_base.to_string()],
         author: Some(remote_ref.name.clone()),
-        subject: "Incoming Changes".to_string(),
+        subject: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistory#incomingChanges"), "Incoming Changes").into_owned(),
         ..HistoryItem::default()
     };
     let input_swimlanes = view_models[before_index].output_swimlanes.clone();

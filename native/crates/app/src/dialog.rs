@@ -70,8 +70,18 @@ pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, 
     show_message_box_with_checkbox(window, in_tests, level, message, detail, buttons, checkbox.map(|label| (label, false)), cx)
 }
 
+/// `dialogService.prompt` with `custom: true`: the workbench dialog even when `window.dialogStyle` is native.
+/// A long external link uses it because a native message box does not scroll (trustedDomainsValidator.ts).
+pub fn show_message_box_custom(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], cx: &App) -> oneshot::Receiver<(usize, bool)> {
+    show_message_box_inner(window, in_tests, level, message, detail, buttons, None, true, cx)
+}
+
 /// `show_message_box` with the checkbox's label and its state when the box opens.
 pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
+    show_message_box_inner(window, in_tests, level, message, detail, buttons, checkbox, false, cx)
+}
+
+fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, force_custom: bool, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
     #[cfg(target_os = "macos")]
     let ns_window = app_kit_window(window);
@@ -91,7 +101,8 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
     // and the workbench the caller updates can be read for its dialog style only then.
     cx.spawn(async move |cx| {
         let style = workbench.as_ref().and_then(|workbench| workbench.read_with(cx, |workbench, _| (workbench.skip_dialogs, workbench.uses_custom_dialogs())).ok());
-        let (skip_dialogs, custom) = style.unwrap_or_default();
+        let (skip_dialogs, setting_custom) = style.unwrap_or_default();
+        let custom = force_custom || setting_custom;
         if skip_dialogs && in_tests != InTests::Show {
             if in_tests == InTests::Confirm {
                 let _ = sender.send((0, false));

@@ -3,7 +3,7 @@
 //! Watch, Call Stack, Breakpoints and Loaded Scripts views (variablesView.ts, watchExpressionsView.ts,
 //! callStackView.ts, breakpointsView.ts, loadedScriptsView.ts).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui::{ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -192,14 +192,12 @@ impl Workbench {
         let link_color = self.color("textLink.foreground");
         let mut context = self.key_context(window);
         let key = self.keybindings.resolver.lookup_primary_keybinding("workbench.action.debug.start", &context).map(|item| crate::keybindings::label(&item.keybinding));
-        let label = match key {
-            Some(key) => format!("Run and Debug ({key})"),
-            None => "Run and Debug".into(),
-        };
+        let label = debug_start_label(key.as_deref());
         if !self.debug.debuggers.is_empty() {
             content = content.child(self.debug_welcome_button(&label, "workbench.action.debug.start", cx));
             if self.folder.is_some() {
-                content = content.child(div().child(self.welcome_paragraph(&[("To customize Run and Debug ", None), ("create a launch.json file", Some("workbench.action.debug.configure")), (".", None)], link_color, cx)));
+                let customize = crate::nls::localize_args("vs/workbench/contrib/debug/browser/welcomeView#customizeRunAndDebug2", "To customize Run and Debug [create a launch.json file]({0}).", &["command:workbench.action.debug.configure"]);
+                content = content.child(self.welcome_line(&customize, link_color, cx));
             }
         }
         // welcomeView.ts `WelcomeView` evaluates its `when` against the context key service, so the workbench's own keys
@@ -224,7 +222,7 @@ impl Workbench {
 
     /// viewPane.ts `ViewWelcomeController`: a `viewsWelcome` entry shows while its `when` holds, and an entry with
     /// no `when` always does.
-    fn welcome_when_holds(when: Option<&str>, context: &HashMap<String, Value>) -> bool {
+    fn welcome_when_holds(when: Option<&str>, context: &dyn crate::contextkey::Context) -> bool {
         let Some(when) = when.and_then(crate::contextkey::Expr::deserialize) else { return true };
         when.evaluate(context)
     }
@@ -294,7 +292,7 @@ impl Workbench {
     /// the gear of Open launch.json.
     fn start_debug_item(&self, cx: &mut Context<Self>) -> Div {
         let (_, selected) = self.selected_launch();
-        let name = selected.unwrap_or_else(|| "No Configurations".into());
+        let name = selected.unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugActionViewItems#noConfigurations"), "No Configurations").into_owned());
         let start_color = self.color("debugIcon.startForeground");
         let hover = self.color("toolbar.hoverBackground");
         let border = self.color("dropdown.border");
@@ -573,7 +571,7 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.evaluate_lazy_row(&session, parent_reference, &name, &row_key, window, cx);
             }))
-            .child(self.hover_target(gpui::SharedString::from(format!("{key}/lazy-hover")), super::hover::HoverContent::Text("Click to expand".into()), super::hover::HoverOptions::mouse()))
+            .child(self.hover_target(gpui::SharedString::from(format!("{key}/lazy-hover")), super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/baseDebugView#debug.lazyButton.tooltip"), "Click to expand").into_owned()), super::hover::HoverOptions::mouse()))
             .into_any_element()
     }
 
@@ -683,7 +681,7 @@ impl Workbench {
                 rows.push((self.debug_input_row(key, 0, list_focused, window, cx), 0, false));
                 continue;
             }
-            let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: "not available".into(), ..Variable::default() });
+            let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#notAvailable"), "not available").into_owned(), ..Variable::default() });
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
@@ -734,7 +732,7 @@ impl Workbench {
             let depth = session_depth + usize::from(several);
             if several {
                 // `SessionsRenderer`: the state of the session's first stopped thread.
-                let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| "Running".to_owned(), |thread| thread.state_label());
+                let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/callStackView#running"), "Running").into_owned(), |thread| thread.state_label());
                 // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label2`, and
                 // padding.css drops their right margin.
                 let state = super::capitalize_words(&state);
@@ -804,7 +802,7 @@ impl Workbench {
                     let row = self
                         .debug_row(format!("more/{}/{}", session.id, thread.id), frame_depth, None, false, list_focused, cx)
                         .text_color(self.color("textLink.foreground"))
-                        .child("Load More Stack Frames")
+                        .child(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/callStackView#loadAllStackFrames"), "Load More Stack Frames").into_owned())
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.fetch_more_frames(&session_id, thread_id, cx)));
                     rows.push((row.into_any_element(), frame_depth, false));
                 }
@@ -1109,8 +1107,8 @@ fn shown_call_stack_sessions<'a>(sessions: &'a [Session], session: &'a Session, 
 fn show_more_label(frames: &[StackFrame]) -> String {
     let origin = frames[0].source["origin"].as_str().filter(|origin| frames.iter().all(|frame| frame.source["origin"].as_str() == Some(*origin)));
     match origin {
-        Some(origin) => format!("Show {} More: {origin}", frames.len()),
-        None => format!("Show {} More Stack Frames", frames.len()),
+        Some(origin) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/callStackView#showMoreAndOrigin", "Show {0} More: {1}", &[&frames.len().to_string(), origin]),
+        None => crate::nls::localize_args("vs/workbench/contrib/debug/browser/callStackView#showMoreStackFrames", "Show {0} More Stack Frames", &[&frames.len().to_string()]),
     }
 }
 
@@ -1128,6 +1126,14 @@ fn command_link(link: &str) -> (String, Vec<Value>) {
             (id.to_owned(), args)
         }
         None => (link.to_owned(), Vec::new()),
+    }
+}
+
+fn debug_start_label(key: Option<&str>) -> String {
+    let title = crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/welcomeView#runAndDebugAction"), "Run and Debug");
+    match key {
+        Some(key) => format!("{title} ({key})"),
+        None => title.into_owned(),
     }
 }
 
@@ -1161,6 +1167,7 @@ pub(super) fn set_hovered(hovered: &mut Option<String>, key: &str, entered: bool
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
 
     use gpui::TestAppContext;
@@ -1353,7 +1360,15 @@ mod tests {
         assert!(Workbench::welcome_when_holds(Some("debugStartLanguage == 'rust'"), &context), "the debug keys still hold");
         assert!(Workbench::welcome_when_holds(Some("workbenchState != 'empty' && debugStartLanguage == 'rust'"), &context));
         assert!(!Workbench::welcome_when_holds(Some("workbenchState == 'empty'"), &context));
-        assert!(!Workbench::welcome_when_holds(Some("workspaceFolderCount == 0"), &HashMap::new()), "an absent key is not a holding key");
+        assert!(!Workbench::welcome_when_holds(Some("workspaceFolderCount == 0"), &HashMap::<String, Value>::new()), "an absent key is not a holding key");
+    }
+
+    #[test]
+    fn localized_debug_start_keeps_the_keybinding() {
+        let _pack = crate::nls::test_pack::set(json!({"vs/workbench/contrib/debug/browser/welcomeView": {"runAndDebugAction": "Uruchom i debuguj"}}));
+        assert_eq!(debug_start_label(Some("F5")), "Uruchom i debuguj (F5)");
+        drop(_pack);
+        assert_eq!(debug_start_label(None), "Run and Debug");
     }
 
     #[test]

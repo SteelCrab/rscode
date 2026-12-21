@@ -75,10 +75,11 @@ fn a_sash_drag_moves_the_boundary_within_the_bounds_and_keeps_the_new_proportion
     let mut split_view = SplitView::new(200., views(&[100., 100.]));
     split_view.layout(200.);
     split_view.start_sash_drag(0, 100., false);
-    split_view.drag_sash(130., false);
+    assert!(split_view.drag_sash(130., false));
     assert_eq!(split_view.sizes(), [130., 70.]);
 
-    split_view.drag_sash(250., false);
+    assert!(split_view.drag_sash(250., false));
+    assert!(!split_view.drag_sash(260., false), "moving farther past the limit keeps the same sizes");
     assert_eq!(split_view.sizes(), [180., 20.]);
     split_view.end_sash_drag();
     assert_eq!(split_view.sash_states(), [SashState::AtMaximum]);

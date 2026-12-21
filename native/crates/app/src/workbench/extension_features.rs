@@ -2,6 +2,8 @@
 //! configurationExtensionPoint.ts, languageService.ts, colorExtensionPoint.ts, themeExtensionPoints.ts and the
 //! others): the features an extension's manifest contributes, each as a table or as markdown.
 
+use crate::nls::localize_key;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use gpui::{AnyElement, Context, Div, FontWeight, Rgba, Window, div, prelude::*, px};
@@ -13,27 +15,28 @@ use crate::command_palette::locale_compare;
 use crate::notifications::Severity;
 
 /// `runtimeStatusFeature`: listed first, before the sorted registered features.
-pub(super) const RUNTIME_STATUS: (&str, &str) = ("runtimeStatus", "Runtime Status");
+const RUNTIME_STATUS: &str = "runtimeStatus";
 
 /// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI.
-const FEATURES: [(&str, &str); 17] = [
-    ("jsonValidation", "JSON Validation"),
-    ("debuggers", "Debuggers"),
-    ("enabledApiProposals", "API Proposals"),
-    ("activationEvents", "Activation Events"),
-    ("configuration", "Settings"),
-    ("configurationDefaults", "Settings Default Overrides"),
-    ("colors", "Colors"),
-    ("themes", "Themes"),
-    ("languages", "Programming Languages"),
-    ("customEditors", "Custom Editors"),
-    ("commands", "Commands"),
-    ("localizations", "Language Packs"),
-    ("viewsContainers", "View Containers"),
-    ("views", "Views"),
-    ("authentication", "Authentication"),
-    ("notebooks", "Notebooks"),
-    ("notebookRenderer", "Notebook Renderers"),
+type Feature = (&'static str, fn() -> Cow<'static, str>);
+const FEATURES: [Feature; 17] = [
+    ("jsonValidation", || localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#jsonValidation"), "JSON Validation")),
+    ("debuggers", || localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debuggers"), "Debuggers")),
+    ("enabledApiProposals", || localize_key(Some("vs/workbench/services/extensions/common/extensionsProposedApi#enabledProposedAPIs"), "API Proposals")),
+    ("activationEvents", || localize_key(Some("vs/workbench/services/extensions/common/abstractExtensionService#activation"), "Activation Events")),
+    ("configuration", || localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#settings"), "Settings")),
+    ("configurationDefaults", || localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#settings default overrides"), "Settings Default Overrides")),
+    ("colors", || localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#colors"), "Colors")),
+    ("themes", || localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#themes"), "Themes")),
+    ("languages", || localize_key(Some("vs/workbench/services/language/common/languageService#languages"), "Programming Languages")),
+    ("customEditors", || localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors"), "Custom Editors")),
+    ("commands", || localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#commands"), "Commands")),
+    ("localizations", || localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations"), "Language Packs")),
+    ("viewsContainers", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#viewsContainers"), "View Containers")),
+    ("views", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#views"), "Views")),
+    ("authentication", || localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authentication"), "Authentication")),
+    ("notebooks", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebooks"), "Notebooks")),
+    ("notebookRenderer", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebookRenderer"), "Notebook Renderers")),
 ];
 
 /// `IRowData`: a cell of a feature table.
@@ -48,17 +51,17 @@ pub(super) enum Cell {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum FeatureData {
-    Table { headers: Vec<&'static str>, rows: Vec<Vec<Cell>> },
+    Table { headers: Vec<Cow<'static, str>>, rows: Vec<Vec<Cell>> },
     Markdown(String),
 }
 
 /// `getFeatures`: the features whose renderer `shouldRender` the manifest, by label, the runtime status first when
 /// the extension runs and has code.
-pub(super) fn features(manifest: &Value, running: bool) -> Vec<(&'static str, &'static str)> {
-    let mut features: Vec<_> = FEATURES.into_iter().filter(|(id, _)| should_render(manifest, id)).collect();
-    features.sort_by(|a, b| locale_compare(a.1, b.1));
+pub(super) fn features(manifest: &Value, running: bool) -> Vec<(&'static str, Cow<'static, str>)> {
+    let mut features: Vec<_> = FEATURES.into_iter().filter(|(id, _)| should_render(manifest, id)).map(|(id, label)| (id, label())).collect();
+    features.sort_by(|a, b| locale_compare(&a.1, &b.1));
     if running && (truthy(&manifest["main"]) || truthy(&manifest["browser"])) {
-        features.insert(0, RUNTIME_STATUS);
+        features.insert(0, (RUNTIME_STATUS, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#runtime"), "Runtime Status")));
     }
     features
 }
@@ -100,7 +103,7 @@ fn json_code_block(value: &Value) -> Cell {
     Cell::Markdown(format!("\n```json\n{}\n```\n", serde_json::to_string_pretty(value).expect("JSON values serialize")))
 }
 
-fn table(headers: Vec<&'static str>, rows: Vec<Vec<Cell>>) -> FeatureData {
+fn table(headers: Vec<Cow<'static, str>>, rows: Vec<Vec<Cell>>) -> FeatureData {
     FeatureData::Table { headers, rows }
 }
 
@@ -138,11 +141,11 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
                     vec![code(&file_match), Cell::Text(text(&item["url"]))]
                 })
                 .collect();
-            table(vec!["File Match", "Schema"], rows)
+            table(vec![localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#fileMatch"), "File Match"), localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#schema"), "Schema")], rows)
         }
         "debuggers" => {
             let rows = items(&contributes["debuggers"]).into_iter().map(|item| vec![Cell::Text(text(&item["label"])), Cell::Text(text(&item["type"]))]).collect();
-            table(vec!["Name", "Type"], rows)
+            table(vec![localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debugger name"), "Name"), localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debugger type"), "Type")], rows)
         }
         "customEditors" => {
             let rows = items(&contributes["customEditors"])
@@ -152,26 +155,26 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
                     vec![Cell::Text(text(&item["viewType"])), Cell::Text(custom_editor_priority(&item["priority"])), Cell::Text(patterns.join(", "))]
                 })
                 .collect();
-            table(vec!["View Type", "Priority", "Filename Pattern"], rows)
+            table(vec![localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors view type"), "View Type"), localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors priority"), "Priority"), localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors filenamePattern"), "Filename Pattern")], rows)
         }
-        "localizations" => sorted_table(&contributes["localizations"], "languageId", vec!["Language ID", "Language Name", "Language Name (Localized)"], &[field("languageId"), field("languageName"), field("localizedLanguageName")]),
-        "viewsContainers" => located_table(&contributes["viewsContainers"], vec!["ID", "Title", "Where"], "title"),
-        "views" => located_table(&contributes["views"], vec!["ID", "Name", "Where"], "name"),
+        "localizations" => sorted_table(&contributes["localizations"], "languageId", vec![localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#language id"), "Language ID"), localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations language name"), "Language Name"), localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations localized language name"), "Language Name (Localized)")], &[field("languageId"), field("languageName"), field("localizedLanguageName")]),
+        "viewsContainers" => located_table(&contributes["viewsContainers"], vec![localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container id"), "ID"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container title"), "Title"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container location"), "Where")], "title"),
+        "views" => located_table(&contributes["views"], vec![localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view id"), "ID"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view name title"), "Name"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container location"), "Where")], "name"),
         "authentication" => {
             let globs = |item: &Value| items(&item["authorizationServerGlobs"]).into_iter().map(|glob| glob.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",\n");
-            sorted_table(&contributes["authentication"], "label", vec!["Label", "ID", "MCP Authorization Servers"], &[field("label"), field("id"), Box::new(globs)])
+            sorted_table(&contributes["authentication"], "label", vec![localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationlabel"), "Label"), localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationid"), "ID"), localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationMcpAuthorizationServers"), "MCP Authorization Servers")], &[field("label"), field("id"), Box::new(globs)])
         }
-        "notebooks" => sorted_table(&contributes["notebooks"], "type", vec!["ID", "Name"], &[field("type"), field("displayName")]),
+        "notebooks" => sorted_table(&contributes["notebooks"], "type", vec![localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook id"), "ID"), localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook name"), "Name")], &[field("type"), field("displayName")]),
         "notebookRenderer" => {
             let mime_types = |item: &Value| items(&item["mimeTypes"]).into_iter().map(|mime| mime.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",");
-            sorted_table(&contributes["notebookRenderer"], "displayName", vec!["Name", "Mimetypes"], &[field("displayName"), Box::new(mime_types)])
+            sorted_table(&contributes["notebookRenderer"], "displayName", vec![localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook renderer name"), "Name"), localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook mimetypes"), "Mimetypes")], &[field("displayName"), Box::new(mime_types)])
         }
         _ => table(Vec::new(), Vec::new()),
     }
 }
 
 /// A table of text columns sorted by `key`, empty without items.
-fn sorted_table(value: &Value, key: &'static str, headers: Vec<&'static str>, columns: &[Box<dyn Fn(&Value) -> String + '_>]) -> FeatureData {
+fn sorted_table(value: &Value, key: &'static str, headers: Vec<Cow<'static, str>>, columns: &[Box<dyn Fn(&Value) -> String + '_>]) -> FeatureData {
     let mut entries = items(value);
     if entries.is_empty() {
         return table(Vec::new(), Vec::new());
@@ -182,7 +185,7 @@ fn sorted_table(value: &Value, key: &'static str, headers: Vec<&'static str>, co
 }
 
 /// viewsExtensionPoint.ts: the views or view containers of every location, by id, with their location.
-fn located_table(value: &Value, headers: Vec<&'static str>, name: &str) -> FeatureData {
+fn located_table(value: &Value, headers: Vec<Cow<'static, str>>, name: &str) -> FeatureData {
     let mut entries = Vec::new();
     for (location, items_at) in value.as_object().into_iter().flatten() {
         entries.extend(items(items_at).into_iter().map(|item| (item, location.as_str())));
@@ -214,7 +217,7 @@ fn code_list(values: &Value) -> String {
 /// themeExtensionPoints.ts `ThemeDataRenderer`.
 fn themes_markdown(contributes: &Value) -> String {
     let mut markdown = String::new();
-    for (key, title) in [("themes", "Color Themes"), ("iconThemes", "File Icon Themes"), ("productIconThemes", "Product Icon Themes")] {
+    for (key, title) in [("themes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#color themes"), "Color Themes")), ("iconThemes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#file icon themes"), "File Icon Themes")), ("productIconThemes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#product icon themes"), "Product Icon Themes"))] {
         if !truthy(&contributes[key]) {
             continue;
         }
@@ -251,7 +254,8 @@ fn commands_table(contributes: &Value) -> FeatureData {
     let implicit: Vec<Value> = commands.iter().filter(|command| !in_palette.contains(&command.id.as_str())).map(|command| serde_json::json!({ "command": command.id })).collect();
     if !implicit.is_empty() {
         match entries.iter_mut().find(|(context, _)| context == "commandPalette") {
-            Some((_, palette)) => palette.as_array_mut().expect("a contributed menu is an array").extend(implicit),
+            Some((_, Value::Array(palette))) => palette.extend(implicit),
+            Some((_, palette)) => *palette = Value::Array(implicit),
             None => entries.push(("commandPalette".into(), Value::Array(implicit))),
         }
     }
@@ -306,7 +310,7 @@ fn commands_table(contributes: &Value) -> FeatureData {
             vec![code(&command.id), Cell::Text(command.title), Cell::Keybindings(command.keybindings), Cell::Markdown(menus)]
         })
         .collect();
-    table(vec!["ID", "Title", "Keyboard Shortcuts", "Menu Contexts"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#command name"), "ID"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#command title"), "Title"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#keyboard shortcuts"), "Keyboard Shortcuts"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#menuContexts"), "Menu Contexts")], rows)
 }
 
 /// configurationExtensionPoint.ts `SettingsTableRenderer`: the settings of every node and its `allOf`, by key.
@@ -332,7 +336,7 @@ fn settings_table(configuration: &Value) -> FeatureData {
             vec![code(key), description, json_code_block(&default)]
         })
         .collect();
-    table(vec!["ID", "Description", "Default"], rows)
+    table(vec![localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#setting name"), "ID"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#description"), "Description"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#default"), "Default")], rows)
 }
 
 /// configurationRegistry.ts `getAllConfigurationProperties`.
@@ -384,7 +388,7 @@ fn configuration_defaults_table(defaults: &Value) -> FeatureData {
             rows.push(vec![Cell::Markdown(languages.clone()), code(setting), json_code_block(&settings[setting])]);
         }
     }
-    table(vec!["Languages", "Setting", "Override Value"], rows)
+    table(vec![localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#language"), "Languages"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#setting"), "Setting"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#default override value"), "Override Value")], rows)
 }
 
 /// languageService.ts `LanguageTableRenderer`: the valid languages, and those only a grammar or snippets name.
@@ -436,7 +440,7 @@ fn languages_table(contributes: &Value) -> FeatureData {
             vec![Cell::Text(language.id), Cell::Text(language.name), Cell::Markdown(extensions), check(language.grammar), check(language.snippets)]
         })
         .collect();
-    table(vec!["ID", "Name", "File Extensions", "Grammar", "Snippets"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/language/common/languageService#language id"), "ID"), localize_key(Some("vs/workbench/services/language/common/languageService#language name"), "Name"), localize_key(Some("vs/workbench/services/language/common/languageService#file extensions"), "File Extensions"), localize_key(Some("vs/workbench/services/language/common/languageService#grammar"), "Grammar"), localize_key(Some("vs/workbench/services/language/common/languageService#snippets"), "Snippets")], rows)
 }
 
 /// languageService.ts `isValidLanguageExtensionPoint`.
@@ -475,7 +479,7 @@ fn colors_table(colors: &Value) -> FeatureData {
             vec![code(color["id"].as_str().unwrap_or_default()), Cell::Text(text(&color["description"])), default(&defaults["dark"]), default(&defaults["light"]), default(&defaults["highContrast"])]
         })
         .collect();
-    table(vec!["ID", "Description", "Dark Default", "Light Default", "High Contrast Default"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#id"), "ID"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#description"), "Description"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultDark"), "Dark Default"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultLight"), "Light Default"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultHC"), "High Contrast Default")], rows)
 }
 
 /// `RuntimeStatusMarkdownRenderer.createElement` without the feature access data, which only AI features record.
@@ -499,15 +503,15 @@ pub(super) fn runtime_status_markdown(activation: Option<crate::perf::Activation
         Some(activation) => format!("Activated by `{}` event: `{}ms`", activation.event, activation.activate_call),
         None => "Not yet activated".to_owned(),
     };
-    let mut markdown = format!("### Activation\n\n{state}");
+    let mut markdown = format!("### {}\n\n{state}", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#activation"), "Activation"));
     if !runtime_errors.is_empty() {
-        markdown += &format!("\n ### Uncaught Errors ({})\n", runtime_errors.len());
+        markdown += &format!("\n ### {}\n", crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#uncaught errors", "Uncaught Errors ({0})", &[&runtime_errors.len().to_string()]));
         for error in runtime_errors {
             markdown += &format!("$(error)&nbsp;{error}\n\n");
         }
     }
     if !messages.is_empty() {
-        markdown += &format!("\n ### Messages ({})\n", messages.len());
+        markdown += &format!("\n ### {}\n", crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#messaages", "Messages ({0})", &[&messages.len().to_string()]));
         for (severity, message) in messages {
             let icon = match severity {
                 Severity::Error => "error",
@@ -539,7 +543,7 @@ impl Workbench {
 
     /// extensionFeaturesTab.ts `renderTable` with extensionEditor.css `table`: the header row and every other row
     /// striped, the hovered data row highlighted, each column `widths` wide (`table_column_widths`).
-    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[&str], rows: &[Vec<Cell>], widths: &[f32], cx: &mut Context<Self>) -> Div {
+    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[Cow<'static, str>], rows: &[Vec<Cell>], widths: &[f32], cx: &mut Context<Self>) -> Div {
         let columns = headers.len();
         // `th, td { padding: 2px 16px 2px 4px }`, the last column's `2px 4px`.
         let right_padding = |column: usize| if column + 1 == columns { px(4.) } else { px(16.) };
@@ -616,7 +620,7 @@ impl ColumnWidths {
 }
 
 /// The widths auto table layout reads from each column of a feature table, the cells' padding included.
-pub(super) fn feature_column_widths(headers: &[&str], rows: &[Vec<Cell>], window: &Window) -> Vec<ColumnWidths> {
+pub(super) fn feature_column_widths(headers: &[Cow<'static, str>], rows: &[Vec<Cell>], window: &Window) -> Vec<ColumnWidths> {
     let ui_font = window.text_style().font();
     let bold = gpui::Font { weight: FontWeight::BOLD, ..ui_font.clone() };
     let mut columns: Vec<_> = headers.iter().map(|header| lines_widths(header, &bold, 13., window)).collect();
@@ -632,7 +636,7 @@ pub(super) fn feature_column_widths(headers: &[&str], rows: &[Vec<Cell>], window
 
 /// extensionFeaturesTab.ts: the list keeps its default 200px unless its widest row, `.features-list-measure`'s 24px
 /// padding and the item's 10px at each side, needs more (#351760).
-pub(super) fn features_list_width(labels: impl IntoIterator<Item = &'static str>, window: &Window) -> f32 {
+pub(super) fn features_list_width<'a>(labels: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {
     let ui_font = window.text_style().font();
     let widest = labels.into_iter().map(|label| lines_widths(label, &ui_font, 13., window).max).fold(0., f32::max);
     (widest + 44.).ceil().max(200.)

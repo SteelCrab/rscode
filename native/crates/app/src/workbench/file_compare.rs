@@ -34,7 +34,7 @@ impl Workbench {
                 }
             }
             let name = resource.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            workbench.compare_resources(saved, resource, Some(format!("{name} (in file) \u{2194} {name}")), window, cx);
+            workbench.compare_resources(saved, resource, Some(crate::nls::localize_args("vs/workbench/contrib/files/browser/fileCommands#modifiedLabel", "{0} (in file) ↔ {1}", &[&name, &name])), window, cx);
             Outcome::done()
         });
         self.commands.register("selectForCompare", |workbench, args, window, cx| {
@@ -73,7 +73,7 @@ impl Workbench {
                 return Outcome::Ready(Err(error));
             }
             let name = active.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            workbench.compare_resources(clipboard, active, Some(format!("Clipboard \u{2194} {name}")), window, cx);
+            workbench.compare_resources(clipboard, active, Some(crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#clipboardComparisonLabel", "Clipboard ↔ {0}", &[&name])), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.files.action.compareNewUntitledTextFiles", |workbench, _, window, cx| {

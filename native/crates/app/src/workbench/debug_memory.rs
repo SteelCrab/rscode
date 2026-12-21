@@ -107,7 +107,7 @@ impl Workbench {
             return self.open_memory(resource, window, cx);
         }
         // `tryInstallHexEditor`: the install shows its own errors, a refused prompt opens nothing.
-        let justification = json!("Inspecting binary data requires this extension.");
+        let justification = json!(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/variablesView#viewMemory.prompt"), "Inspecting binary data requires this extension.").into_owned());
         let Outcome::Pending(installed) = self.install_with_justification(HEX_EDITOR_EXTENSION_ID.to_owned(), None, !crate::product::is_stable(), justification, window, cx) else { return Outcome::done() };
         cx.spawn_in(window, async move |this, cx| {
             if matches!(installed.await, Ok(Ok(_))) {

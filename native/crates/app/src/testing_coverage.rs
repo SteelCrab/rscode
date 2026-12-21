@@ -593,20 +593,20 @@ pub fn describe(details: &[CoverageDetail], detail: usize, branch: Option<usize>
         let branch_detail = &detail.branches[branch];
         let label = branch_detail.label.as_deref().map_or(format!("#{}", branch + 1), wrap_in_backticks);
         return match branch_detail.count {
-            HitCount::Times(0) | HitCount::Ran(false) => format!("Branch {label} in {text} was not covered."),
-            HitCount::Ran(true) => format!("Branch {label} in {text} was executed."),
-            HitCount::Times(times) => format!("Branch {label} in {text} was executed {times} time(s)."),
+            HitCount::Times(0) | HitCount::Ran(false) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.branchNotCovered", "Branch {0} in {1} was not covered.", &[&label, &text]),
+            HitCount::Ran(true) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.branchCoveredYes", "Branch {0} in {1} was executed.", &[&label, &text]),
+            HitCount::Times(times) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.branchCovered", "Branch {0} in {1} was executed {2} time(s).", &[&label, &text, &times.to_string()]),
         };
     }
     if !detail.branches.is_empty() {
         let covered = detail.branches.iter().filter(|branch| branch.count.is_hit()).count();
-        return format!("{covered} of {} of branches in {text} were covered.", detail.branches.len());
+        return crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.branches", "{0} of {1} of branches in {2} were covered.", &[&covered.to_string(), &detail.branches.len().to_string(), &text]);
     }
     // `namedDetailLabel` around the already wrapped name: upstream's double backticks.
     match detail.count {
-        HitCount::Times(0) | HitCount::Ran(false) => format!("`{text}` was not executed."),
-        HitCount::Times(times) => format!("`{text}` was executed {times} time(s)."),
-        HitCount::Ran(true) => format!("`{text}` was executed."),
+        HitCount::Times(0) | HitCount::Ran(false) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.declExecutedNo", "`{0}` was not executed.", &[&text]),
+        HitCount::Times(times) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.declExecutedCount", "`{0}` was executed {1} time(s).", &[&text, &times.to_string()]),
+        HitCount::Ran(true) => crate::nls::localize_args("vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.declExecutedYes", "`{0}` was executed.", &[&text]),
     }
 }
 

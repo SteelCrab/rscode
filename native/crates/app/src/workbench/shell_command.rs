@@ -1,5 +1,5 @@
 //! installActions.ts and nativeHostMainService.ts's macOS Shell Command: `/usr/local/bin/<applicationName>` links to
-//! the app's bin/code, which port/tools/package-app writes from code.sh; on Linux `~/.local/bin/<applicationName>`.
+//! the app's bin/code, which port/tools/macos/package-app writes from code.sh; on Linux `~/.local/bin/<applicationName>`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use gpui::{AsyncWindowContext, PromptLevel};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::dialog::{self, InTests};
+use crate::nls::{localize_args, localize_key};
 use crate::product;
 
 impl Workbench {
@@ -21,7 +22,7 @@ impl Workbench {
                     Ok(link) => install_shell_command(&link, cx).await,
                     Err(error) => Err(error),
                 };
-                report(installed, "successfully installed in PATH", cx);
+                report(installed, || localize_args("vs/workbench/electron-browser/actions/installActions#successIn", "Shell command '{0}' successfully installed in PATH.", &[application_name()]), cx);
             })
             .detach();
             Outcome::done()
@@ -33,7 +34,7 @@ impl Workbench {
                     Ok(link) => uninstall_shell_command(&link, cx).await,
                     Err(error) => Err(error),
                 };
-                report(uninstalled, "successfully uninstalled from PATH", cx);
+                report(uninstalled, || localize_args("vs/workbench/electron-browser/actions/installActions#successFrom", "Shell command '{0}' successfully uninstalled from PATH.", &[application_name()]), cx);
             })
             .detach();
             Outcome::done()
@@ -55,7 +56,7 @@ fn application_name() -> &'static str {
 fn shell_command_link(app_root: &Path, bin: &Path) -> Result<ShellCommandLink, String> {
     let target = shell_script(app_root);
     if !target.exists() {
-        return Err(format!("Unable to find shell script in '{}'", target.display()));
+        return Err(localize_args("vs/platform/native/electron-main/nativeHostMainService#sourceMissing", "Unable to find shell script in '{0}'", &[&target.to_string_lossy()]));
     }
     Ok(ShellCommandLink { source: bin.join(application_name()), target })
 }
@@ -90,14 +91,14 @@ async fn install_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowCont
     }
     if cfg!(target_os = "linux") {
         let installed = Command::new("/bin/sh").arg("-c").arg(install_script(link)).status().is_ok_and(|status| status.success());
-        return installed.then_some(true).ok_or_else(|| format!("Unable to install the shell command '{}'.", link.source.display()));
+        return installed.then_some(true).ok_or_else(|| localize_args("vs/platform/native/electron-main/nativeHostMainService#cantCreateBinFolder", "Unable to install the shell command '{0}'.", &[&link.source.to_string_lossy()]));
     }
-    let message = format!("{} will now prompt with 'osascript' for Administrator privileges to install the shell command.", product::name_short());
+    let message = localize_args("vs/platform/native/electron-main/nativeHostMainService#warnEscalation", "{0} will now prompt with 'osascript' for Administrator privileges to install the shell command.", &[product::name_short()]);
     if !confirm_escalation(&message, cx).await {
         return Ok(false);
     }
     let script = install_script(link);
-    run_with_administrator_privileges(&script, cx).await.map_err(|_| format!("Unable to install the shell command '{}'.", link.source.display()))?;
+    run_with_administrator_privileges(&script, cx).await.map_err(|_| localize_args("vs/platform/native/electron-main/nativeHostMainService#cantCreateBinFolder", "Unable to install the shell command '{0}'.", &[&link.source.to_string_lossy()]))?;
     Ok(true)
 }
 
@@ -107,12 +108,12 @@ async fn uninstall_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowCo
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
         Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::PermissionDenied => {
-            let message = format!("{} will now prompt with 'osascript' for Administrator privileges to uninstall the shell command.", product::name_short());
+            let message = localize_args("vs/platform/native/electron-main/nativeHostMainService#warnEscalationUninstall", "{0} will now prompt with 'osascript' for Administrator privileges to uninstall the shell command.", &[product::name_short()]);
             if !confirm_escalation(&message, cx).await {
                 return Ok(false);
             }
             let script = format!("rm {}", shell_quote(&link.source));
-            run_with_administrator_privileges(&script, cx).await.map_err(|_| format!("Unable to uninstall the shell command '{}'.", link.source.display()))?;
+            run_with_administrator_privileges(&script, cx).await.map_err(|_| localize_args("vs/platform/native/electron-main/nativeHostMainService#cantUninstall", "Unable to uninstall the shell command '{0}'.", &[&link.source.to_string_lossy()]))?;
             Ok(true)
         }
         Err(error) => Err(error.to_string()),
@@ -149,20 +150,20 @@ async fn run_with_administrator_privileges(script: &str, cx: &mut AsyncWindowCon
 
 /// The privileges prompt's OK and Cancel, a main process message box.
 async fn confirm_escalation(message: &str, cx: &mut AsyncWindowContext) -> bool {
-    let Ok(answer) = cx.update(|window, cx| dialog::show_message_box(window, InTests::Show, PromptLevel::Info, message, None, &["OK", "Cancel"], None, cx)) else {
+    let Ok(answer) = cx.update(|window, cx| dialog::show_message_box(window, InTests::Show, PromptLevel::Info, message, None, &[&localize_key(Some("vs/platform/native/electron-main/nativeHostMainService#ok"), "&&OK"), &localize_key(Some("vs/platform/native/electron-main/nativeHostMainService#cancel"), "Cancel")], None, cx)) else {
         return false;
     };
     matches!(answer.await, Ok((0, _)))
 }
 
 /// installActions.ts: `dialogService.info` on success, `dialogService.error` on failure, nothing on cancel.
-fn report(result: Result<bool, String>, done: &str, cx: &mut AsyncWindowContext) {
+fn report(result: Result<bool, String>, done: impl FnOnce() -> String, cx: &mut AsyncWindowContext) {
     let (level, message) = match result {
         Ok(false) => return,
-        Ok(true) => (PromptLevel::Info, format!("Shell command '{}' {done}.", application_name())),
+        Ok(true) => (PromptLevel::Info, done()),
         Err(error) => (PromptLevel::Critical, error),
     };
-    let _ = cx.update(|window, cx| drop(dialog::show_message_box(window, InTests::Refuse, level, &message, None, &["OK"], None, cx)));
+    let _ = cx.update(|window, cx| drop(dialog::show_message_box(window, InTests::Refuse, level, &message, None, &[&localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")], None, cx)));
 }
 
 fn shell_quote(path: &Path) -> String {

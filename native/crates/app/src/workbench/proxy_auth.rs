@@ -137,17 +137,26 @@ impl Workbench {
         let username = shown.map(|credentials| credentials.username.clone()).unwrap_or_default();
         let password = shown.map(|credentials| credentials.password.clone()).unwrap_or_default();
         let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-        let detail = format!("The proxy {}:{} requires a username and password.", text(&login.auth_info["host"]), text(&login.auth_info["port"]));
+        let address = format!("{}:{}", text(&login.auth_info["host"]), text(&login.auth_info["port"]));
+        let detail = crate::nls::localize_args("vs/workbench/electron-browser/window#proxyDetail", "The proxy {0} requires a username and password.", &[&address]);
         let remember = self.application_storage.lock().unwrap().get(REMEMBER_CREDENTIALS_KEY) == Some("true");
         let dialog = CustomDialog {
             icon: "warning",
-            message: "Proxy Authentication Required".into(),
+            message: crate::nls::localize_key(Some("vs/workbench/electron-browser/window#proxyAuthRequired"), "Proxy Authentication Required").into_owned(),
             detail: Some(detail),
             details: Vec::new(),
-            inputs: vec![DialogInput { placeholder: "Username".into(), password: false, value: username }, DialogInput { placeholder: "Password".into(), password: true, value: password }],
-            checkbox: Some("Remember my credentials".into()),
+            inputs: vec![
+                DialogInput { placeholder: crate::nls::localize_key(Some("vs/workbench/electron-browser/window#username"), "Username").into_owned(), password: false, value: username },
+                DialogInput { placeholder: crate::nls::localize_key(Some("vs/workbench/electron-browser/window#password"), "Password").into_owned(), password: true, value: password },
+            ],
+            checkbox: Some(crate::nls::localize_key(Some("vs/workbench/electron-browser/window#rememberCredentials"), "Remember my credentials").into_owned()),
             checkbox_checked: remember,
-            buttons: ["Log In", "Cancel"].map(|label| DialogButton { label: label.into(), detail: None }).into(),
+            buttons: [
+                crate::nls::localize_key(Some("vs/workbench/electron-browser/window#loginButton"), "&&Log In"),
+                crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ]
+            .map(|label| DialogButton { label: label.into_owned(), detail: None })
+            .into(),
             cancel: Some(1),
         };
         let answer = self.show_input_dialog(dialog, window, cx);
@@ -434,6 +443,37 @@ mod tests {
         assert_eq!(answer.try_recv().unwrap(), Some(Ok(json!(exthost::request::resolve_proxy(url)))));
     }
 
+    #[gpui::test]
+    fn localized_proxy_login_preserves_the_address_and_stored_values(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/electron-browser/window": {
+                "proxyAuthRequired": "Wymagane uwierzytelnienie",
+                "proxyDetail": "Wprowadź dane serwera {0}.",
+                "username": "Użytkownik",
+                "password": "Hasło",
+                "rememberCredentials": "Zapamiętaj dane",
+                "loginButton": "&&Zaloguj się"
+            },
+            "vs/platform/dialogs/common/dialogs": { "cancelButton": "Anuluj" }
+        }));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.proxy_auth.logins.push_back(Login {
+                auth_info: info("", 1),
+                key: "test".into(),
+                stored: Some(Credentials { username: "Username".into(), password: "{0}".into() }),
+            });
+            workbench.show_proxy_login(window, cx);
+            let dialog = &workbench.dialogs[0].dialog;
+            assert_eq!(dialog.message, "Wymagane uwierzytelnienie");
+            assert_eq!(dialog.detail.as_deref(), Some("Wprowadź dane serwera 127.0.0.1:8080."));
+            assert_eq!(dialog.checkbox.as_deref(), Some("Zapamiętaj dane"));
+            assert_eq!(dialog.buttons.iter().map(DialogButton::shown_label).collect::<Vec<_>>(), ["Zaloguj się", "Anuluj"]);
+            assert_eq!(dialog.cancel, Some(1));
+            assert_eq!(dialog.inputs.iter().map(|input| (input.placeholder.as_str(), input.value.as_str(), input.password)).collect::<Vec<_>>(), [("Użytkownik", "Username", false), ("Hasło", "{0}", true)]);
+        });
+    }
+
     /// window.ts `vscode:openProxyAuthenticationDialog` and auth.ts `showProxyCredentialsDialog`: the typed
     /// credentials answer every request for the proxy, are remembered, and a cancel answers without a dialog after.
     #[gpui::test]
@@ -452,7 +492,7 @@ mod tests {
             let dialog = &workbench.dialogs[0].dialog;
             assert_eq!(workbench.dialogs.len(), 1, "requests for one proxy share the login");
             assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), ("Proxy Authentication Required", Some("The proxy 127.0.0.1:8080 requires a username and password.")));
-            assert_eq!(dialog.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["Log In", "Cancel"]);
+            assert_eq!(dialog.buttons.iter().map(DialogButton::shown_label).collect::<Vec<_>>(), ["Log In", "Cancel"]);
             assert_eq!((dialog.checkbox.as_deref(), dialog.checkbox_checked), (Some("Remember my credentials"), true));
         });
         cx.simulate_input("ann");

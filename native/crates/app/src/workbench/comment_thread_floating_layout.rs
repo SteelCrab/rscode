@@ -29,6 +29,12 @@ const AUTO_HEIGHT_RATIO: f32 = 0.6;
 /// How many columns of code a floating widget leaves in view beside it, at least; a narrower editor docks its widgets.
 const MIN_COLUMNS_BESIDE_WIDGET: f32 = 20.;
 
+/// How far up within the viewport a widget must go to show its bottom, without its top going out of view.
+/// `top` is the distance from the top of the viewport to the top of the widget.
+pub(super) fn rise_to_show_bottom(top: f32, height: f32, viewport_height: f32) -> f32 {
+    clamp(top + height - (viewport_height - EDGE_MARGIN), 0., (top - EDGE_MARGIN).max(0.))
+}
+
 /// numbers.ts `clamp`: `max` wins over `min`, where `f32::clamp` panics.
 pub(super) fn clamp(value: f32, min: f32, max: f32) -> f32 {
     value.max(min).min(max)
@@ -434,6 +440,8 @@ pub(super) struct SizeModel {
     fixed_height_base: Option<f32>,
     growth: f32,
     upward_shift: f32,
+    /// The height of an editor that became shorter after its size was captured, while the reply grows.
+    shorter_editor_height: Option<f32>,
 }
 
 impl SizeModel {
@@ -460,6 +468,21 @@ impl SizeModel {
         self.fixed_height_base = None;
         self.growth = 0.;
         self.upward_shift = 0.;
+        self.shorter_editor_height = None;
+    }
+
+    pub fn growth(&self) -> f32 {
+        self.growth
+    }
+
+    /// Whether the reply and additional actions are taller than when they were last measured.
+    pub fn is_growing(&self, content: ContentHeights) -> bool {
+        self.fixed_height_base.is_some_and(|base| content.fixed - base > self.growth)
+    }
+
+    /// Keeps the widget within the editor's current height when the editor became shorter after its size was captured.
+    pub fn fit_editor_height(&mut self, editor_height: f32) {
+        self.shorter_editor_height = (editor_height > 0. && editor_height < self.editor_size.height).then_some(editor_height);
     }
 
     /// The user moved the widget, which takes in the upward shift.
@@ -473,6 +496,10 @@ impl SizeModel {
         let growth = content.fixed - base;
         let changed = growth != self.growth;
         self.growth = growth;
+        if growth <= 0. {
+            // The widget only needs to fit a shorter editor to show its grown reply.
+            self.shorter_editor_height = None;
+        }
         changed
     }
 
@@ -491,8 +518,18 @@ impl SizeModel {
 
     /// Tall enough for the title, reply, actions and some comments; no taller than the content or the editor.
     pub fn height_range(&self, content: ContentHeights) -> SizeRange {
-        let max = (content.fixed + content.comments).min(MIN_HEIGHT.max(self.editor_size.height - 2. * EDGE_MARGIN));
+        let max = (content.fixed + content.comments).min(self.tallest_height());
         SizeRange { min: (content.fixed + content.comments.min(MIN_COMMENTS_HEIGHT)).min(max), max }
+    }
+
+    /// How much taller the reply can grow before the widget, at its tallest, no longer shows it with some comments.
+    pub fn room_below_comments(&self, content: ContentHeights) -> f32 {
+        self.tallest_height() - content.fixed - content.comments.min(MIN_COMMENTS_HEIGHT)
+    }
+
+    /// The tallest the widget can be: the editor, without its margins, in whole pixels.
+    fn tallest_height(&self) -> f32 {
+        MIN_HEIGHT.max((self.shorter_editor_height.unwrap_or(self.editor_size.height) - 2. * EDGE_MARGIN).floor())
     }
 
     /// The tallest a widget sizes itself to without a chosen height, before its reply grows.
@@ -542,9 +579,7 @@ impl SizeModel {
             // Out of view, so its reply isn't being shown.
             return;
         }
-        let overflow = top + height - (viewport_height - EDGE_MARGIN);
-        let room_above = (top - EDGE_MARGIN).max(0.);
-        self.upward_shift = self.upward_shift.max(clamp(overflow, 0., room_above));
+        self.upward_shift = self.upward_shift.max(rise_to_show_bottom(top, height, viewport_height));
     }
 
     fn unshifted_top(&self, offset_top: Option<f32>, code: Span, height: f32) -> f32 {

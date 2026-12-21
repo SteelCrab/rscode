@@ -573,6 +573,37 @@ fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
     assert_ne!(side_bar(cx), before, "Enter opened the command link");
 }
 
+/// hoverWidget.ts (#352029): Tab sets up the focus trap when it is pressed, so actions rendered after the hover shows
+/// are in it, and Shift+Tab from the container reaches the last one then, not the one from when the hover opened.
+#[gpui::test]
+fn tab_in_a_hover_sets_up_the_focus_trap_after_its_actions_render(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-late-actions", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.status_bar_focus, cx);
+        let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
+        workbench.show_focused_hover(super::HoverTarget { id: "target".into(), content: super::HoverContent::Text("Status".into()), options: HoverOptions::managed(), bounds, mouse_x: None }, true, window, cx);
+    });
+    let focused = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().map(|shown| shown.focused_link));
+    let replace = |cx: &mut gpui::VisualTestContext, value: &str| workbench.update_in(cx, |workbench, window, cx| {
+        let content = super::HoverContent::Markdown(serde_json::json!({ "value": value, "isTrusted": true }));
+        workbench.replace_shown_hover(&"target".into(), Some(content), window);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(None), "a loading hover keeps the focus");
+    replace(cx, "[Open](https://example.com)");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(Some(0)));
+    replace(cx, "[Open](https://example.com) [Toggle](command:workbench.action.toggleSidebarVisibility)");
+    assert_eq!(focused(cx), Some(None), "replacing focused content returns focus to the container");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx), Some(Some(1)));
+    let before = workbench.read_with(cx, |workbench, _| workbench.side_bar_visible());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(focused(cx), None);
+    assert_ne!(workbench.read_with(cx, |workbench, _| workbench.side_bar_visible()), before);
+}
+
 /// statusbarActions.ts: in the focused status bar Home, End and the arrows move an entry focus through the drawn
 /// entries, past the ends around; Escape drops the entry, then leaves for the editor; showHover shows the entry's hover.
 #[gpui::test]
@@ -1042,4 +1073,27 @@ fn hover_links_take_the_hover_link_color_only_when_it_is_set(cx: &mut TestAppCon
     });
     let rgb = gpui::rgb;
     assert_eq!(colors, [[rgb(0x123456), rgb(0x654321), rgb(0x123456)], [rgb(0xabcdef), rgb(0xabcdef), rgb(0x123456)]]);
+}
+
+#[test]
+fn action_titles_use_the_command_and_state_before_adding_shortcuts() {
+    use super::action_title;
+
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/contrib/files/browser/views/explorerView": {"createNewFile": "Nowy plik..."},
+        "vs/workbench/browser/parts/editor/editor.contribution": {"navigate.next.label": "Następna zmiana", "swapDiffSides": "Zamień strony"},
+        "vs/workbench/contrib/preferences/browser/keybindingsEditor": {"editKeybindingLabel": "Zmień", "addKeybindingLabel": "Dodaj"},
+        "vs/workbench/contrib/markers/browser/messages": {"markers.panel.title.problems": "Problemy"},
+        "vs/workbench/contrib/scm/browser/quickDiffWidget": {"show next change": "Następna zmiana", "show previous change": "Poprzednia zmiana"}
+    }));
+    assert_eq!(action_title("editor.action.dirtydiff.next", "Show Next Change"), "Następna zmiana");
+    assert_eq!(action_title("editor.action.dirtydiff.previous", "Show Previous Change"), "Poprzednia zmiana");
+    assert_eq!(action_title("workbench.action.compareEditor.swapSides", "Swap Left and Right Side"), "Zamień strony");
+    assert_eq!(action_title("workbench.files.action.createFileFromExplorer", "New File..."), "Nowy plik...");
+    assert_eq!(action_title("workbench.action.compareEditor.nextChange", "Next Change"), "Następna zmiana");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Change Keybinding"), "Zmień");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Add Keybinding"), "Dodaj");
+    assert_eq!(action_title("workbench.actions.view.problems", "Problems"), "Problemy");
+    assert_eq!(action_title("extension.example", "New File..."), "New File...");
+    assert_eq!(action_title("workbench.action.compareEditor.previousChange", "Previous Change"), "Previous Change");
 }

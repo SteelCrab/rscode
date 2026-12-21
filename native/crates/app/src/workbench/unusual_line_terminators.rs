@@ -12,6 +12,16 @@ use super::Workbench;
 use crate::editor::OpenEditor;
 use crate::editor::unusual_line_terminators::has_unusual_line_terminators;
 
+/// unusualLineTerminators.ts `unusualLineTerminators.message`, `.detail`, `.fix` and `.ignore` of `name`.
+fn unusual_line_terminators_prompt(name: &str) -> (String, String, String, String) {
+    let message = crate::nls::localize_key(Some("vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators#unusualLineTerminators.message"), "Detected unusual line terminators").into_owned();
+    let detail = crate::nls::localize_args("vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators#unusualLineTerminators.detail", "The file '{0}' contains one or more unusual line terminator characters, like Line Separator (LS) or Paragraph Separator (PS).\n\nIt is recommended to remove them from the file. This can be configured via `editor.unusualLineTerminators`.", &[name]);
+    // The dialog draws the `&&` mnemonic itself; this one passes no mnemonic, as before.
+    let fix = crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators#unusualLineTerminators.fix"), "Remove Unusual Line Terminators"));
+    let ignore = crate::nls::localize_key(Some("vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators#unusualLineTerminators.ignore"), "Ignore").into_owned();
+    (message, detail, fix, ignore)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -75,12 +85,10 @@ impl Workbench {
             return;
         }
         let name = editor.document().path.file_name().map_or(String::new(), |name| name.to_string_lossy().into_owned());
-        let detail = format!(
-            "The file '{name}' contains one or more unusual line terminator characters, like Line Separator (LS) or Paragraph Separator (PS).\n\nIt is recommended to remove them from the file. This can be configured via `editor.unusualLineTerminators`."
-        );
+        let (message, detail, fix, ignore) = unusual_line_terminators_prompt(&name);
         let answer = match self.skip_dialogs {
             true => None,
-            false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Detected unusual line terminators", Some(&detail), &["Remove Unusual Line Terminators", "Ignore"], None, cx)),
+            false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&detail), &[&fix, &ignore], None, cx)),
         };
         self.unusual_line_terminators.presenting_dialog = true;
         cx.spawn_in(window, async move |workbench, cx| {

@@ -3,8 +3,8 @@ name: CI
 # Repository checks, crate tests, SAFETY clippy checks, and smoke runs.
 # Pull requests run Linux x64 tests + clippy (and macOS when macOS-specific/build/Cargo files change);
 # push to main and workflow_dispatch run macOS + Linux x64 tests, clippy and smoke runs (CD).
-# A pull request that changes only documents runs `checks` alone (port/tools/ci-changes).
-# Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/studio --lane).
+# A pull request that changes only documents runs `checks` alone (port/tools/ci/ci-changes).
+# Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/infra/studio --lane).
 on:
   push:
     branches: [main]
@@ -35,14 +35,17 @@ jobs:
       deps: ${{ steps.paths.outputs.deps }}
       macos: ${{ steps.paths.outputs.macos }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull request's checkout is its merge commit: the first parent is the base.
           fetch-depth: 2
+          sparse-checkout: port/tools/ci/ci-changes
+          sparse-checkout-cone-mode: false
       - id: paths
         run: |
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            git diff --name-only HEAD^1 HEAD | port/tools/ci-changes
+            port/tools/ci/ci-changes HEAD^1 HEAD
           else
             printf 'rust=true\ndeps=true\nmacos=true\n'
           fi | tee -a "$GITHUB_OUTPUT"
@@ -57,15 +60,15 @@ jobs:
         with:
           bun-version: 1.4.5
           no-cache: true
-      - run: bun port/tools/ledger-check.ts
+      - run: bun port/tools/ledger/ledger-check.ts
       - run: bun test port/tools port/extensions
-      - run: bun port/tools/docs-check.ts
+      - run: bun port/tools/ci/docs-check.ts
       - if: needs.changes.outputs.deps == 'true'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - if: needs.changes.outputs.deps == 'true'
-        run: port/tools/check-licenses
+        run: port/tools/ci/check-licenses
       # native/deny.toml has the ignored advisories, each with its reason. Prebuilt musl binary avoids a 14 s Docker build.
       - name: cargo deny check advisories
         if: needs.changes.outputs.deps == 'true'
@@ -147,7 +150,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           rust-cache-job: test
-          build-exthost: false
+          upstream-mode: tests
       - name: cargo test
         working-directory: native
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
@@ -166,7 +169,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           rust-cache-job: test
-          build-exthost: false
+          upstream-mode: tests
       - name: cargo test
         working-directory: native
         run: cargo test --workspace --locked --no-fail-fast --lib --bins --tests

@@ -89,6 +89,9 @@ impl Workbench {
             if !property.schema["policy"].is_null() && settings.configuration.policy.get_value(Some(&setting.key)).is_some() {
                 return false;
             }
+            if target == Target::Layout && (!settings.registry.is_layout_overridable(&setting.key) || setting.override_of.is_some()) {
+                return false;
+            }
             let scoped = target != Target::WorkspaceFolder || matches!(property.scope, Scope::Resource | Scope::LanguageOverridable);
             !setting_values(&property.schema).is_empty() && scoped
         });
@@ -219,7 +222,7 @@ impl Workbench {
             .cursor_default()
             .occlude()
             .child(self.frosted_glass("editorHoverWidget.background", super::super::content_hover_view::RADIUS))
-            .child("Edit")
+            .child(crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#editTtile"), "Edit").into_owned())
             .on_mouse_move(|_, _, cx| cx.stop_propagation());
         deferred(hover).with_priority(1)
     }
@@ -267,6 +270,17 @@ impl Workbench {
         let (setting, value) = self.edit_setting.menu[index].clone();
         let Some(editor) = self.editors.active() else { return Outcome::done() };
         let document = editor.document();
+        if document.scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            let active = self.settings.lock().unwrap().layout_settings().is_some_and(|layout| config::service::layout::layout_id(&document.path.to_string_lossy()) == Some(layout.id.as_str()));
+            if !active {
+                drop(document);
+                self.notify(crate::notifications::Notification::new(
+                    crate::notifications::Severity::Info,
+                    crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferencesRenderers#layoutNotActive"), "The layout of this settings file is not active. Switch to the layout to change its settings here.").into_owned(),
+                ));
+                return Outcome::done();
+            }
+        }
         let in_workspace_file = settings_file_target(&self.settings.lock().unwrap(), &document.scheme, &document.path).is_some_and(|(_, in_workspace_file)| in_workspace_file);
         let mut path: Vec<Segment> = setting.override_of.iter().chain([&setting.key]).map(|key| Segment::Key(key.clone())).collect();
         if in_workspace_file {

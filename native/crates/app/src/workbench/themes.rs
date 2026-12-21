@@ -13,6 +13,7 @@ use super::quick_access::show_failure;
 use crate::command_palette::locale_compare;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
+use crate::nls::{localize_args, localize_key};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 use crate::theme::{ColorThemeEntry, ThemeKind};
 
@@ -119,7 +120,7 @@ impl Workbench {
         let (entries, picks) = product_icon_theme_entries(&crate::product_icons::product_icon_themes(&self.extensions));
         let current = self.product_icons.as_ref().map_or(crate::product_icons::DEFAULT_PRODUCT_ICON_THEME, |theme| theme.settings_id.as_str()).to_string();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select Product Icon Theme (Up/Down Keys to Preview)".into());
+        input.placeholder = Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectProductIconTheme"), "Select Product Icon Theme (Up/Down Keys to Preview)").into_owned());
         input.match_on_description = true;
         input.set_items(entries);
         if let Some(handle) = picks.iter().position(|id| *id == current) {
@@ -149,12 +150,12 @@ impl Workbench {
             return;
         }
         let (current, placeholder) = match theme_type {
-            ThemeType::Color => (self.theme.settings_id.clone(), "Select Color Theme"),
-            ThemeType::FileIcon => (self.file_icons.as_ref().map_or_else(String::new, |theme| theme.id.clone()), "Select File Icon Theme"),
-            ThemeType::ProductIcon => (self.product_icons.as_ref().map_or(crate::product_icons::DEFAULT_PRODUCT_ICON_THEME, |theme| theme.settings_id.as_str()).to_string(), "Select Product Icon Theme"),
+            ThemeType::Color => (self.theme.settings_id.clone(), localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#select color theme"), "Select Color Theme")),
+            ThemeType::FileIcon => (self.file_icons.as_ref().map_or_else(String::new, |theme| theme.id.clone()), localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#select file icon theme"), "Select File Icon Theme")),
+            ThemeType::ProductIcon => (self.product_icons.as_ref().map_or(crate::product_icons::DEFAULT_PRODUCT_ICON_THEME, |theme| theme.settings_id.as_str()).to_string(), localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#select product icon theme"), "Select Product Icon Theme")),
         };
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(placeholder.into());
+        input.placeholder = Some(placeholder.into_owned());
         input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect());
         let picks = themes.into_iter().map(|(id, _)| id).collect();
         let picker = ColorThemePicker { theme_type, current, picks, completed: false, preview: None };
@@ -196,7 +197,7 @@ impl Workbench {
         let (entries, picks) = file_icon_theme_entries(&crate::file_icons::file_icon_themes(&self.extensions));
         let current = self.file_icons.as_ref().map_or_else(String::new, |theme| theme.id.clone());
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select File Icon Theme (Up/Down Keys to Preview)".into());
+        input.placeholder = Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectIconTheme"), "Select File Icon Theme (Up/Down Keys to Preview)").into_owned());
         input.match_on_description = true;
         input.set_items(entries);
         if let Some(handle) = picks.iter().position(|id| *id == current) {
@@ -251,12 +252,12 @@ impl Workbench {
         let current = self.theme.settings_id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         // getTitle with `getPreferredColorScheme()` undefined: the port does not read window.autoDetectColorScheme.
-        input.placeholder = Some("Select Color Theme (detect system color mode disabled)".into());
+        input.placeholder = Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.selectTheme.default"), "Select Color Theme (detect system color mode disabled)").into_owned());
         input.match_on_description = true;
         input.buttons = vec![Button {
             handle: 0,
             codicon: Some("color-mode".into()),
-            tooltip: Some("Detect system color mode disabled. Click to configure.".into()),
+            tooltip: Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#themes.configure.switchingDisabled"), "Detect system color mode disabled. Click to configure.").into_owned()),
             location: Some(2),
             ..Button::default()
         }];
@@ -300,7 +301,10 @@ impl Workbench {
                 self.hide_quick_input_by_id(id, window, cx);
                 // `preferencesService.openSettings({ query })` runs as the command the Settings editor registers.
                 let outcome = self.execute_command("workbench.action.openSettings", vec![json!("window.autoDetectColorScheme")], window, cx);
-                show_failure("Preferences: Open Settings (UI)".into(), outcome, window, cx);
+                let category = localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences");
+                let title = localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openSettings2"), "Open Settings (UI)");
+                let label = localize_args("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#commandWithCategory", "{0}: {1}", &[&category, &title]);
+                show_failure(label, outcome, window, cx);
             }
             Event::TriggerItemButton(handle, ..) => {
                 let theme = &picker.picks[handle as usize];
@@ -314,7 +318,8 @@ impl Workbench {
                 let Some(extension) = extension else { return };
                 // `extensionsWorkbenchService.openSearch` runs as the command the Extensions view registers.
                 let outcome = self.execute_command("workbench.extensions.search", vec![json!(format!("@id:{extension}"))], window, cx);
-                show_failure("Search Extensions".into(), outcome, window, cx);
+                let label = localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.search.description"), "Search for a specific extension");
+                show_failure(label.into_owned(), outcome, window, cx);
             }
             Event::Hide => {
                 let restore = (!picker.completed).then(|| picker.current.clone());
@@ -416,28 +421,34 @@ impl Workbench {
     }
 }
 
+/// themes.contribution.ts `configureButton` uses the gear glyph.
+fn manage_extension_button() -> Button {
+    let tooltip = localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#manage extension"), "Manage Extension");
+    Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }
+}
+
 /// The `selectTheme` picks without a preferred color scheme: light, dark, then high contrast themes, each
 /// group headed by a separator (`toEntries`), with the settings id of each item by handle.
 fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    let groups: [(&str, fn(ThemeKind) -> bool); 3] = [
-        ("light themes", |kind| kind == ThemeKind::Light),
-        ("dark themes", |kind| kind == ThemeKind::Dark),
-        ("high contrast themes", ThemeKind::is_high_contrast),
+    type ThemeGroup = (&'static str, &'static str, fn(ThemeKind) -> bool);
+    let groups: [ThemeGroup; 3] = [
+        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.light", "light themes", |kind| kind == ThemeKind::Light),
+        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.dark", "dark themes", |kind| kind == ThemeKind::Dark),
+        ("vs/workbench/contrib/themes/browser/themes.contribution#themes.category.hc", "high contrast themes", ThemeKind::is_high_contrast),
     ];
     let (mut entries, mut picks) = (Vec::new(), Vec::new());
-    for (label, in_group) in groups {
+    for (key, label, in_group) in groups {
         let mut group: Vec<&ColorThemeEntry> = themes.iter().filter(|theme| in_group(theme.kind)).collect();
         group.sort_by(|a, b| is_pinned(b).cmp(&is_pinned(a)).then_with(|| locale_compare(&a.label, &b.label)));
         if !group.is_empty() {
-            entries.push(Entry::Separator(Some(label.into())));
+            entries.push(Entry::Separator(Some(localize_key(Some(key), label).into_owned())));
         }
         for theme in group {
             entries.push(Entry::Item(Item {
                 handle: picks.len() as i64,
                 label: theme.label.clone(),
                 description: theme_description(theme),
-                // `manageExtensionIcon` is registered with `Codicon.gear` as its glyph.
-                buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
+                buttons: vec![manage_extension_button()],
                 ..Item::default()
             }));
             picks.push(theme.settings_id.clone());
@@ -448,8 +459,8 @@ fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) 
 
 /// The `selectIconTheme` picks: the "file icon themes" separator, None, then the themes by label (`toEntries`).
 fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    let none = Item { handle: 0, label: "None".into(), description: Some("Disable File Icons".into()), ..Item::default() };
-    let mut entries = vec![Entry::Separator(Some("file icon themes".into())), Entry::Item(none)];
+    let none = Item { handle: 0, label: localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#noIconThemeLabel"), "None").into_owned(), description: Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#noIconThemeDesc"), "Disable File Icons").into_owned()), ..Item::default() };
+    let mut entries = vec![Entry::Separator(Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#fileIconThemeCategory"), "file icon themes").into_owned())), Entry::Item(none)];
     let mut picks = vec![String::new()];
     let mut sorted: Vec<_> = themes.iter().collect();
     sorted.sort_by(|a, b| locale_compare(&a.label, &b.label));
@@ -458,7 +469,7 @@ fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> 
             handle: picks.len() as i64,
             label: theme.label.clone(),
             description: theme.description.clone().or_else(|| (theme.label != theme.id).then(|| theme.id.clone())),
-            buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
+            buttons: vec![manage_extension_button()],
             ..Item::default()
         }));
         picks.push(theme.id.clone());
@@ -468,8 +479,8 @@ fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> 
 
 /// The `selectProductIconTheme` picks: the "product icon themes" separator, Default, then the themes by label.
 fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    let default = Item { handle: 0, label: "Default".into(), ..Item::default() };
-    let mut entries = vec![Entry::Separator(Some("product icon themes".into())), Entry::Item(default)];
+    let default = Item { handle: 0, label: localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultProductIconThemeLabel"), "Default").into_owned(), ..Item::default() };
+    let mut entries = vec![Entry::Separator(Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#productIconThemeCategory"), "product icon themes").into_owned())), Entry::Item(default)];
     let mut picks = vec![crate::product_icons::DEFAULT_PRODUCT_ICON_THEME.to_string()];
     let mut sorted: Vec<_> = themes.iter().collect();
     sorted.sort_by(|a, b| locale_compare(&a.label, &b.label));
@@ -478,7 +489,7 @@ fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEn
             handle: picks.len() as i64,
             label: theme.label.clone(),
             description: theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
-            buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
+            buttons: vec![manage_extension_button()],
             ..Item::default()
         }));
         picks.push(theme.settings_id.clone());
@@ -493,8 +504,8 @@ fn is_pinned(theme: &ColorThemeEntry) -> bool {
 /// `toEntry`: the default themes' names, else the theme's description, else its settings id when the label differs.
 fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
     match theme.settings_id.as_str() {
-        DEFAULT_LIGHT => Some("Default Light".into()),
-        DEFAULT_DARK => Some("Default Dark".into()),
+        DEFAULT_LIGHT => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultLight"), "Default Light").into_owned()),
+        DEFAULT_DARK => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultDark"), "Default Dark").into_owned()),
         _ => theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
     }
 }

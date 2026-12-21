@@ -11,6 +11,7 @@ use crate::editor::{OpenEditor, Position};
 pub struct ExceptionWidget {
     pub model_uri: String,
     pub zone_id: u32,
+    label: gpui::SharedString,
     /// `IExceptionInfo`: `id`, `description` and `details.stackTrace`.
     pub info: Value,
 }
@@ -54,7 +55,7 @@ impl Workbench {
         // exceptionWidget.ts `_doLayout`: the content height plus the 6px paddings, in 11px lines (exceptionWidget.css on mac).
         let height = lines as f32 * (viewport.line_height * 11. / 12.).round() + 12. + 4.;
         let zone_id = editor.add_view_zone(Some(Position::new(line.max(1) as usize - 1, 0)), height);
-        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, info });
+        self.debug_view.exception = Some(ExceptionWidget { model_uri: editor.document().uri_string(), zone_id, label: exception_label(&info).into(), info });
         cx.notify();
     }
 
@@ -72,10 +73,6 @@ impl Workbench {
         let top = editor.view_zone_top(widget.zone_id, viewport)? - editor.scroll.top;
         let height = editor.view_zones.iter().find(|zone| zone.id == widget.zone_id).map(|zone| zone.height)?;
         let info = &widget.info;
-        let label = match info["id"].as_str() {
-            Some(id) => format!("Exception has occurred: {id}"),
-            None => "Exception has occurred.".to_owned(),
-        };
         let icon_color = self.foreground_or("icon.foreground");
         let close = self.icon("close", 22., 16., icon_color).id("exception-widget-close").cursor_pointer().on_click(cx.listener(|workbench, _: &ClickEvent, _, cx| workbench.close_exception_widget(cx)));
         let copy_text = [info["id"].as_str(), info["description"].as_str(), info["details"]["stackTrace"].as_str()].into_iter().flatten().collect::<Vec<_>>().join("\n");
@@ -98,10 +95,39 @@ impl Workbench {
             .text_size(px(11.))
             .flex()
             .flex_col()
-            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(label)).child(div().ml_auto().flex().child(copy).child(close)));
+            .child(div().flex().items_center().child(div().font_weight(FontWeight::BOLD).child(widget.label.clone())).child(div().ml_auto().flex().child(copy).child(close)));
         for text in [info["description"].as_str(), info["details"]["stackTrace"].as_str()].into_iter().flatten() {
             body = body.child(div().font_family("Menlo").whitespace_normal().child(text.to_owned()));
         }
         Some(body.into_any_element())
+    }
+}
+
+/// exceptionWidget.ts `exceptionThrownWithId`/`exceptionThrown`: the label above the description and stack.
+fn exception_label(info: &Value) -> String {
+    match info["id"].as_str().filter(|id| !id.is_empty()) {
+        Some(id) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/exceptionWidget#exceptionThrownWithId", "Exception has occurred: {0}", &[id]),
+        None => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/exceptionWidget#exceptionThrown"), "Exception has occurred.").into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::exception_label;
+
+    /// exceptionWidget.ts `exceptionThrownWithId` and `exceptionThrown`.
+    #[test]
+    fn exception_labels_follow_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/debug/browser/exceptionWidget": {
+                "exceptionThrownWithId": "Ausnahme aufgetreten: {0}",
+                "exceptionThrown": "Ausnahme aufgetreten.",
+            },
+        }));
+        assert_eq!(exception_label(&json!({ "id": "ValueError" })), "Ausnahme aufgetreten: ValueError");
+        assert_eq!(exception_label(&json!({ "id": "" })), "Ausnahme aufgetreten.");
+        assert_eq!(exception_label(&json!({ "description": "boom" })), "Ausnahme aufgetreten.");
     }
 }

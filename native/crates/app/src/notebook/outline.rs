@@ -64,7 +64,7 @@ fn cell_entries(cell: &CellSource) -> Vec<(u8, String)> {
         false => line,
     };
     let preview = preview.trim();
-    vec![(NON_HEADER_LEVEL, if preview.is_empty() { "empty cell".to_owned() } else { preview.to_owned() })]
+    vec![(NON_HEADER_LEVEL, if preview.is_empty() { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewModel/notebookOutlineEntryFactory#empty"), "empty cell").into_owned() } else { preview.to_owned() })]
 }
 
 /// `getMarkdownHeadersInCellFallbackToHtmlTags`: the top level headings, else the first `<hN>` tag.
@@ -104,22 +104,18 @@ fn markdown_headings(content: &str) -> Vec<(u8, String)> {
     headers
 }
 
+pub fn heading_level(content: &str) -> Option<u8> {
+    markdown_headings(content).iter().map(|(level, _)| *level).min()
+}
+
 /// foldingModel.ts `recompute`: one range per markdown cell with a heading, from it to the cell before the next one
 /// whose top heading is as high or higher, else to the last cell; ranges of one cell are left out. Inclusive
 /// `(start, end)` cell indices, outer ranges before the ranges they hold.
-pub fn folding_ranges(cells: &[CellSource]) -> Vec<(usize, usize)> {
-    let mut headers = Vec::new();
-    for (index, cell) in cells.iter().enumerate() {
-        if !cell.markup {
-            continue;
-        }
-        if let Some(level) = markdown_headings(cell.text).iter().map(|(level, _)| *level).min() {
-            headers.push((index, level));
-        }
-    }
+pub fn folding_ranges(levels: &[Option<u8>]) -> Vec<(usize, usize)> {
+    let headers: Vec<(usize, u8)> = levels.iter().enumerate().filter_map(|(index, level)| level.map(|level| (index, level))).collect();
     let mut ranges = Vec::new();
     for (position, (start, level)) in headers.iter().enumerate() {
-        let end = headers[position + 1..].iter().find(|(_, next)| next <= level).map_or(cells.len() - 1, |(next, _)| next - 1);
+        let end = headers[position + 1..].iter().find(|(_, next)| next <= level).map_or(levels.len() - 1, |(next, _)| next - 1);
         if end != *start {
             ranges.push((*start, end));
         }
@@ -216,6 +212,10 @@ mod tests {
         CellSource { markup, text, executing: false }
     }
 
+    fn levels(cells: &[CellSource]) -> Vec<Option<u8>> {
+        cells.iter().map(|cell| if cell.markup { heading_level(cell.text) } else { None }).collect()
+    }
+
     #[test]
     fn headers_nest_cells_below_them() {
         let cells = [cell(true, "# Sample notebook\nIntro"), cell(false, "\n  print('hi')\n"), cell(true, "## Part\n### Sub"), cell(false, ""), cell(true, "some **bold** text")];
@@ -240,12 +240,12 @@ mod tests {
     fn headings_fold_the_cells_up_to_the_next_heading_as_high() {
         // # A, code, ## B, code, <h1> (HTML, no fold), # C, code, ## D (last: one cell, no range)
         let cells = [cell(true, "# A"), cell(false, "x"), cell(true, "## B"), cell(false, "y"), cell(true, "<h1>H</h1>"), cell(true, "# C"), cell(false, "z"), cell(true, "## D")];
-        let ranges = folding_ranges(&cells);
+        let ranges = folding_ranges(&levels(&cells));
         assert_eq!(ranges, [(0, 4), (2, 4), (5, 7)]);
         assert_eq!(section_of(&ranges, 3), Some((2, 4)));
         assert_eq!(section_of(&ranges, 1), Some((0, 4)));
         assert_eq!(section_of(&ranges, 7), Some((5, 7)));
-        assert_eq!(folding_ranges(&[cell(true, "# only")]), []);
+        assert_eq!(folding_ranges(&levels(&[cell(true, "# only")])), []);
         assert_eq!(fold_ranges(&ranges, 3, false, 1), [(2, 4)]);
         assert_eq!(fold_ranges(&ranges, 3, true, 2), [(2, 4), (0, 4)]);
         assert_eq!(fold_ranges(&ranges, 0, false, 1), [(0, 4)]);

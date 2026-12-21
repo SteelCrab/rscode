@@ -367,3 +367,37 @@ fn multi_line_pastes_follow_the_paste_warning() {
         ("Are you sure you want to paste 4 lines of text into the terminal?".into(), "Preview:\n123456789012345678901234567890…\nb\nc\n…".into())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn localized_exit_reorders_arguments_without_changing_shell_input() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/terminal/browser/terminalInstance": {
+            "launchFailed.exitCodeAndCommandLine": "Kod {1}, polecenie {0}",
+            "terminated.exitCodeAndCommandLine": "Kod {1}, polecenie {0}"
+        }
+    }));
+    let script = r#"IFS= read -r line && [ "$line" = 'Kill Terminal {1} ż' ] && exit 17; exit 1"#;
+    let (mut instance, receiver) = TerminalInstance::new(1, shell(script, ""), 80, 5, Config::default());
+    instance.send_text("Kill Terminal {1} ż", true);
+    run_to_exit(&mut instance, receiver.expect("the shell spawned"), &dark_colors());
+    assert_eq!(instance.exit_code, Some(Some(17)));
+    assert_eq!(instance.exit_message(17), Some(format!("Kod 17, polecenie /bin/sh '-c', '{script}'")));
+}
+
+/// The tab of a terminal read "/usr/bin/bash" on Linux, where the process's name is its first argument.
+#[cfg(not(windows))]
+#[test]
+fn the_process_title_is_the_executables_name() {
+    assert_eq!(["/usr/bin/bash", "bash", "-bash", "npm run dev", "/opt/my app/run"].map(process_name), ["bash", "bash", "-bash", "npm", "run"]);
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("IFS= read -r line", ""), 20, 5, Config::default());
+    let _receiver = receiver.expect("the shell spawned");
+    for _ in 0..50 {
+        instance.refresh_process();
+        if instance.cwd.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!instance.process_title.is_empty() && !instance.process_title.contains('/'), "{}", instance.process_title);
+}
