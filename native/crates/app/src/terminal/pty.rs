@@ -135,8 +135,7 @@ impl Pty {
             return None;
         }
         let cmdline = std::fs::read(format!("/proc/{group}/cmdline")).ok()?;
-        let name = cmdline.split(|byte| *byte == 0).next()?;
-        Some(String::from_utf8_lossy(name).into_owned())
+        foreground_name_from_cmdline(&cmdline)
     }
 
     /// node-pty `process` (pty.cc `pty_getproc`): the name of the terminal's foreground process group leader.
@@ -181,6 +180,13 @@ impl Pty {
         let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
         Some(path.to_string_lossy().into_owned())
     }
+}
+
+/// pty.cc `pty_getproc`: the first argument, or no name when the command line is empty.
+#[cfg(any(target_os = "linux", test))]
+fn foreground_name_from_cmdline(cmdline: &[u8]) -> Option<String> {
+    let name = cmdline.split(|byte| *byte == 0).next().filter(|name| !name.is_empty())?;
+    Some(String::from_utf8_lossy(name).into_owned())
 }
 
 #[cfg(unix)]
@@ -260,7 +266,14 @@ fn args_to_command_line(file: &str, args: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::args_to_command_line;
+    use super::{args_to_command_line, foreground_name_from_cmdline};
+
+    #[test]
+    fn an_empty_foreground_cmdline_has_no_process_name() {
+        assert_eq!(foreground_name_from_cmdline(b"/usr/bin/bash\0-l\0").as_deref(), Some("/usr/bin/bash"));
+        assert_eq!(foreground_name_from_cmdline(b""), None);
+        assert_eq!(foreground_name_from_cmdline(b"\0-l\0"), None);
+    }
 
     fn line(file: &str, args: &[&str]) -> String {
         args_to_command_line(file, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
