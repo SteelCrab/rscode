@@ -91,11 +91,18 @@ pub struct WebviewEvent {
     pub read: Option<ResourceRead>,
 }
 
-/// webviewElement.ts `loadResource` of an extension file system provider's resource: `respond` gets its bytes, or
-/// `None` when the read failed.
+/// webviewElement.ts `loadResource` of an extension file system provider's resource.
 pub struct ResourceRead {
     pub resource: files::Resource,
-    pub respond: Box<dyn FnOnce(Option<Vec<u8>>)>,
+    /// The remote roots as they were when the load was requested, checked on the server before reading.
+    pub remote_roots: Vec<files::Resource>,
+    pub respond: Box<dyn FnOnce(Result<Vec<u8>, ResourceReadError>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceReadError {
+    AccessDenied,
+    Failed,
 }
 
 impl std::fmt::Debug for ResourceRead {
@@ -297,19 +304,39 @@ impl Resources {
             respond((404, Vec::new(), Vec::new()));
             return true;
         };
-        if !is_contained(&resource, &self.roots.borrow()) {
-            respond((401, Vec::new(), Vec::new()));
-            return true;
-        }
+        let remote_roots = if resource.scheme == remote::fs::SCHEME {
+            // The remote OS determines path identity. The workbench checks these roots on that server.
+            let matching: Vec<_> = self.roots.borrow().iter().filter(|root| root.scheme == resource.scheme && root.authority.eq_ignore_ascii_case(&resource.authority)).cloned().collect();
+            if matching.is_empty() {
+                respond((401, Vec::new(), Vec::new()));
+                return true;
+            }
+            matching
+        } else {
+            if !is_contained(&resource, &self.roots.borrow()) {
+                respond((401, Vec::new(), Vec::new()));
+                return true;
+            }
+            Vec::new()
+        };
         if resource.scheme == "file" {
-            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
+            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).map_err(|_| ResourceReadError::Failed);
             respond(resource_response(&resource.path, bytes, range.as_deref()));
             return true;
         }
         let path = resource.path.clone();
-        let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
-        let read = ResourceRead { resource, respond };
-        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+        let respond = Box::new(move |bytes| respond(resource_response(&path, bytes, range.as_deref())));
+        let read = ResourceRead { resource, remote_roots, respond };
+        match self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) }) {
+            Ok(()) => {}
+            Err(error) => {
+                // The window closed before the request could be queued.
+                match error.into_inner().read {
+                    Some(read) => (read.respond)(Err(ResourceReadError::Failed)),
+                    None => {}
+                }
+            }
+        }
         true
     }
 }
@@ -409,8 +436,8 @@ pub fn file_roots(paths: &[PathBuf]) -> Vec<files::Resource> {
 }
 
 /// resourceLoading.ts containment: the resource, without its query and `..` escapes, under a root of its scheme and
-/// authority; a `file` resource also as resolved. Extension file system providers have no realpath, so theirs is the
-/// lexical check only, and `vscode-remote` is denied without a remote connection.
+/// authority; a `file` resource also as resolved. Extension file system providers have the lexical check only.
+/// `Resources::serve` delegates remote containment to the server's realpath and path semantics.
 pub fn is_contained(resource: &files::Resource, roots: &[files::Resource]) -> bool {
     is_contained_on(resource, roots, cfg!(windows))
 }
@@ -425,7 +452,7 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
     };
     let comparable = |path: &str| if windows && resource.scheme == "file" { path.to_lowercase() } else { path.to_owned() };
     let path = fs_path(resource);
-    if resource.scheme == "vscode-remote" || path.split(separators).any(|segment| segment == "..") {
+    if path.split(separators).any(|segment| segment == "..") {
         return false;
     }
     let under = |root: &str| {
@@ -524,9 +551,13 @@ fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
     Some(WebviewEvent { id: id.to_string(), channel, data, read: None })
 }
 
-/// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
-fn resource_response(path: &str, bytes: Option<Vec<u8>>, range: Option<&str>) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
-    let Some(bytes) = bytes else { return (404, Vec::new(), Vec::new()) };
+/// The answer to a resource load: 401 outside the roots, 404 for a failed read, else the bytes or byte range.
+fn resource_response(path: &str, bytes: Result<Vec<u8>, ResourceReadError>, range: Option<&str>) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(ResourceReadError::AccessDenied) => return (401, Vec::new(), Vec::new()),
+        Err(ResourceReadError::Failed) => return (404, Vec::new(), Vec::new()),
+    };
     // service-worker.js answers with these headers; media elements ask for byte ranges.
     let mut headers = vec![("Content-Type", mime_type(Path::new(path)).to_string()), ("Access-Control-Allow-Origin", "*".to_string()), ("Cache-Control", "no-cache".to_string())];
     let Some((start, end)) = range.and_then(|range| byte_range(range, bytes.len() as u64)) else {
@@ -923,7 +954,11 @@ mod tests {
         assert!(is_contained(&resource("memfs", "", "/media/a.png"), &roots));
         assert!(!is_contained(&resource("memfs", "", "/nonexistent-root/media/a.png"), &roots), "a root holds only its own scheme");
         assert!(!is_contained(&resource("memfs", "other", "/media/a.png"), &roots), "nor another authority");
-        assert!(!is_contained(&resource("vscode-remote", "wsl+x", "/media/a.png"), &[resource("vscode-remote", "wsl+x", "/media")]));
+        // A remote extension's webview reads its files from the server (open-remote-ssh's `ssh-remote+host`).
+        let remote = [resource("vscode-remote", "ssh-remote+host", "/ext/webview")];
+        assert!(is_contained(&resource("vscode-remote", "ssh-remote+host", "/ext/webview/index.js"), &remote));
+        assert!(!is_contained(&resource("vscode-remote", "ssh-remote+other", "/ext/webview/index.js"), &remote), "nor another remote");
+        assert!(!is_contained(&resource("vscode-remote", "ssh-remote+host", "/ext/webview/../secret"), &remote));
         // On Windows: URI.file of `C:\w\media` keeps the drive's case, asWebviewUri's toString lowercases it.
         let roots = [resource("file", "", "/C:/nonexistent-root/Media")];
         assert!(is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/a.png"), &roots, true));
@@ -983,6 +1018,8 @@ mod tests {
 
     #[test]
     fn answers_byte_ranges_and_mime_types() {
+        assert_eq!(resource_response("index.js", Err(ResourceReadError::AccessDenied), None).0, 401);
+        assert_eq!(resource_response("index.js", Err(ResourceReadError::Failed), None).0, 404);
         assert_eq!(byte_range("bytes=0-", 10), Some((0, 9)));
         assert_eq!(byte_range("bytes=2-4", 10), Some((2, 4)));
         assert_eq!(byte_range("bytes=2-40", 10), Some((2, 9)));

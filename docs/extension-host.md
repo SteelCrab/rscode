@@ -7,7 +7,7 @@ Extensions run in VS Code's own extension host, unchanged. The port is the other
 - The code is upstream's `src/vs/workbench/api/node` tree. `port/tools/build/build-exthost` copies upstream's `src`, applies `port/patches`, and bundles it into `out-exthost/`. The entry is `bootstrap-exthost.js`, added by `port/patches/src-bootstrap-exthost.patch`.
 - The patches are small and each has one reason. Most make the host run on Bun (`port/patches/src-extHostExtensionService.patch`, `port/patches/src-extensionHostProcess.patch`). `port/patches/src-extHostInertModules.patch` gives extensions inert telemetry modules. `port/patches/src-uncFsGuard.patch` adds the UNC allowlist check that Electron's Node has. `port/notes.md` ("Bun (1.4.5) as the extension host runtime") explains each Bun change.
 - The runtime is Bun. `--node` starts the same bundle on Node, which is the control when a problem can come from Bun. `exthost/src/lib.rs::Runtime` selects the executable.
-- One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process. If the app dies before drop runs, the kernel kills the host through `exthost/src/lib.rs::background_command` on Linux with setpriv and `exthost/src/job.rs::spawn` on Windows (`port/notes.md`, "Bun (1.4.5) as the extension host runtime").
+- One local host per window, with a remote host beside it in a connected remote window. `exthost/src/lib.rs::ExtensionHost` owns either the child process or the connection to the server. Dropping it sends Terminate. If the app dies before drop runs, the kernel kills the local host through `exthost/src/lib.rs::background_command` on Linux with setpriv and `exthost/src/job.rs::spawn` on Windows (`port/notes.md`, "Bun (1.4.5) as the extension host runtime").
 
 **Do not** edit files in `upstream/`. To change host code, edit the file there, write the diff to `port/patches`, and restore the file (`port/notes.md`, "Layout").
 
@@ -25,7 +25,7 @@ The handshake is in `exthost/src/lib.rs::start`: the host sends Ready, the paren
 
 ## Threads
 
-Two threads share the work for one window:
+The window's GPUI thread and each host's session thread share the work:
 
 - The `exthost-session` thread runs `app/src/extension_host_start.rs::run_extension_host`. It owns the `exthost/src/session.rs::Session` and blocks in `exthost/src/session.rs::pump` on the host's next message.
 - The GPUI main thread owns the `Workbench`.
@@ -66,7 +66,7 @@ The workbench does not need a running host to know what extensions contribute. `
 
 - Install, uninstall and update: `exthost/src/extension_management.rs`, against Open VSX (`exthost/src/stores/vscode.rs`) with signature checks (`exthost/src/sign.rs`).
 - Which extensions run: enablement (`app/src/extension_enablement.rs`), workspace trust (`app/src/workspace_trust.rs`), proposed API (`exthost/src/proposed_api.rs`).
-- Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered, and starts a new session. `app/src/workbench/extension_host_restart.rs::stop_extension_host` names each thing it clears (commands, language features, SCM, webview views, URL handlers, diagnostics). The same stop runs when the current host exits, or its session fails after the handshake (`app/src/workbench/extension_host_restart.rs::extension_host_exited`). State of the host that it does not name survives the restart, so a feature that keeps host registrations adds its line there.
+- Restart: `app/src/workbench/extension_host_restart.rs::stop_extension_host` disposes the host registrations (commands, language features, SCM, webview views, URL handlers, diagnostics). In a remote window it stops the remote host before the local resolver (`abstractExtensionService.ts` `_doStopExtensionHosts`). The replacement local host resolves the authority again, then the remote host starts on that address while the management connection belongs to the window. Both hosts can register their state again. State the stop does not name survives the restart, so a feature that keeps host registrations adds its line there.
 
 ## Check a change
 

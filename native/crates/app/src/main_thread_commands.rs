@@ -32,7 +32,12 @@ impl Workbench {
             self.remote.local_host = Some(local);
             return outcome;
         }
-        self.handle_host_request(request, window, cx)
+        // Calls queued by either stopped host must not register state or edit the replacement host's documents.
+        if self.is_current_host(start) {
+            self.handle_host_request(request, window, cx)
+        } else {
+            Outcome::Ready(Err(serialized_error("Canceled")))
+        }
     }
 
     /// Answers one host request, forwarded or blocking; the reply goes back to the host once the outcome is ready.
@@ -127,7 +132,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             let handler_id = id.clone();
             // The host that registered it runs it: in a remote window that may be the local one, beside the remote
             // host that is the window's (`handle_host_request_of`).
-            let caller = workbench.host.caller();
+            let caller = workbench.host.plain_caller();
             let registration = workbench.commands.register(id.clone(), move |_, args, _, _| {
                 let mut call_args = vec![json!(handler_id)];
                 call_args.extend(args);

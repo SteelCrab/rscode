@@ -44,6 +44,9 @@ impl Workbench {
     /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: the `onWillStop` listeners veto, a veto asks to
     /// restart anyway; true when the host stopped.
     pub(crate) fn stop_extension_hosts(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.extension_hosts_stopping {
+            return Task::ready(false);
+        }
         let mut vetoes = Vec::new();
         // debugService.ts
         if !self.debug.sessions.is_empty() {
@@ -89,13 +92,18 @@ impl Workbench {
             }
             let Ok((start, drain)) = workbench.update(cx, |workbench, cx| (workbench.extension_host_starts, workbench.drain_extension_locks(cx))) else { return false };
             drain.await;
-            workbench.update(cx, |workbench, cx| {
-                if workbench.extension_host_starts != start {
-                    return false;
+            match workbench.update(cx, |workbench, cx| {
+                if workbench.extension_host_starts != start || workbench.extension_hosts_stopping {
+                    return None;
                 }
-                workbench.stop_extension_host(cx);
-                true
-            }).unwrap_or(false)
+                Some(workbench.stop_extension_host(cx))
+            }) {
+                Ok(Some(stopped)) => {
+                    stopped.await;
+                    true
+                }
+                Ok(None) | Err(_) => false,
+            }
         })
     }
 
@@ -113,13 +121,18 @@ impl Workbench {
         self.register_word_based_provider();
     }
 
-    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         self.host.started = false;
+        self.host.installed_extensions_registered = false;
         self.host.folder_locations_requested = false;
-        // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
+        // abstractExtensionService.ts `_doStopExtensionHosts` disposes all the host managers and their registrations.
+        // Both hosts must stop in a remote window: their registrations are shared by this workbench.
         self.extension_host_stopped = Some(self.extension_host_starts);
+        let local = self.remote.local_host.take();
+        self.remote.local_host_start = None;
+        self.remote.resolve_started = false;
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);
@@ -143,6 +156,29 @@ impl Workbench {
             self.clear_markers(&owner, cx);
         }
         self.trigger_folding_model_changed(cx);
+        if self.remote.authority.is_none() {
+            return Task::ready(());
+        }
+        // Stop in reverse order (`stopAllInReverse`): keep the resolver's tunnel open until the remote
+        // session has stopped. The next start resolves the authority with the new local host.
+        let session = self.lifecycle.session.take();
+        let local_session = self.remote.local_session.take();
+        self.extension_hosts_stopping = true;
+        cx.spawn(async move |workbench, cx| {
+            let executor = cx.background_executor().clone();
+            if let Some(session) = session {
+                session.wait_for_stop(&executor).await;
+            }
+            if let Some(local) = local {
+                local.stop_extension_host();
+            }
+            if let Some(session) = local_session {
+                session.wait_for_stop(&executor).await;
+            }
+            match workbench.update(cx, |workbench, _| workbench.extension_hosts_stopping = false) {
+                Ok(()) | Err(_) => {}
+            }
+        })
     }
 
     /// The installed extensions less those disabled in the profile or workspace and those an untrusted workspace
@@ -243,10 +279,10 @@ impl Workbench {
     /// replaced or `stop_extension_host` stopped does not count: upstream disposed its manager, which then fires no exit.
     /// The CLI extension-test branch of `_onExtensionHostExit` (`exit(code)`) is the session thread's own exit.
     pub fn extension_host_exited(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_current_host(start) {
+        if !self.is_current_host(start) && self.remote.local_host_start != Some(start) {
             return;
         }
-        self.stop_extension_host(cx);
+        self.stop_extension_host(cx).detach();
         if !self.extension_development {
             return;
         }
@@ -268,12 +304,8 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<Forwarded
             // A cancellation answers nothing itself; the request it cancels gets its answer. An observed call
             // was answered by the session.
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
-            // A stopped host can still have messages in this channel. Its calls must never enter
-            // the replacement host's lock queue or outlive the registrations just disposed. A remote window's local
-            // host beside the remote one is current too.
-            let Ok(Some(outcome)) = workbench.update_in(cx, |workbench, window, cx| {
-                (workbench.is_current_host(start) || workbench.remote.local_host_start == Some(start)).then(|| workbench.handle_host_request_of(start, request, window, cx))
-            }) else { break };
+            // The same generation check answers both forwarded and blocking calls from stopped hosts.
+            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,

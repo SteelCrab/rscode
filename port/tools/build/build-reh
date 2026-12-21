@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
 // Builds the remote extension host server (REH) that open-remote-ssh installs on an SSH host (port/notes.md "Remote
-// (proposal)"): upstream's `gulp vscode-reh-linux-<arch>-min` (build/gulpfile.reh.ts) in a copy of the VS Code tree, with
+// (proposal)"): upstream's `gulp vscode-reh-<os>-<arch>-min` (build/gulpfile.reh.ts) in a copy of the VS Code tree, with
 // port/product.json's server keys and Open VSX as its gallery, `commit` = this checkout's HEAD (BUILD_SOURCEVERSION,
-// build/lib/getVersion.ts) so that it is the commit the app's product.json names. remote/node_modules are reinstalled
+// build/lib/getVersion.ts) so that it is the commit the app's product.json names. On Linux remote/node_modules are reinstalled
 // against upstream's remote sysroot (glibc 2.28, gcc 8.5) as build/azure-pipelines/linux/setup-env.sh does, else the
 // native modules need the build host's glibc; the result is checked as verify-glibc-requirements.sh does, with every
 // failure fatal. The built-ins removed by decision (shipped-files.ts `removedBuiltins`: copilot, sign-in, tunnels) are
 // taken out of the server as out of the app. The server's product.json quality and package.json version are the app's. Writes
-// rscode-reh-linux-<arch>-<display version>.tar.gz, the name port/product.json `serverDownloadUrlTemplate` asks for.
+// rscode-reh-<os>-<arch>-<display version>.tar.gz, the name port/product.json `serverDownloadUrlTemplate` asks for.
 // open-remote-ssh fills that template's `${version}` from the app's `vscode.version` (main.rs `version_for_quality`:
-// the VS Code tree's version), so a VERSION other than that is refused. Linux only, for the host's arch.
+// the VS Code tree's version), so a VERSION other than that is refused. Linux or macOS, for the host's os and arch.
 //   port/tools/build/build-reh          env OUT (default <target dir>/reh/dist), PRERELEASE=1 (insider quality)
 //   port/tools/build/build-reh --help   prints this
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,9 +35,10 @@ if (process.env.VERSION !== undefined && process.env.VERSION !== treeVersion) {
 	console.error(`build-reh: VERSION ${process.env.VERSION} is not the app's vscode.version ${treeVersion}, which open-remote-ssh downloads`);
 	process.exit(2);
 }
-if (process.platform !== 'linux') {
-	throw new Error('build-reh runs on Linux; the darwin server is not built yet');
+if (process.platform !== 'linux' && process.platform !== 'darwin') {
+	throw new Error('build-reh runs on Linux or macOS');
 }
+const os = process.platform;
 
 const root = join(import.meta.dir, '../../..');
 const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
@@ -65,46 +66,51 @@ const packageJson = JSON.parse(readFileSync(join(tree, 'package.json'), 'utf8'))
 packageJson.version = product.version.replace(/-insider$/, '');
 writeFileSync(join(tree, 'package.json'), JSON.stringify(packageJson, null, '\t'));
 
-// setup-env.sh: the remote sysroot and its compilers; gcc 8 has no -std=gnu++20, so ~/.gyp/include.gypi asks for
-// gnu++2a. HOME points into the work folder so the user's ~/.gyp stays untouched.
+// setup-env.sh: on Linux the remote sysroot and its compilers; gcc 8 has no -std=gnu++20, so ~/.gyp/include.gypi asks
+// for gnu++2a. HOME points into the work folder so the user's ~/.gyp stays untouched. On macOS the host's toolchain.
 const [sysrootArch, triple] = arch === 'x64' ? ['amd64', 'x86_64-linux-gnu'] : ['arm64', 'aarch64-linux-gnu'];
 const sysrootDir = join(work, 'sysroots/glibc-2.28-gcc-8.5.0');
-if (!existsSync(sysrootDir)) {
-	await Bun.$`node -e ${'import { getVSCodeSysroot } from "./build/linux/debian/install-sysroot.ts"; (async () => { await getVSCodeSysroot(process.env["SYSROOT_ARCH"]); })()'}`
-		.cwd(tree).env({ ...process.env, SYSROOT_ARCH: sysrootArch, VSCODE_SYSROOT_DIR: sysrootDir, VSCODE_SYSROOT_PREFIX: '-glibc-2.28-gcc-8.5.0' });
+let remoteEnv: Record<string, string | undefined> = { ...process.env, npm_config_arch: arch };
+if (os === 'linux') {
+	if (!existsSync(sysrootDir)) {
+		await Bun.$`node -e ${'import { getVSCodeSysroot } from "./build/linux/debian/install-sysroot.ts"; (async () => { await getVSCodeSysroot(process.env["SYSROOT_ARCH"]); })()'}`
+			.cwd(tree).env({ ...process.env, SYSROOT_ARCH: sysrootArch, VSCODE_SYSROOT_DIR: sysrootDir, VSCODE_SYSROOT_PREFIX: '-glibc-2.28-gcc-8.5.0' });
+	}
+	const home = join(work, 'home');
+	mkdirSync(join(home, '.gyp'), { recursive: true });
+	writeFileSync(join(home, '.gyp/include.gypi'), `{ "target_defaults": { "conditions": [ ["OS=='linux'", { 'cflags_cc!': [ '-std=gnu++20' ], 'cflags_cc': [ '-std=gnu++2a' ] }] ] } }\n`);
+	const sysroot = join(sysrootDir, triple, triple, 'sysroot');
+	remoteEnv = {
+		...remoteEnv,
+		HOME: home,
+		CC: join(sysrootDir, triple, 'bin', `${triple}-gcc`),
+		CXX: join(sysrootDir, triple, 'bin', `${triple}-g++`),
+		CXXFLAGS: `--sysroot=${sysroot}`,
+		LDFLAGS: `--sysroot=${sysroot} -L${sysroot}/usr/lib/${triple} -L${sysroot}/lib/${triple}`,
+	};
 }
-const home = join(work, 'home');
-mkdirSync(join(home, '.gyp'), { recursive: true });
-writeFileSync(join(home, '.gyp/include.gypi'), `{ "target_defaults": { "conditions": [ ["OS=='linux'", { 'cflags_cc!': [ '-std=gnu++20' ], 'cflags_cc': [ '-std=gnu++2a' ] }] ] } }\n`);
-const sysroot = join(sysrootDir, triple, triple, 'sysroot');
 rmSync(join(tree, 'remote/node_modules'), { recursive: true, force: true });
-await Bun.$`nice ${pnpm} install --frozen-lockfile`.cwd(join(tree, 'remote')).env({
-	...process.env,
-	HOME: home,
-	npm_config_arch: arch,
-	CC: join(sysrootDir, triple, 'bin', `${triple}-gcc`),
-	CXX: join(sysrootDir, triple, 'bin', `${triple}-g++`),
-	CXXFLAGS: `--sysroot=${sysroot}`,
-	LDFLAGS: `--sysroot=${sysroot} -L${sysroot}/usr/lib/${triple} -L${sysroot}/lib/${triple}`,
-});
+await Bun.$`nice ${pnpm} install --frozen-lockfile`.cwd(join(tree, 'remote')).env(remoteEnv);
 
 // extensions/copilot/.esbuild.mts takes BUILD_SOURCEVERSION for a CI build, which needs VSCODE_QUALITY, and for a
 // pre-release VSCODE_PUBLISH_COUNTER (0-99, its pre-release version's last part): the port's release.
-await Bun.$`nice ${pnpm} run gulp vscode-reh-linux-${arch}-min`.cwd(tree).env({ ...process.env, BUILD_SOURCEVERSION: product.commit, VSCODE_QUALITY: product.quality, VSCODE_PUBLISH_COUNTER: String(product.release % 100) });
-const server = join(work, `vscode-reh-linux-${arch}`);
+await Bun.$`nice ${pnpm} run gulp vscode-reh-${os}-${arch}-min`.cwd(tree).env({ ...process.env, BUILD_SOURCEVERSION: product.commit, VSCODE_QUALITY: product.quality, VSCODE_PUBLISH_COUNTER: String(product.release % 100) });
+const server = join(work, `vscode-reh-${os}-${arch}`);
 // gulpfile.reh.ts `packageTask` keeps every workspace extension but the test ones; the port ships none of the removed.
 for (const name of removedBuiltins) {
 	rmSync(join(server, 'extensions', name), { recursive: true, force: true });
 }
-verifyGlibcRequirements(server, '2.28', '3.4.25');
+if (os === 'linux') {
+	verifyGlibcRequirements(server, '2.28', '3.4.25');
+}
 const built = { quality: JSON.parse(readFileSync(join(server, 'product.json'), 'utf8')).quality, version: JSON.parse(readFileSync(join(server, 'package.json'), 'utf8')).version };
 if (built.quality !== product.quality || built.version !== product.version) {
 	throw new Error(`build-reh: the server is ${JSON.stringify(built)}, not quality ${product.quality} version ${product.version}`);
 }
 
 mkdirSync(out, { recursive: true });
-const archive = join(out, `rscode-reh-linux-${arch}-${displayVersion(product).replace(/-insider$/, '')}.tar.gz`);
-await Bun.$`tar -C ${work} -czf ${archive} vscode-reh-linux-${arch}`;
+const archive = join(out, `rscode-reh-${os}-${arch}-${displayVersion(product).replace(/-insider$/, '')}.tar.gz`);
+await Bun.$`tar -C ${work} -czf ${archive} vscode-reh-${os}-${arch}`;
 const listed = new Set((await Bun.$`tar -tzf ${archive}`.text()).split('\n').map(entry => entry.split('/')).filter(parts => parts[1] === 'extensions').map(parts => parts[2]));
 const shipped = removedBuiltins.filter(name => listed.has(name));
 if (shipped.length || !listed.has('git')) {

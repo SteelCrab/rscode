@@ -67,6 +67,21 @@ fn an_extension_that_overrides_type_types_through_default_type(cx: &mut TestAppC
     assert!(forwarded().is_empty(), "the extension's `type` does not run again");
 }
 
+/// commandsQuickAccess.ts runs a command with no arguments: the extension's handler gets none, not the
+/// `CancellationToken` rpcProtocol.ts appends to a cancellable request (`e.startsWith is not a function`).
+#[gpui::test]
+fn an_extension_command_run_without_arguments_gets_none(cx: &mut TestAppContext) {
+    let (workbench, cx, host, _) = open(cx, "no-arguments", "");
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("ext.open")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    cx.run_until_parked();
+    while host.try_recv().is_ok() {}
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("ext.open", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let calls: Vec<_> = host.try_iter().filter(|message| message.method == "$executeContributedCommand").map(|message| (message.args, message.cancellable)).collect();
+    assert_eq!(calls, [(vec![json!("ext.open")], false)]);
+}
+
 /// sidebarActions.ts `FocusSideBarAction` (ctrl+0): a hidden primary side bar is shown, preserving the active Search view.
 #[gpui::test]
 fn focus_side_bar_shows_the_hidden_side_bar(cx: &mut TestAppContext) {
