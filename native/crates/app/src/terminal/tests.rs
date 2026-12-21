@@ -390,7 +390,8 @@ fn localized_exit_reorders_arguments_without_changing_shell_input() {
 #[test]
 fn the_process_title_is_the_executables_name() {
     assert_eq!(["/usr/bin/bash", "bash", "-bash", "npm run dev", "/opt/my app/run"].map(process_name), ["bash", "bash", "-bash", "npm", "run"]);
-    let (mut instance, _receiver) = TerminalInstance::new(1, shell("sleep 5; true", ""), 20, 5, Config::default());
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("IFS= read -r line", ""), 20, 5, Config::default());
+    let _receiver = receiver.expect("the shell spawned");
     for _ in 0..50 {
         instance.refresh_process();
         if instance.cwd.is_some() {

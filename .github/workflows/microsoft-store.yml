@@ -16,7 +16,8 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && vars.STORE_IDENTITY_NAME != '')
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.verify.outputs.has-release == 'true') || (github.event_name == 'release' && !github.event.release.prerelease && vars.STORE_IDENTITY_NAME != '')
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -66,11 +67,29 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      has-release: ${{ steps.release.outputs.available }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: python3 port/tools/windows/store_test.py
+      # A fork may have no published release yet. Keep the PR tests running, and
+      # only skip packaging when GitHub confirms the archive's release is absent.
+      - id: release
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if response=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/latest" 2>&1); then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          elif [[ $response == *'HTTP 404'* ]]; then
+            echo 'No stable release is available for packaging.'
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          else
+            echo "$response" >&2
+            exit 1
+          fi
 
   collect:
     needs: [package, verify]

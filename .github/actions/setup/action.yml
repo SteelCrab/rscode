@@ -40,8 +40,10 @@ runs:
         if [[ $UPSTREAM_MODE == full ]]; then
           pkgs+=(libkrb5-dev libxkbfile-dev)
         fi
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+        # These packages all come from Ubuntu. Ignore unrelated third-party sources on the hosted runner.
+        apt_sources=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+        sudo apt-get "${apt_sources[@]}" update
+        sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${pkgs[@]}"
     - if: inputs.upstream-mode == 'full'
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:

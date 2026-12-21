@@ -96,12 +96,7 @@ impl AddressProvider {
     /// `getAddress` of a reconnection attempt: the address of a resolve started now (or the one already running), or
     /// after `timeout` without an answer, or when no window listens, the last one.
     pub fn get_address_again(&self, timeout: Duration) -> Address {
-        let (generation, request) = {
-            let mut state = self.state.lock().unwrap();
-            let request = !state.resolving;
-            state.resolving = true;
-            (state.generation, request)
-        };
+        let (generation, request) = self.begin_resolve();
         // Called without the state's lock: a listener may answer at once.
         if request {
             let listener = self.on_reconnecting.lock().unwrap();
@@ -112,6 +107,17 @@ impl AddressProvider {
             };
             listener();
         }
+        self.wait_for_resolve(generation, timeout)
+    }
+
+    fn begin_resolve(&self) -> (u64, bool) {
+        let mut state = self.state.lock().unwrap();
+        let request = !state.resolving;
+        state.resolving = true;
+        (state.generation, request)
+    }
+
+    fn wait_for_resolve(&self, generation: u64, timeout: Duration) -> Address {
         let mut state = self.state.lock().unwrap();
         let deadline = Instant::now() + timeout;
         while state.generation == generation {
@@ -310,27 +316,20 @@ mod tests {
     fn a_reconnection_attempt_waits_for_the_window_to_resolve_again() {
         let provider = AddressProvider::new(address(1000));
         let (asked, requests) = std::sync::mpsc::channel();
-        provider.on_reconnecting(move || drop(asked.send(())));
-        let window = {
+        provider.on_reconnecting(move || {
+            let _ = asked.send(());
+        });
+        let first = {
             let provider = provider.clone();
-            std::thread::spawn(move || {
-                requests.recv().unwrap();
-                std::thread::sleep(Duration::from_millis(100));
-                provider.set(address(2000));
-                requests
-            })
+            std::thread::spawn(move || provider.get_address_again(Duration::from_secs(5)))
         };
-        let other = {
-            let provider = provider.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                provider.get_address_again(Duration::from_secs(5))
-            })
-        };
-        assert_eq!(provider.get_address_again(Duration::from_secs(5)).port, 2000);
-        assert_eq!(other.join().unwrap().port, 2000);
-        let requests = window.join().unwrap();
-        assert!(requests.try_recv().is_err(), "one resolve for both connections");
+        requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (generation, request) = provider.begin_resolve();
+        assert!(!request, "one resolve for both connections");
+        provider.set(address(2000));
+        assert_eq!(provider.wait_for_resolve(generation, Duration::from_secs(5)).port, 2000);
+        assert_eq!(first.join().unwrap().port, 2000);
+        assert!(requests.try_recv().is_err());
         assert_eq!(provider.current().port, 2000);
     }
 
