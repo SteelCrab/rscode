@@ -16,13 +16,14 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 
 ## Layers and precedence
 
-`config/src/configuration.rs::consolidated` merges, later wins: defaults, application, user, workspace, the folder that holds the resource, the active named layout, then the `[language]` block of that merge, then policy over everything. The port has no remote and no in-memory layer; `config/src/configuration.rs::to_data` still sends the remote one empty (`userRemote`), in upstream's shape.
+`config/src/configuration.rs::consolidated` merges, later wins: defaults, application, user, remote user, workspace, the folder that holds the resource, the active named layout, then the `[language]` block of that merge, then policy over everything. The port has no in-memory layer.
 
 | Layer | File | Scopes it accepts |
 |---|---|---|
 | Defaults | the registry | all |
 | Application | the default profile's `settings.json`, only in a profile with its own settings | `APPLICATION_SCOPES`, plus the keys in `workbench.settings.applyToAllProfiles` |
-| User | the profile's `settings.json`, `tasks.json`, `mcp.json` | all in the default profile, `PROFILE_SCOPES` in another |
+| User | the profile's `settings.json`, `tasks.json`, `mcp.json` | all in the default profile, `PROFILE_SCOPES` in another; in a remote window `LOCAL_MACHINE_SCOPES` and `LOCAL_MACHINE_PROFILE_SCOPES` |
+| Remote user | the server's machine `settings.json`, read once when a remote window connects (`app/src/workbench/remote.rs::apply_remote_settings`) | `REMOTE_MACHINE_SCOPES` |
 | Workspace | `settings`, `launch`, `tasks` of the `.code-workspace` file; in a folder window, the folder's layer | `WORKSPACE_SCOPES` |
 | Folder | `settings.json`, `tasks.json`, `launch.json`, `mcp.json` of the folder's configuration folders | `FOLDER_SCOPES` in a workspace, `WORKSPACE_SCOPES` in a folder window |
 | Layout | `vscode-layout-settings:/<id>/settings.json` in application storage | core settings marked `layoutOverridable` |
@@ -41,7 +42,7 @@ A read is `config/src/service.rs::get_value` with `config/src/configuration.rs::
 A write returns a `config/src/model.rs::Change`, the keys and language overrides that changed. Nothing is emitted: the caller carries the `Change` to whoever must hear it. There are five sources:
 
 1. A file edited on disk. `app/src/workbench/configuration.rs::watch_settings_files` watches the folders of `config/src/service.rs::watched_files`, and `config/src/service.rs::reload_changed_files` reloads the layers whose size or modification time moved.
-2. The workbench. `config/src/service.rs::update_value_derived` writes where the key is already set, else into user settings, where the default value removes the key. `config/src/service.rs::update_value` writes to a named target.
+2. The workbench. `config/src/service.rs::update_value_derived` writes where the key is already set, else into user settings, where the default value removes the key. `config/src/service.rs::update_value` writes to a named target. In a remote window a write whose upstream target is the remote user settings errs (`config/src/service.rs::REMOTE_WRITE_ERROR`). A derived reset checks for an unsupported remote target before writing any file.
 3. The extension host. `exthost/src/main_thread_configuration.rs::MainThreadConfiguration` runs on the session thread on the same `Arc<Mutex<Settings>>` and sends `$acceptConfigurationChanged` before its reply, as upstream's event fires before the update resolves.
 4. A new registry (extensions added or removed), a policy change, a trust change, a profile switch, another workspace or other folders: `set_registry`, `set_policy_values`, `update_workspace_trust`, `set_profile`, `set_workspace`, `write_workspace_folders` of `config/src/service.rs::Settings`.
 5. A named layout is selected or its settings change. `app/src/workbench/named_layouts.rs::apply_named_layout_settings` applies the active layer in each window. The Settings editor binds each edit to the active layout when typing starts. A JSONC document keeps its original layout ID across switches. The workbench reads the document through `app/src/workbench/text_files.rs::read_layout_text` and checks its modification time and size on save.
@@ -98,7 +99,7 @@ A stored key takes upstream's key string and upstream's `StorageScope`, written 
 
 ## Check a change
 
-- Layers, scopes, writes and their errors: `port/tools/checks/cargo-test -p config service`, and `port/tools/checks/cargo-test -p config profile_tests` for the application layer of a profile.
+- Layers, scopes, writes and their errors: `port/tools/checks/cargo-test -p config service`, `port/tools/checks/cargo-test -p config profile_tests` for the application layer of a profile, and `port/tools/checks/cargo-test -p config remote_tests` for a remote window's user layers.
 - The registry and the models: `port/tools/checks/cargo-test -p config registry`, `port/tools/checks/cargo-test -p config model`.
 - JSON with comments and edits: `port/tools/checks/cargo-test -p config json`.
 - The database, `storage.json` and profiles: `port/tools/checks/cargo-test -p storage`.

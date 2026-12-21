@@ -30,6 +30,9 @@ impl Workbench {
             let outcome = self.handle_host_request(request, window, cx);
             std::mem::swap(&mut self.host, &mut local);
             self.remote.local_host = Some(local);
+            if let Some(change) = self.remote.deferred_configuration_change.take() {
+                self.host.send_configuration_change(&self.settings.lock().unwrap(), &change);
+            }
             return outcome;
         }
         // Calls queued by either stopped host must not register state or edit the replacement host's documents.

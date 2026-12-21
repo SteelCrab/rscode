@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 
 use config::configuration::{Configuration, Inspected, Overrides};
 use config::model::ConfigurationModel;
-use config::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, Scope, WORKSPACE_SCOPES};
+use config::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, LOCAL_MACHINE_SCOPES, Scope, WORKSPACE_SCOPES};
 use config::service::Target;
 use serde_json::Value;
 
@@ -1058,9 +1058,24 @@ pub fn matches_all_tags(setting: &Setting, inspection: &Inspection, filters: &[S
     any_tags && filters.iter().all(|tag| has(tag))
 }
 
+/// request.ts `USER_LOCAL_AND_REMOTE_SETTINGS`: the settings a remote window reads from both machines.
+const USER_LOCAL_AND_REMOTE_SETTINGS: [&str; 11] = [
+    "http.proxy",
+    "http.proxyStrictSSL",
+    "http.proxyKerberosServicePrincipal",
+    "http.noProxy",
+    "http.proxyAuthorization",
+    "http.proxySupport",
+    "http.systemCertificates",
+    "http.systemCertificatesNode",
+    "http.experimental.systemCertificatesV2",
+    "http.fetchAdditionalSupport",
+    "http.experimental.networkInterfaceCheckInterval",
+];
+
 /// `matchesScope`: whether the setting can be written in the target. A named layout can only define the settings that
-/// are layout overridable.
-pub fn matches_scope(setting: &Setting, target: Target) -> bool {
+/// are layout overridable; the User tab of a remote window shows the settings the local file keeps there.
+pub fn matches_scope(setting: &Setting, target: Target, remote: bool) -> bool {
     if target == Target::Layout {
         return setting.schema["layoutOverridable"] == true;
     }
@@ -1069,6 +1084,7 @@ pub fn matches_scope(setting: &Setting, target: Target) -> bool {
         Target::Application => APPLICATION_SCOPES.contains(&scope),
         Target::WorkspaceFolder => FOLDER_SCOPES.contains(&scope),
         Target::Workspace => WORKSPACE_SCOPES.contains(&scope),
+        Target::UserLocal if remote => LOCAL_MACHINE_SCOPES.contains(&scope) || USER_LOCAL_AND_REMOTE_SETTINGS.contains(&setting.key.as_str()),
         _ => true,
     }
 }
@@ -1151,6 +1167,8 @@ pub struct Filters<'a> {
     pub parsed: &'a ParsedQuery,
     pub raw_query: &'a str,
     pub target: Target,
+    /// A remote window, whose User tab hides the machine settings.
+    pub remote: bool,
     /// Each setting's state in the target, by setting index.
     pub inspections: &'a [Inspection],
     pub always_show_advanced: bool,
@@ -1176,7 +1194,7 @@ pub fn search(model: &Model, groups: &[SettingsGroup], filters: &Filters, value_
     let shown = matches.into_iter().map(|found| found.index).filter(|&index| {
         let setting = &model.settings[index];
         matches_all_tags(setting, &filters.inspections[index], &parsed.tags)
-            && matches_scope(setting, filters.target)
+            && matches_scope(setting, filters.target, filters.remote)
             && matches_any_extension(setting, &parsed.extension_filters)
             && matches_any_id(setting, &parsed.id_filters)
             && matches_any_feature(setting, &parsed.feature_filters)
@@ -1206,13 +1224,13 @@ fn contains_setting(group: &Group, index: usize) -> bool {
 
 /// `SettingsTreeFilter` on the tree: with a category, its titles and its ancestors' and only its settings;
 /// settings the target cannot write are hidden, and so are groups left without settings.
-pub fn tree_rows(model: &Model, search: Option<&[usize]>, category: Option<&str>, target: Target) -> Vec<Row> {
+pub fn tree_rows(model: &Model, search: Option<&[usize]>, category: Option<&str>, target: Target, remote: bool) -> Vec<Row> {
     let category = category.and_then(|id| find_group(&model.root, id));
     let in_category = |index: usize| category.is_none_or(|category| contains_setting(category, index));
     if let Some(found) = search {
         return found.iter().copied().filter(|&index| in_category(index)).map(|index| Row::Setting(index, "searchResultModel".into())).collect();
     }
-    let visible = |index: usize| in_category(index) && matches_scope(&model.settings[index], target);
+    let visible = |index: usize| in_category(index) && matches_scope(&model.settings[index], target, remote);
     let mut rows = Vec::new();
     for child in &model.root.children {
         push_group_rows(child, 1, &visible, &mut rows);
@@ -1233,8 +1251,8 @@ fn push_group_rows(group: &Group, level: usize, visible: &impl Fn(usize) -> bool
 }
 
 /// `TOCTreeModel.updateGroupCount` and the TOC's filter: groups with shown settings, children of `expanded` ones.
-pub fn toc_rows(model: &Model, search: Option<&[usize]>, target: Target, expanded: &HashSet<String>) -> Vec<TocRow> {
-    let counted = |index: usize| search.is_none_or(|found| found.contains(&index)) && matches_scope(&model.settings[index], target);
+pub fn toc_rows(model: &Model, search: Option<&[usize]>, target: Target, remote: bool, expanded: &HashSet<String>) -> Vec<TocRow> {
+    let counted = |index: usize| search.is_none_or(|found| found.contains(&index)) && matches_scope(&model.settings[index], target, remote);
     let mut rows = Vec::new();
     for child in &model.root.children {
         push_toc_rows(child, 1, &counted, expanded, &mut rows);

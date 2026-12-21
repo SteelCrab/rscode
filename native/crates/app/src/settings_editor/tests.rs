@@ -315,3 +315,17 @@ fn search_uses_translated_core_descriptions_and_keeps_extension_text_and_values(
     assert_eq!(setting("sample.size").description, ["Controls the font size in pixels."]);
     assert_eq!(setting("sample.size").value, "Czcionka");
 }
+
+/// settingsTreeModels.ts `matchesScope`: the User tab of a remote window shows what the local file keeps there, the
+/// local machine scopes and the proxy settings read from both machines.
+#[test]
+fn the_user_tab_of_a_remote_window_hides_machine_settings() {
+    let setting = |key: &str, scope: Scope| Setting { key: key.into(), scope: Some(scope), ..Setting::default() };
+    let machine = setting("test.machine", Scope::Machine);
+    let overridable = setting("test.machineOverridable", Scope::MachineOverridable);
+    let window = setting("test.window", Scope::Window);
+    let proxy = setting("http.proxy", Scope::Machine);
+    let shown = |remote: bool| [&machine, &overridable, &window, &proxy].into_iter().filter(|setting| matches_scope(setting, Target::UserLocal, remote)).map(|setting| setting.key.as_str()).collect::<Vec<_>>();
+    assert_eq!(shown(true), ["test.window", "http.proxy"]);
+    assert_eq!(shown(false), ["test.machine", "test.machineOverridable", "test.window", "http.proxy"]);
+}

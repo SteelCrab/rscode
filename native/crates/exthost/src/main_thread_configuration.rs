@@ -61,8 +61,9 @@ impl MainThreadConfiguration {
         let overridden = match target {
             Target::WorkspaceFolder => inspected.workspace_folder.override_value,
             Target::Workspace => inspected.workspace.override_value,
-            // Memory and remote user values are not ported; their override is always unset.
-            Target::Memory | Target::UserRemote => None,
+            Target::UserRemote => inspected.user_remote.override_value,
+            // Memory values are not ported; their override is always unset.
+            Target::Memory => None,
             _ => inspected.user_local.override_value,
         };
         let identifiers: Vec<String> = match (scope_to_language.and_then(|scope| scope.as_bool()), override_identifier) {
@@ -110,4 +111,27 @@ pub fn changed_args(settings: &Settings, send_scopes: bool, change: &Change) -> 
 /// The file path of a `file:` `UriComponents`; other schemes are in no folder.
 fn file_path(uri: &Value) -> Option<PathBuf> {
     (uri["scheme"] == "file").then(|| PathBuf::from(config::uri::json_fs_path(uri)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A remote window's `$initializeConfiguration` carries both user layers, and a write to the remote target asks
+    /// for the language block the server's file already sets.
+    #[test]
+    fn a_remote_windows_configuration_data_carries_both_user_layers() {
+        let user = std::env::temp_dir().join(format!("exthost-remote-configuration-{}", std::process::id())).join("User");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("settings.json"), r#"{ "editor.tabSize": 3 }"#).unwrap();
+        let mut settings = Settings::load(config::registry::Registry::core(), user.clone(), None);
+        settings.set_remote();
+        settings.set_remote_user_settings(r#"{ "[rust]": { "editor.tabSize": 8 } }"#.to_owned());
+        let configuration = MainThreadConfiguration::new(Arc::new(Mutex::new(settings)), false);
+        let data = configuration.configuration_data();
+        assert_eq!((data["userLocal"]["contents"]["editor"]["tabSize"].clone(), data["userRemote"]["overrides"][0]["contents"]["editor"]["tabSize"].clone()), (json!(3), json!(8)));
+        let request = configuration.write_request("$updateConfigurationOption", &[Arg::Json(json!(4)), Arg::Json(json!("editor.tabSize")), Arg::Json(json!(2)), Arg::Json(json!({ "overrideIdentifier": "rust" }))]);
+        assert_eq!(request["overrideIdentifiers"], json!(["rust"]));
+        let _ = std::fs::remove_dir_all(user.parent().unwrap());
+    }
 }

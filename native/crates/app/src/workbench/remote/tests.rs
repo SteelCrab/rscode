@@ -751,3 +751,190 @@ fn a_search_editor_searches_the_remote_folders_through_the_remote_host(cx: &mut 
     assert!(text.starts_with("1 result - 1 file"), "{text}");
     assert!(text.contains("x.rs:") && text.contains("  1: let needle = 1;"), "{text}");
 }
+
+/// The server's machine settings file as `allow_unsigned_extensions` sees it: what a read answers, and what was written.
+/// A read that `hangs` answers only once it is cancelled.
+struct MachineSettings {
+    read: files::Result<Vec<u8>>,
+    next_read: Option<files::Result<Vec<u8>>>,
+    written: Option<(Vec<u8>, bool, bool)>,
+    hangs: bool,
+}
+
+impl files::FileSystem for MachineSettings {
+    fn capabilities(&mut self, _: &str) -> Option<u32> {
+        Some(0)
+    }
+    fn stat(&mut self, _: &files::Resource) -> files::Result<files::Stat> {
+        Err(files::plain_error("not used"))
+    }
+    fn read_dir(&mut self, _: &files::Resource) -> files::Result<Vec<(String, u32)>> {
+        Err(files::plain_error("not used"))
+    }
+    fn read_file(&mut self, _: &files::Resource, cancelled: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
+        while self.hangs && !cancelled() {}
+        match self.hangs {
+            true => Err(files::plain_error("Canceled")),
+            false => {
+                let result = self.read.clone();
+                if let Some(next) = self.next_read.take() {
+                    self.read = next;
+                }
+                result
+            }
+        }
+    }
+    fn write_file(&mut self, _: &files::Resource, content: &[u8], create: bool, overwrite: bool) -> files::Result<()> {
+        self.written = Some((content.to_vec(), create, overwrite));
+        Ok(())
+    }
+    fn mkdir(&mut self, _: &files::Resource) -> files::Result<()> {
+        Ok(())
+    }
+    fn delete(&mut self, _: &files::Resource, _: bool, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+    fn rename(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+    fn copy(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
+        Err(files::plain_error("not used"))
+    }
+}
+
+/// A machine settings file that could not be read is not written over with only `extensions.verifySignature`; a missing
+/// one is created with it, and one that has other settings keeps them.
+#[test]
+fn the_servers_machine_settings_are_written_only_when_read() {
+    let settings = files::Resource { scheme: "vscode-remote".into(), authority: "ssh-remote+h".into(), path: "/home/a/.rscode-server/data/Machine/settings.json".into(), query: String::new() };
+    let written = |read: files::Result<Vec<u8>>, next_read| {
+        let mut fs = MachineSettings { read, next_read, written: None, hangs: false };
+        let result = super::allow_unsigned_extensions(&mut fs, &settings);
+        (result, fs.written)
+    };
+    for read in [
+        Err(files::provider_error(files::UNAVAILABLE, "Connection closed")),
+        Ok(b"{ \"a\": \"\xff\" }".to_vec()),
+        Ok(b"{ invalid json".to_vec()),
+    ] {
+        let (result, written) = written(read, None);
+        assert!(result.is_err());
+        assert_eq!(written, None);
+    }
+    let (result, missing) = written(Err(files::provider_error(files::FILE_NOT_FOUND, "missing")), None);
+    assert!(result.is_ok());
+    assert!(matches!(missing, Some((bytes, true, false)) if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| value == json!({ "extensions.verifySignature": false }))));
+    let (result, existing) = written(Ok(br#"{ "a.b": 1 }"#.to_vec()), None);
+    assert!(result.is_ok());
+    assert!(matches!(existing, Some((bytes, false, true)) if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| value == json!({ "a.b": 1, "extensions.verifySignature": false }))));
+
+    let (result, changed) = written(Ok(br#"{ "a.b": 1 }"#.to_vec()), Some(Ok(br#"{ "a.b": 2 }"#.to_vec())));
+    assert!(result.is_err());
+    assert_eq!(changed, None);
+
+    for content in [br#"{ "extensions.verifySignature": true }"#.as_slice(), br#"{ "extensions": { "verifySignature": true } }"#.as_slice()] {
+        let (result, written) = written(Ok(content.to_vec()), None);
+        assert!(result.is_ok());
+        assert_eq!(written, None);
+    }
+
+    let (result, commented) = written(Ok(b"{\n  // Keep this comment\n  \"a.b\": 1,\n}".to_vec()), None);
+    assert!(result.is_ok());
+    assert!(matches!(commented, Some((bytes, false, true)) if std::str::from_utf8(&bytes).is_ok_and(|text| {
+        let mut errors = Vec::new();
+        let value = config::json::parse(text, &mut errors, Default::default());
+        errors.is_empty() && value == Some(json!({ "a.b": 1, "extensions.verifySignature": false })) && text.contains("// Keep this comment")
+    })));
+}
+
+fn machine_settings_resource() -> files::Resource {
+    files::Resource { scheme: "vscode-remote".into(), authority: "ssh-remote+h".into(), path: "/home/a/.rscode-server/data/Machine/settings.json".into(), query: String::new() }
+}
+
+/// configuration.ts `FileServiceBasedRemoteUserConfiguration.reload`: a missing file is empty; a read that fails, or
+/// that is still running when the deadline passes, is an error the connection goes on without.
+#[test]
+fn the_servers_machine_settings_are_read_within_a_deadline() {
+    let read = |read: files::Result<Vec<u8>>, hangs: bool| {
+        let calls = std::cell::Cell::new(0);
+        let expired = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 3
+        };
+        let result = super::read_machine_settings(&mut MachineSettings { read, next_read: None, written: None, hangs }, &machine_settings_resource(), &expired);
+        (result, calls.get())
+    };
+    assert_eq!(read(Err(files::provider_error(files::FILE_NOT_FOUND, "missing")), false).0, Ok(None));
+    assert_eq!(read(Ok(br#"{ "a.b": 1 }"#.to_vec()), false).0, Ok(Some(r#"{ "a.b": 1 }"#.to_owned())));
+    assert!(read(Err(files::provider_error(files::UNAVAILABLE, "Connection closed")), false).0.is_err());
+    let (result, calls) = read(Ok(Vec::new()), true);
+    assert!(result.is_err() && calls >= 4, "the read ends when the deadline passes");
+}
+
+/// A server extension's machine setting: registered before the server's settings apply, so the client's value is
+/// dropped and the server's read, and the change reaches the window's host and a connected window's local host.
+#[gpui::test]
+fn the_servers_settings_apply_with_its_extensions_registry(cx: &mut TestAppContext) {
+    const KEY: &str = "remoteTest.machineSetting";
+    let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let (sender, local_host) = std::sync::mpsc::channel();
+    let extension = json!({
+        "identifier": { "value": "test.remote" }, "name": "remote", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" },
+        "main": "./extension.js", "extensionKind": ["workspace"], "extensionLocation": { "scheme": "vscode-remote", "authority": "ssh-remote+test", "path": "/srv/ext/test.remote" },
+        "contributes": { "configuration": { "properties": { KEY: { "type": "string", "default": "default", "scope": "machine" } } } },
+    });
+    workbench.update(cx, |workbench, cx| {
+        let user_home = workbench.settings.lock().unwrap().user_home().to_path_buf();
+        std::fs::write(user_home.join("settings.json"), json!({ KEY: "client" }).to_string()).unwrap();
+        workbench.settings.lock().unwrap().set_remote();
+        assert_eq!(workbench.setting(KEY), json!("client"), "an unregistered setting is read from the client");
+        workbench.remote.local_host = Some(HostSync::new(sender));
+        host.try_iter().for_each(drop);
+        workbench.apply_remote_settings(&[extension], &Ok(Some(json!({ KEY: "server" }).to_string())), cx);
+        assert_eq!(workbench.setting(KEY), json!("server"));
+        let inspected = workbench.settings.lock().unwrap().configuration.inspect(KEY, &config::configuration::Overrides::default());
+        assert_eq!(inspected.user_local.value, None, "the client's machine value is dropped once the server's extension registers it");
+        workbench.apply_remote_settings(&[], &Ok(None), cx);
+    });
+    let changed = |messages: &std::sync::mpsc::Receiver<HostMessage>| messages.try_iter().filter(|message| message.method == "$acceptConfigurationChanged").map(|message| message.args[1]["keys"].clone()).collect::<Vec<_>>();
+    for (name, messages) in [("host", &host), ("local host", &local_host)] {
+        let keys = changed(messages);
+        assert!(keys.first().is_some_and(|keys| keys.as_array().unwrap().contains(&json!(KEY))), "{name}: {keys:?}");
+    }
+}
+
+/// A setting written by the resolver's host is also sent to the remote host after the request is answered.
+#[gpui::test]
+fn a_local_host_configuration_write_notifies_both_hosts(cx: &mut TestAppContext) {
+    let (workbench, cx, remote) = remote_workbench(Some("ssh-remote+test"), cx);
+    let (sender, local) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().set_remote();
+        workbench.remote.local_host = Some(HostSync::new(sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+    });
+    let request = exthost::session::ForwardedRequest {
+        req: 1,
+        proxy: "workbench",
+        method: "updateConfiguration".into(),
+        args: vec![json!({ "target": config::service::Target::UserLocal as u64, "key": "editor.tabSize", "value": 7 })],
+    };
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(1, request, window, cx));
+    assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
+    for host in [&remote, &local] {
+        assert!(host.try_iter().any(|message| message.method == "$acceptConfigurationChanged" && message.args[0]["userLocal"]["contents"]["editor"]["tabSize"] == 7));
+    }
+}
+
+#[gpui::test]
+fn a_machine_settings_read_error_is_shown_and_the_layer_is_empty(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("ssh-remote+test"), cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().set_remote();
+        workbench.apply_remote_settings(&[], &Ok(Some(json!({ "editor.tabSize": 7 }).to_string())), cx);
+        workbench.apply_remote_settings(&[], &Err("Canceled".to_owned()), cx);
+        assert_eq!(workbench.setting("editor.tabSize"), json!(4));
+    });
+    assert!(notifications(&workbench, cx).iter().any(|message| message.contains("Canceled")), "{:?}", notifications(&workbench, cx));
+}

@@ -322,29 +322,29 @@ mod tests {
             Some(0)
         }
         fn stat(&mut self, _: &files::Resource) -> files::Result<files::Stat> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn read_dir(&mut self, _: &files::Resource) -> files::Result<Vec<(String, u32)>> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn read_file(&mut self, resource: &files::Resource, _: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
             self.reads += 1;
             self.files.get(&resource.path).cloned().ok_or_else(|| files::FileError { name: "EntryNotFound (FileSystemError)".into(), message: resource.path.clone(), operation: None })
         }
         fn write_file(&mut self, _: &files::Resource, _: &[u8], _: bool, _: bool) -> files::Result<()> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn mkdir(&mut self, _: &files::Resource) -> files::Result<()> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn delete(&mut self, _: &files::Resource, _: bool, _: bool) -> files::Result<()> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn rename(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
         fn copy(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
-            unreachable!()
+            Err(files::plain_error("not used"))
         }
     }
 
