@@ -151,6 +151,9 @@ impl Workbench {
                 if line.starts_with(HANDSHAKE_PREFIX) {
                     handshake_done = true;
                     let _ = workbench.update_in(cx, |workbench, window, cx| {
+                        if !workbench.is_current_host(start) {
+                            return;
+                        }
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
                         workbench.resolve_remote_authority(window, cx);

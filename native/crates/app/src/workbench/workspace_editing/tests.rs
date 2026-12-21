@@ -55,7 +55,7 @@ fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContex
     add_b(cx);
     assert_eq!(locations(), [location("a"), location("b")]);
 
-    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
+    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx).detach());
     drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx)));
     assert!(locations().is_empty(), "a new host has not asked");
     std::fs::remove_dir_all(dir).unwrap();

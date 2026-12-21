@@ -113,7 +113,7 @@ fn the_exit_of_a_stopped_host_leaves_an_extension_development_window_open(cx: &m
     let start = workbench.update(vcx, |workbench, cx| {
         workbench.extension_development = true;
         let start = workbench.extension_host_started(cx);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(cx).detach();
         start
     });
     workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
@@ -130,7 +130,7 @@ fn a_host_stopped_during_its_activations_is_not_started(cx: &mut TestAppContext)
     workbench.update(vcx, |workbench, cx| {
         let start = workbench.extension_host_started(cx);
         workbench.extension_host_activated(start, cx);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(cx).detach();
     });
     vcx.run_until_parked();
     assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the stopped host counts as started");

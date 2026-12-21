@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
-use super::lifecycle::ShutdownReason;
+use super::lifecycle::{HostSession, ShutdownReason};
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
@@ -105,12 +105,12 @@ impl Workbench {
     /// The window's extension host session ends once the workbench is released (its window closed); `ended` answers
     /// when the session thread is done with the window's storage.
     pub fn watch_session_end(&mut self, closed: Arc<AtomicBool>, waker: Waker, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
+        self.lifecycle.session = Some(HostSession { closed: closed.clone(), waker: waker.clone(), ended });
         cx.on_release(move |_, _| {
             closed.store(true, Ordering::Relaxed);
             waker.wake();
         })
         .detach();
-        self.lifecycle.session_ended = Some(ended);
     }
 
     /// `reload` and opening a workspace in this window: after the shutdown vetoes this window closes, and once its
@@ -138,7 +138,7 @@ impl Workbench {
         // shutdown's continuation holds, so a vetoed shutdown leaves nothing behind for the next one.
         let remote_authority = if reason == ShutdownReason::Reload { self.remote.authority.clone() } else { config.remote_authority.clone() };
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
-            let ended = workbench.lifecycle.session_ended.take();
+            let ended = workbench.lifecycle.session.take().map(|session| session.ended);
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
             // A reload keeps the window's command line profile, or its transient one; another folder in this window
             // resolves its own.

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use futures::future::{Shared, select};
+use futures::future::{Shared, join_all, select};
 use futures::FutureExt;
 use gpui::{App, AppContext, Context, Global, Task};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 
 /// extensionHostProtocol.ts `extensionHostTerminationBudgetMs`.
-const TERMINATION_BUDGET: Duration = Duration::from_secs(5);
+pub(super) const TERMINATION_BUDGET: Duration = Duration::from_secs(5);
 
 /// A ticket is unique across hosts, even if they reuse the same call id. Only the first ticket
 /// has no sender: it has already been granted. A waiter can leave without disturbing the order.
@@ -125,7 +125,7 @@ impl Workbench {
     }
 
     /// `MainThreadExtensionLocks._drain`: stop granting immediately. Only a host holding a lock
-    /// needs time to cancel its tasks. All shutdown callers share one deadline and one host call.
+    /// needs time to cancel its tasks. All shutdown callers share one deadline and one call per host.
     pub(super) fn drain_extension_locks(&mut self, cx: &mut Context<Self>) -> Shared<Task<()>> {
         let locks = &mut self.extension_locks;
         if let Some(drained) = &locks.drained {
@@ -135,10 +135,10 @@ impl Workbench {
         let task = if locks.requests.is_empty() {
             Task::ready(())
         } else {
-            let reply = self.host.call("ExtHostExtensionService", "$drainExtensionLocks", Vec::new());
+            let replies = std::iter::once(&self.host).chain(self.remote.local_host.iter()).map(|host| host.call("ExtHostExtensionService", "$drainExtensionLocks", Vec::new())).collect::<Vec<_>>();
             let timeout = cx.background_executor().timer(TERMINATION_BUDGET);
             cx.background_spawn(async move {
-                let _ = select(reply, timeout).await;
+                let _ = select(join_all(replies), timeout).await;
             })
         };
         let drained = task.shared();

@@ -395,7 +395,8 @@ pub struct Workbench {
     extension_locks: extension_locks::ExtensionLocks,
     /// The start of the host `stop_extension_host` last stopped, whose exit is expected.
     pub(crate) extension_host_stopped: Option<u32>,
-    /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
+    extension_hosts_stopping: bool,
+    /// How `open_window` runs the local host, including in a remote window; `None` in a workbench a test builds.
     pub(crate) host_launch: Option<crate::extension_host_start::HostLaunch>,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
     pub proposed_api: exthost::proposed_api::ProposedApi,
@@ -882,6 +883,7 @@ impl Workbench {
             extension_host_starts: 0,
             extension_locks: Default::default(),
             extension_host_stopped: None,
+            extension_hosts_stopping: false,
             host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),

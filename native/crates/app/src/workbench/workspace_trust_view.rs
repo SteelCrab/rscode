@@ -271,9 +271,9 @@ impl Workbench {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
-        // The remote host started without the server's extensions Restricted Mode turns off (extension_host_start.rs
-        // `start`), which the delta below, made of this machine's extensions, does not hold: it restarts with them.
-        if trusted && self.remote.local_host.is_some() {
+        // The remote host started without the server's extensions Restricted Mode turns off. Restart both hosts
+        // (extension_host_restart.rs) because the local delta below only holds this machine's extensions.
+        if trusted && (self.remote.local_host.is_some() || self.remote.connection.is_some()) {
             self.configuration_changed(&change, before, cx);
             self.restart_extension_host(
                 &crate::nls::localize_key(
@@ -306,6 +306,9 @@ impl Workbench {
         self.schedule_unsupported_settings_markers(cx);
         if trusted {
             self.host.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
+            if let Some(local) = &self.remote.local_host {
+                local.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
+            }
         }
         cx.notify();
     }
