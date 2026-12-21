@@ -403,7 +403,19 @@ fn should_include(key: &str, scope: Option<Scope>, restricted: bool, registered:
 pub fn compare(from: Option<&ConfigurationModel>, to: Option<&ConfigurationModel>) -> Change {
     let from_raw = from.map(ConfigurationModel::raw_configuration);
     let to_raw = to.map(ConfigurationModel::raw_configuration);
-    let (added, removed, updated) = compare_contents(to_raw.as_ref().map(|m| (&m.keys, &m.contents)), from_raw.as_ref().map(|m| (&m.keys, &m.contents)));
+    compare_models(from, to, from_raw.as_ref(), to_raw.as_ref())
+}
+
+/// A scope change can reparse a file without changing its raw text. Report changes to the filtered keys
+/// and language overrides, so consumers are notified when a setting moves between user layers.
+pub(crate) fn compare_filtered(from: &ConfigurationModel, to: &ConfigurationModel) -> Change {
+    let mut change = compare_models(Some(from), Some(to), Some(from), Some(to));
+    change.overrides.retain(|(_, keys)| !keys.is_empty());
+    change
+}
+
+fn compare_models(from: Option<&ConfigurationModel>, to: Option<&ConfigurationModel>, from_contents: Option<&ConfigurationModel>, to_contents: Option<&ConfigurationModel>) -> Change {
+    let (added, removed, updated) = compare_contents(to_contents.map(|m| (&m.keys, &m.contents)), from_contents.map(|m| (&m.keys, &m.contents)));
     let mut overrides = Vec::new();
     let from_identifiers = from.map(ConfigurationModel::all_override_identifiers).unwrap_or_default();
     let to_identifiers = to.map(ConfigurationModel::all_override_identifiers).unwrap_or_default();

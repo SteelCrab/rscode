@@ -13,7 +13,7 @@ use crate::indentation::{creation_options, model_indentation};
 use crate::json::{self, ParseOptions, Segment};
 use crate::json_edit::{FormattingOptions, set_property};
 use crate::policy::{PolicyValues, policy_model};
-use crate::model::{Change, ConfigurationModel, ParseFilter, compare, is_override_key, key_from_override_identifiers, merge_changes, parse_content, parse_raw, to_values_tree};
+use crate::model::{Change, ConfigurationModel, ParseFilter, compare, compare_filtered, is_override_key, key_from_override_identifiers, merge_changes, parse_content, parse_raw, to_values_tree};
 use crate::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, LOCAL_MACHINE_PROFILE_SCOPES, LOCAL_MACHINE_SCOPES, PROFILE_SCOPES, REMOTE_MACHINE_SCOPES, Registry, Scope, WORKSPACE_SCOPES};
 use crate::workspace::Workspace;
 
@@ -147,7 +147,7 @@ impl Settings {
 
     /// `onDefaultConfigurationChanged` after extensions were added or removed: the defaults of the new registry.
     pub fn set_registry(&mut self, registry: Registry) -> Change {
-        let user_values = self.remote.is_some().then(|| self.user_layer_values());
+        let user_layers = self.remote.is_some().then(|| (self.configuration.application.clone(), self.configuration.local_user.clone(), self.configuration.remote_user.clone()));
         let defaults = registry.default_model();
         let default_context_keys = registry.cached_context_keys();
         let change = compare(Some(&self.configuration.defaults), Some(&defaults));
@@ -165,14 +165,19 @@ impl Settings {
         if self.layout.is_some() {
             changes.push(self.reload_layout_settings());
         }
-        // A remote window reparses both user layers against the scopes the registry now knows. Their raw text is
-        // unchanged, so the change names the keys whose value moved.
-        if let Some(before) = user_values {
-            let local = self.load_user();
-            self.configuration.compare_and_update_local_user(local);
-            let remote = self.load_remote_user();
-            self.configuration.compare_and_update_remote_user(remote);
-            changes.push(Change { keys: self.moved_user_keys(&before), overrides: Vec::new() });
+        // Reparse against the newly registered scopes. A raw comparison cannot describe keys
+        // and language overrides that were filtered in or out without a file edit.
+        if let Some((application, local, remote)) = user_layers {
+            if self.user_files.default_settings.is_none() {
+                self.configuration.local_user = self.load_user();
+            }
+            self.configuration.remote_user = self.load_remote_user();
+            changes.extend([
+                compare_filtered(&application, &self.configuration.application),
+                compare_filtered(&local, &self.configuration.local_user),
+                compare_filtered(&remote, &self.configuration.remote_user),
+            ]);
+            self.configuration.layers_changed();
         }
         merge_changes(&changes)
     }
@@ -180,39 +185,24 @@ impl Settings {
     /// `getLocalUserConfigurationScopes(profile, hasRemote)` of a remote window: the local user settings lose the
     /// machine scoped settings, which the server's file holds.
     pub fn set_remote(&mut self) -> Change {
-        let before = self.user_layer_values();
         self.remote.get_or_insert_with(String::new);
         let local = self.load_user();
-        self.configuration.compare_and_update_local_user(local);
-        Change { keys: self.moved_user_keys(&before), overrides: Vec::new() }
+        let change = compare_filtered(&self.configuration.local_user, &local);
+        self.configuration.local_user = local;
+        self.configuration.layers_changed();
+        change
     }
 
     /// `RemoteUserConfiguration` of a remote window: the server's machine settings, `content` its settings.json.
     pub fn set_remote_user_settings(&mut self, content: String) -> Change {
+        let local_change = if self.remote.is_none() { self.set_remote() } else { Change::default() };
         self.remote = Some(content);
         let remote = self.load_remote_user();
-        self.configuration.compare_and_update_remote_user(remote)
+        merge_changes(&[local_change, self.configuration.compare_and_update_remote_user(remote)])
     }
 
     pub fn is_remote(&self) -> bool {
         self.remote.is_some()
-    }
-
-    /// The value of each key the user layers set.
-    fn user_layer_values(&self) -> Vec<(String, Option<Value>)> {
-        let configuration = &self.configuration;
-        let mut keys: Vec<&String> = configuration.application.keys.iter().chain(&configuration.local_user.keys).chain(&configuration.remote_user.keys).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        keys.into_iter().map(|key| (key.clone(), self.get_value(Some(key), &Overrides::default()))).collect()
-    }
-
-    /// The keys of `before` whose value moved, and the keys the user layers set now and did not before.
-    fn moved_user_keys(&self, before: &[(String, Option<Value>)]) -> Vec<String> {
-        let now = self.user_layer_values();
-        let moved = before.iter().filter(|(key, value)| self.get_value(Some(key), &Overrides::default()) != *value).map(|(key, _)| key.clone());
-        let added = now.into_iter().filter(|(key, _)| !before.iter().any(|(was, _)| was == key)).map(|(key, _)| key);
-        moved.chain(added).collect()
     }
 
     /// `PolicyConfiguration.onDidChangePolicies`: the policy service's values, applied to the settings that
@@ -446,6 +436,11 @@ impl Settings {
         }
         if value.is_some() {
             targets = vec![targets.first().copied().unwrap_or(Target::User)];
+        }
+        // A derived reset can address several files. Reject an unsupported remote write before
+        // removing values from the writable workspace or local user settings.
+        if targets.iter().any(|target| self.writes_remote(key, *target)) {
+            return Err(REMOTE_WRITE_ERROR.into());
         }
         let value = match targets[..] {
             [Target::User | Target::UserLocal] if value.cloned() == inspected.default_value => None,

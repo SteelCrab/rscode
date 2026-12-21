@@ -134,6 +134,25 @@ fn registering_a_machine_setting_drops_the_local_value_and_names_it() {
 }
 
 #[test]
+fn reparsing_scopes_reports_language_override_changes() {
+    let mut fixture = Fixture::new("registry-language", &json!({ "[rust]": { LATE: "local" } }), false, Some("language-overridable"));
+    fixture.settings.set_remote();
+    let overrides = Overrides { resource: None, override_identifier: Some("rust") };
+    assert_eq!(fixture.settings.get_value(Some(LATE), &overrides), Some(json!("local")));
+    let change = fixture.settings.set_registry(registry(Some("machine")));
+    assert!(change.overrides.iter().any(|(language, keys)| language == "rust" && keys.iter().any(|key| key == LATE)), "{change:?}");
+    assert_eq!(fixture.settings.get_value(Some(LATE), &overrides), Some(json!("default")));
+}
+
+#[test]
+fn applying_remote_settings_also_filters_local_machine_settings() {
+    let mut fixture = Fixture::new("remote-initial", &json!({ MACHINE: "client" }), false, None);
+    fixture.settings.set_remote_user_settings("{}".to_owned());
+    assert_eq!(fixture.value(MACHINE), Some(json!("default")));
+    assert_eq!(fixture.settings.configuration.inspect(MACHINE, &Overrides::default()).user_local.value, None);
+}
+
+#[test]
 fn a_machine_setting_written_to_user_in_a_remote_window_errs_and_leaves_the_file() {
     let mut fixture = Fixture::new("write-machine", &json!({ WINDOW: "local" }), false, None);
     fixture.settings.set_remote();
@@ -163,6 +182,20 @@ fn a_setting_with_a_remote_value_is_not_written_locally() {
     assert_eq!(fixture.settings.update_value_derived(WINDOW, Some(&json!("written"))), Err(REMOTE_WRITE_ERROR.to_owned()));
     assert_eq!(fixture.settings.update_value(WINDOW, Some(&json!("written")), Target::User, None, &[]), Err(REMOTE_WRITE_ERROR.to_owned()));
     assert_eq!(std::fs::read(fixture.local_file()).unwrap(), before);
+}
+
+#[test]
+fn a_reset_with_an_unsupported_remote_target_leaves_the_workspace_file() {
+    let mut fixture = Fixture::new("reset-remote", &json!({ WINDOW: "local" }), false, None);
+    let workspace = fixture.root.join("project.code-workspace");
+    let before = json!({ "folders": [], "settings": { WINDOW: "workspace" } }).to_string();
+    write(&workspace, &before);
+    fixture.settings.set_workspace(crate::workspace::Workspace::from_file(workspace.clone()));
+    fixture.settings.set_remote_user_settings(json!({ WINDOW: "remote" }).to_string());
+    assert_eq!(fixture.value(WINDOW), Some(json!("workspace")));
+    assert_eq!(fixture.settings.update_value_derived(WINDOW, None), Err(REMOTE_WRITE_ERROR.to_owned()));
+    assert!(matches!(std::fs::read_to_string(workspace), Ok(content) if content == before));
+    assert_eq!(fixture.value(WINDOW), Some(json!("workspace")));
 }
 
 #[test]
