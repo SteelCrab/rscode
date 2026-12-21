@@ -322,29 +322,29 @@ mod tests {
             Some(0)
         }
         fn stat(&mut self, _: &files::Resource) -> files::Result<files::Stat> {
-            unimplemented!()
+            unreachable!()
         }
         fn read_dir(&mut self, _: &files::Resource) -> files::Result<Vec<(String, u32)>> {
-            unimplemented!()
+            unreachable!()
         }
         fn read_file(&mut self, resource: &files::Resource, _: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
             self.reads += 1;
             self.files.get(&resource.path).cloned().ok_or_else(|| files::FileError { name: "EntryNotFound (FileSystemError)".into(), message: resource.path.clone(), operation: None })
         }
         fn write_file(&mut self, _: &files::Resource, _: &[u8], _: bool, _: bool) -> files::Result<()> {
-            unimplemented!()
+            unreachable!()
         }
         fn mkdir(&mut self, _: &files::Resource) -> files::Result<()> {
-            unimplemented!()
+            unreachable!()
         }
         fn delete(&mut self, _: &files::Resource, _: bool, _: bool) -> files::Result<()> {
-            unimplemented!()
+            unreachable!()
         }
         fn rename(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
-            unimplemented!()
+            unreachable!()
         }
         fn copy(&mut self, _: &files::Resource, _: &files::Resource, _: bool) -> files::Result<()> {
-            unimplemented!()
+            unreachable!()
         }
     }
 
