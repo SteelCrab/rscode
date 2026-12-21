@@ -171,3 +171,16 @@ fn a_local_window_writes_machine_settings_to_the_local_file() {
     fixture.settings.update_value(MACHINE, Some(&json!("written")), Target::User, None, &[]).unwrap();
     assert_eq!(fixture.value(MACHINE), Some(json!("written")));
 }
+
+#[test]
+fn removing_a_setting_with_a_remote_value_preserves_workspace_on_error() {
+    let mut fixture = Fixture::new("write-remote-workspace", &json!({}), false, None);
+    let workspace_file = fixture.root.join("project.code-workspace");
+    write(&workspace_file, &json!({ "folders": [], "settings": { WINDOW: "workspace" } }).to_string());
+    fixture.settings.set_workspace(crate::workspace::Workspace::from_file(workspace_file.clone()));
+    fixture.settings.set_remote();
+    fixture.settings.set_remote_user_settings(json!({ WINDOW: "remote" }).to_string());
+    let before = std::fs::read(&workspace_file).unwrap();
+    assert_eq!(fixture.settings.update_value_derived(WINDOW, None), Err(REMOTE_WRITE_ERROR.to_owned()));
+    assert_eq!(std::fs::read(workspace_file).unwrap(), before, "a failed reset must not remove the workspace value");
+}

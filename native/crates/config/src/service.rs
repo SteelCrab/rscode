@@ -447,6 +447,10 @@ impl Settings {
         if value.is_some() {
             targets = vec![targets.first().copied().unwrap_or(Target::User)];
         }
+        // A reset can target several layers. Reject an unsupported remote write before editing any local file.
+        if targets.iter().any(|&target| self.writes_remote(key, target)) {
+            return Err(REMOTE_WRITE_ERROR.into());
+        }
         let value = match targets[..] {
             [Target::User | Target::UserLocal] if value.cloned() == inspected.default_value => None,
             _ => value,
