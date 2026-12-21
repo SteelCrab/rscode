@@ -504,7 +504,7 @@ fn a_stopped_hosts_label_formatters_go_with_it(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         workbench.remote.state = ConnectionState::Disconnected;
         drop(workbench.register_label_formatter(&[json!(1), formatter("SSH: old host")], cx));
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(cx).detach();
     });
     assert_eq!(status_text(&workbench, cx).unwrap().0, "$(alert) Disconnected from ssh-remote+test");
     workbench.update(cx, |workbench, cx| drop(workbench.register_label_formatter(&[json!(1), formatter("SSH: new host")], cx)));

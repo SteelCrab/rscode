@@ -61,13 +61,12 @@ fn trusting_the_window_starts_the_extensions_it_enables_without_a_reload(cx: &mu
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A remote window's host started without the server's extensions Restricted Mode turns off; trusting restarts it
-/// with them, and does not send it this machine's extensions.
+/// Granting trust enables extensions in both hosts. Stop both because their registrations are shared.
 #[gpui::test]
-fn trusting_a_remote_window_restarts_its_remote_host(cx: &mut TestAppContext) {
+fn trusting_a_remote_window_restarts_both_hosts(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let (local_sender, _local) = std::sync::mpsc::channel();
+    let (local_sender, local) = std::sync::mpsc::channel();
     let (remote_sender, remote) = std::sync::mpsc::channel();
     let untrusting = ScannedExtension { id: "port.untrusting".into(), location: PathBuf::from("/extensions/untrusting"), description: json!({ "main": "./extension.js" }).into() };
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -77,14 +76,33 @@ fn trusting_a_remote_window_restarts_its_remote_host(cx: &mut TestAppContext) {
         workbench.remote.authority = Some("ssh-remote+test".into());
         let local_host = std::mem::replace(&mut workbench.host, HostSync::new(remote_sender));
         workbench.remote.local_host = Some(local_host);
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
         workbench
     });
-    workbench.update_in(cx, |workbench, window, cx| workbench.set_workspace_trust(true, window, cx));
+    let register = |id: &str| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!(id)] };
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(matches!(workbench.handle_host_request_of(1, register("local.command"), window, cx), Outcome::Ready(Ok(_))));
+        assert!(matches!(workbench.handle_host_request_of(2, register("remote.command"), window, cx), Outcome::Ready(Ok(_))));
+        assert!(workbench.commands.get("local.command").is_some());
+        assert!(workbench.commands.get("remote.command").is_some());
+        workbench.set_workspace_trust(true, window, cx);
+    });
     cx.run_until_parked();
     let sent: Vec<_> = remote.try_iter().collect();
     assert!(sent.iter().all(|message| message.extensions.is_none()), "no delta of this machine's extensions");
     let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
     assert!(methods.contains(&"stopExtensionHost"), "{methods:?}");
+    assert!(local.try_iter().any(|message| message.method == "stopExtensionHost"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.commands.get("local.command").is_none());
+        assert!(workbench.commands.get("remote.command").is_none());
+        assert!(workbench.remote.local_host.is_none());
+        for start in [1, 2] {
+            assert!(matches!(workbench.handle_host_request_of(start, register("stale.command"), window, cx), Outcome::Ready(Err(_))));
+        }
+        assert!(workbench.commands.get("stale.command").is_none());
+    });
 }
 
 /// A window on `folder` with workspace trust on and one stored entry, the shared storage and what the host is sent.

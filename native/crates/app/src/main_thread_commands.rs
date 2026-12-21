@@ -32,7 +32,12 @@ impl Workbench {
             self.remote.local_host = Some(local);
             return outcome;
         }
-        self.handle_host_request(request, window, cx)
+        // Calls queued by either stopped host must not register state or edit the replacement host's documents.
+        if self.is_current_host(start) {
+            self.handle_host_request(request, window, cx)
+        } else {
+            Outcome::Ready(Err(serialized_error("Canceled")))
+        }
     }
 
     /// Answers one host request, forwarded or blocking; the reply goes back to the host once the outcome is ready.

@@ -30,7 +30,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 
 - The latest release includes macOS, Linux and Windows on x64 and arm64. Windows offers a per-user installer and a portable zip. See `README.md` for packaging and system requirements.
 - Extensions come from Open VSX; more VS Code galleries can be added as stores.
-- Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels.
+- Left out on purpose: AI features, Microsoft services, telemetry, remote modes other than Remote-SSH, and tunnels.
 - 7233 of 7739 detected UI sites check the display language pack.
 - Use `README.md` for coverage and the release notes for benchmark figures.
 - Required legal line: "Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft."
@@ -44,7 +44,7 @@ Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App 
 
 - The page follows poo's landing page (the owner's choice): the icon, the tagline with a summary, the downloads, the screenshot on a Mac desktop with a benchmark panel (ready and peak memory), and three paragraphs from the README; the rest of the evidence below lives in the README.
 - The benchmark in the [RSCode 1.151.0.1 release notes](https://github.com/rokartur/rscode/releases/tag/v1.151.0.1) compares RSCode, VS Code 1.151.0 and Zed 1.32.0 opening the VS Code 1.151.0 source tree. It reports the median of five runs.
-- Coverage: 412 of 442 covered parts match upstream 1:1, 156 left out on purpose, in `README.md` under "Coverage".
+- Coverage: 412 of 446 covered parts match upstream 1:1, 152 left out on purpose, in `README.md` under "Coverage".
 - The cost estimate in `README.md` covers 2,027 sessions and totals $10,726.
 - Screenshot of the app: `port/assets/screenshot.png` (Dark 2026) and `port/assets/screenshot-light.png` (Light 2026), 1600 x 1200, taken together with `port/tools/ui/ui-pair` (`ONLY=port`, the VS Code 1.150.0 source open on `src/vs/editor/common/core/range.ts`).
 - No testimonials, user counts or press exist. None may be invented.

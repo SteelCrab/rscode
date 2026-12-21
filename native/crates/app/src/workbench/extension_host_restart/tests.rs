@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use exthost::proposed_api::{Environment, ProposedApi};
 use exthost::scan::{ScannedExtension, scan_extension};
+use futures::FutureExt;
 use gpui::TestAppContext;
 use serde_json::json;
 
@@ -84,6 +85,70 @@ fn restart_silent_host(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::Visua
     host_opened.recv_timeout(Duration::from_secs(10)).expect("the restart starts a host")
 }
 
+/// abstractExtensionService.ts `stopAllInReverse`: the resolver stays running until the remote session ends,
+/// and both sessions must terminate before the next start.
+#[gpui::test]
+fn a_remote_restart_stops_the_remote_session_before_the_local_resolver(cx: &mut TestAppContext) {
+    let (workbench, cx, _host_opened, _dir) = silent_host_window(cx, "remote-stop");
+    let (local_sender, local) = std::sync::mpsc::channel();
+    let (remote_sender, remote) = std::sync::mpsc::channel();
+    let (local_done, local_ended) = futures::channel::oneshot::channel();
+    let (remote_done, remote_ended) = futures::channel::oneshot::channel();
+    let session = |ended| super::super::lifecycle::HostSession {
+        closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        waker: exthost::Inbox::default().waker(),
+        ended,
+    };
+    let stopped = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.remote.authority = Some("ssh-remote+test".into());
+        workbench.remote.local_host = Some(HostSync::new(local_sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.remote.local_session = Some(session(local_ended));
+        workbench.host = HostSync::new(remote_sender);
+        workbench.lifecycle.session = Some(session(remote_ended));
+        workbench.extension_host_starts = 2;
+        workbench.stop_extension_hosts("restart", window, cx)
+    });
+    cx.run_until_parked();
+    assert!(remote.try_iter().any(|message| message.method == "stopExtensionHost"));
+    assert!(!local.try_iter().any(|message| message.method == "stopExtensionHost"));
+    assert!(remote_done.send(()).is_ok());
+    cx.run_until_parked();
+    assert!(local.try_iter().any(|message| message.method == "stopExtensionHost"));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extension_hosts_stopping));
+    assert!(local_done.send(()).is_ok());
+    cx.run_until_parked();
+    assert_eq!(stopped.now_or_never(), Some(true));
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.extension_hosts_stopping));
+}
+
+/// After the shared registrations are disposed, start a new local process with the remote authority before
+/// establishing the remote host so that its resolver and UI extensions can register again.
+#[gpui::test]
+fn a_remote_restart_starts_the_local_host_again(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "remote-start");
+    let (local_sender, local) = std::sync::mpsc::channel();
+    let (remote_sender, remote) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        workbench.remote.authority = Some("ssh-remote+test".into());
+        workbench.remote.local_host = Some(HostSync::new(local_sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.remote.resolve_started = true;
+        workbench.host = HostSync::new(remote_sender);
+        workbench.extension_host_starts = 2;
+    });
+    let (init, peer) = restart_silent_host(&workbench, cx, &host_opened);
+    assert!(remote.try_iter().any(|message| message.method == "stopExtensionHost"));
+    assert!(local.try_iter().any(|message| message.method == "stopExtensionHost"));
+    assert_eq!(init["remote"]["authority"], json!("ssh-remote+test"));
+    assert_eq!(init["remote"]["isRemote"], json!(false));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 3);
+    drop(peer);
+    if dir.exists() {
+        assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+}
+
 /// abstractExtensionService.ts `_startExtensionHostsIfNecessary`: a restarted host starts as the window's first one,
 /// with the window's user data folder (main.rs `--user-data-dir`), not one derived again from the settings path.
 #[gpui::test]
@@ -132,7 +197,7 @@ fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mu
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1, "the restart starts a host");
     // The session thread sends its failure line, then ends: once it has, the status loop has the line.
-    let mut ended = workbench.update(cx, |workbench, _| workbench.lifecycle.session_ended.take()).expect("the host's session is watched");
+    let mut ended = workbench.update(cx, |workbench, _| workbench.lifecycle.session.take().map(|session| session.ended)).expect("the host's session is watched");
     let deadline = Instant::now() + Duration::from_secs(10);
     let ended = loop {
         match ended.try_recv() {
@@ -160,7 +225,7 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
         workbench.language_features.register("$registerHoverProvider", vec![json!(1), json!("*")]);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(cx).detach();
     });
     workbench.read_with(cx, |workbench, _| {
         assert!(workbench.language_features.registration(1).is_none(), "the host's provider goes");

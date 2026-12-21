@@ -562,8 +562,34 @@ impl Workbench {
     /// webviewElement.ts `on(...)` handlers, with mainThreadWebviews.ts forwarding to the extension host.
     pub(super) fn handle_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(read) = event.read {
+            if read.resource.scheme == remote::fs::SCHEME {
+                if !self.remote.authority.as_ref().is_some_and(|authority| authority.eq_ignore_ascii_case(&read.resource.authority)) {
+                    return (read.respond)(Err(webview::ResourceReadError::AccessDenied));
+                }
+                let fs = match self.remote.fs_slot.lock() {
+                    Ok(slot) => slot.clone(),
+                    Err(_) => return (read.respond)(Err(webview::ResourceReadError::Failed)),
+                };
+                let mut fs = match fs {
+                    Some(fs) => fs,
+                    None => return (read.respond)(Err(webview::ResourceReadError::AccessDenied)),
+                };
+                let load = cx.background_executor().spawn(async move {
+                    match fs.read_contained_file(read.resource, &read.remote_roots) {
+                        Ok(bytes) => Ok(bytes),
+                        Err(error) if files::provider_code(&error) == files::NO_PERMISSIONS => Err(webview::ResourceReadError::AccessDenied),
+                        Err(_) => Err(webview::ResourceReadError::Failed),
+                    }
+                });
+                return cx.spawn(async move |_, _| (read.respond)(load.await)).detach();
+            }
             let bytes = self.host.read_file(read.resource);
-            return cx.spawn(async move |_, _| (read.respond)(bytes.await.ok().and_then(Result::ok))).detach();
+            return cx.spawn(async move |_, _| {
+                (read.respond)(match bytes.await {
+                    Ok(Ok(bytes)) => Ok(bytes),
+                    Ok(Err(_)) | Err(_) => Err(webview::ResourceReadError::Failed),
+                })
+            }).detach();
         }
         // A panel's view may be an element (macOS), which GPUI already gave its keys; the other webviews never are.
         if event.channel == "did-keydown" && self.webview_panel_mut(&event.id).is_none() {
@@ -1332,20 +1358,25 @@ mod tests {
         std::fs::write(dir.join("a.css"), "body {}").unwrap();
         // With no extension host the file service's reads run on the disk.
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        let read = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let read = |resource: files::Resource, remote_roots: Vec<files::Resource>, cx: &mut gpui::VisualTestContext| {
             let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
             let respond = Box::new({
                 let answer = answer.clone();
-                move |bytes: Option<Vec<u8>>| *answer.borrow_mut() = Some(bytes)
+                move |bytes: Result<Vec<u8>, webview::ResourceReadError>| *answer.borrow_mut() = Some(bytes)
             });
-            let read = crate::webview::ResourceRead { resource: files::Resource::file(dir.join(name).to_string_lossy()), respond };
+            let read = crate::webview::ResourceRead { resource, remote_roots, respond };
             let events = workbench.update_in(cx, |workbench, window, cx| workbench.webview_events(window, cx));
             events.unbounded_send(WebviewEvent { id: "h1".into(), channel: "load-resource".into(), data: Value::Null, read: Some(read) }).unwrap();
             cx.run_until_parked();
             answer.take()
         };
-        assert_eq!(read("a.css", cx), Some(Some(b"body {}".to_vec())));
-        assert_eq!(read("missing.css", cx), Some(None), "a failed read answers, so the load gets its 404");
+        assert_eq!(read(files::Resource::file(dir.join("a.css").to_string_lossy()), Vec::new(), cx), Some(Ok(b"body {}".to_vec())));
+        assert_eq!(read(files::Resource::file(dir.join("missing.css").to_string_lossy()), Vec::new(), cx), Some(Err(webview::ResourceReadError::Failed)), "a failed read answers, so the load gets its 404");
+        workbench.update(cx, |workbench, _| workbench.remote.authority = Some("ssh-remote+current".into()));
+        for authority in ["ssh-remote+other", "ssh-remote+current"] {
+            let root = files::Resource { scheme: remote::fs::SCHEME.into(), authority: authority.into(), path: "/extension".into(), query: String::new() };
+            assert_eq!(read(root.join("script.js"), vec![root], cx), Some(Err(webview::ResourceReadError::AccessDenied)), "a different or disconnected remote cannot serve webview resources");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

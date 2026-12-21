@@ -2,6 +2,9 @@
 //! (`window.confirmBeforeClose`) and the native working copy backup tracker (workingCopyBackupTracker.ts: auto save,
 //! then the "Do you want to save" confirm), the Quit menu's `confirmBeforeQuit` (menubar.ts), then the shutdown.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
 use serde_json::{Value, json};
@@ -32,12 +35,33 @@ pub struct Lifecycle {
     /// The window passed its vetoes and closes now.
     pub(super) window_closed: bool,
     pub(super) backups: super::backup_tracker::BackupTracker,
-    /// Answers once the window's extension host session let go of its storage (host.rs).
-    pub(super) session_ended: Option<oneshot::Receiver<()>>,
+    /// The current extension host's session (host.rs).
+    pub(super) session: Option<HostSession>,
     /// The title, document edited state and represented file last set on the window.
     pub(super) title: String,
     pub(super) document_edited: bool,
     pub(super) represented_filename: Option<std::path::PathBuf>,
+}
+
+/// A session that must let go of its storage when the host stops or the window closes.
+pub(super) struct HostSession {
+    pub closed: Arc<AtomicBool>,
+    pub waker: exthost::Waker,
+    pub ended: oneshot::Receiver<()>,
+}
+
+impl HostSession {
+    /// `MessageType.Terminate` gives extensions up to five seconds to deactivate. Wake the session to
+    /// close it if it has not exited by then.
+    pub(super) async fn wait_for_stop(self, executor: &gpui::BackgroundExecutor) {
+        match futures::future::select(self.ended, executor.timer(super::extension_locks::TERMINATION_BUDGET)).await {
+            futures::future::Either::Left(_) => {}
+            futures::future::Either::Right(_) => {
+                self.closed.store(true, Ordering::Relaxed);
+                self.waker.wake();
+            }
+        }
+    }
 }
 
 /// `ConfirmResult` of `showSaveConfirm`.

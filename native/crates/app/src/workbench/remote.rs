@@ -44,8 +44,8 @@ pub(crate) struct Remote {
     /// environmentService.ts `remoteAuthority`.
     pub authority: Option<String>,
     pub state: ConnectionState,
-    /// abstractExtensionService.ts `_resolveAuthorityInitial` runs once: started by the first host handshake.
-    resolve_started: bool,
+    /// abstractExtensionService.ts `_resolveAuthorityInitial`: started by the local host's handshake.
+    pub(super) resolve_started: bool,
     /// mainThreadLabelService.ts: the formatters extensions registered, by handle.
     formatters: Vec<(u64, Value)>,
     /// labelService.ts `formatters` as the service starts: the profile's cached ones (`storedFormatters`).
@@ -61,6 +61,8 @@ pub(crate) struct Remote {
     pub local_host: Option<crate::host_sync::HostSync>,
     /// The start number of that local host, whose requests `handle_host_request_of` answers with `local_host`.
     pub local_host_start: Option<u32>,
+    /// The local session while the remote one is the window's. It keeps the resolver's tunnel alive.
+    pub(super) local_session: Option<super::lifecycle::HostSession>,
     /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
     watcher: Option<Arc<remote::fs::RemoteWatcher>>,
     /// tunnelService.ts: the window's forwarded ports, shared with its sessions (`$asExternalUri`).
@@ -335,15 +337,26 @@ impl Workbench {
     }
 
     /// nativeExtensionService.ts `_resolveExtensions` of a remote window, once the local host runs: resolve with
-    /// retries, then the connection, which P0 does not have.
-    /// The first host handshake while the window is `Initializing` resolves, whichever start it is.
+    /// retries, then connect. On a restart the new local host resolves the authority again for the existing connection.
     pub(crate) fn resolve_remote_authority(&mut self, window: &Window, cx: &Context<Self>) {
-        let Some(authority) = self.remote.authority.clone().filter(|_| !self.remote.resolve_started && self.remote.state == ConnectionState::Initializing) else { return };
+        let Some(authority) = self.remote.authority.clone().filter(|_| !self.remote.resolve_started && self.remote.local_host.is_none()) else { return };
         self.remote.resolve_started = true;
+        let start = self.extension_host_starts;
+        // A direct connection already has the address the user approved on its first resolve.
+        let direct = self.remote.connection.as_ref().filter(|_| !authority.contains('+')).map(|connection| connection.management.address.current());
         cx.spawn_in(window, async move |this, cx| {
-            let attempt_cx = cx.clone();
-            let result = remote_authority::resolve_initial(|attempt| resolve_with_logging(this.clone(), attempt_cx.clone(), authority.clone(), attempt)).await;
-            let _ = this.update_in(cx, |workbench, window, cx| workbench.remote_authority_resolved(result, window, cx));
+            let result = match direct {
+                Some(address) => Ok(ResolvedAuthority { authority: authority.clone(), connect_to: ConnectTo::WebSocket { host: address.host, port: address.port }, connection_token: address.connection_token }),
+                None => {
+                    let attempt_cx = cx.clone();
+                    remote_authority::resolve_initial(|attempt| resolve_with_logging(this.clone(), attempt_cx.clone(), authority.clone(), start, attempt)).await
+                }
+            };
+            let _ = this.update_in(cx, |workbench, window, cx| {
+                if workbench.is_current_host(start) {
+                    workbench.remote_authority_resolved(result, window, cx);
+                }
+            });
         })
         .detach();
     }
@@ -352,6 +365,9 @@ impl Workbench {
         match result {
             Ok(resolved) => self.connect_remote(resolved, window, cx),
             Err(error) => {
+                if let Some(connection) = &self.remote.connection {
+                    connection.management.address.resolve_failed();
+                }
                 self.remote.state = ConnectionState::Disconnected;
                 // remoteAgentService.ts `RemoteConnectionFailureNotificationContribution`, unless the resolver handled
                 // it (`RemoteAuthorityResolverError.isHandled`: `NotAvailable(message, true)`).
@@ -370,11 +386,21 @@ impl Workbench {
         let address = match resolved.connect_to {
             ConnectTo::WebSocket { host, port } => remote::connection::Address { host, port, connection_token: resolved.connection_token },
             ConnectTo::Managed { .. } => {
+                if let Some(connection) = &self.remote.connection {
+                    connection.management.address.resolve_failed();
+                }
                 self.remote.state = ConnectionState::Disconnected;
                 self.notify_error(connection_error("Managed remote connections are not supported"));
                 return cx.notify();
             }
         };
+        // Only the extension hosts restart. The management connection, terminal backend and watches belong
+        // to the window; reconnect by the address from the replacement resolver if its tunnel has moved.
+        if let Some(connection) = self.remote.connection.clone() {
+            connection.management.address.set(address);
+            self.start_remote_extension_host(&connection, window, cx);
+            return cx.notify();
+        }
         // A thread of its own would wake the window's task off the test scheduler's thread: tests get no connection.
         if cfg!(test) {
             let error = anyhow::anyhow!("Tests make no connection: RSCode does not connect to the remote extension host server at WebSocket({}:{})", address.host, address.port);
@@ -382,6 +408,7 @@ impl Workbench {
         }
         let client = remote::connection::Client { commit: crate::product::get("commit").as_str().map(String::from), quality: crate::product::quality().map(String::from) };
         let language = exthost::language_packs::nls().language.clone();
+        let start = self.extension_host_starts;
         let (sender, receiver) = futures::channel::oneshot::channel();
         std::thread::Builder::new()
             .name("remote-connect".into())
@@ -389,7 +416,11 @@ impl Workbench {
             .expect("spawn the remote connect thread");
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The connection was canceled")));
-            let _ = this.update_in(cx, |workbench, window, cx| workbench.remote_connected(result, window, cx));
+            let _ = this.update_in(cx, |workbench, window, cx| {
+                if workbench.is_current_host(start) {
+                    workbench.remote_connected(result, window, cx);
+                }
+            });
         })
         .detach();
     }
@@ -454,9 +485,6 @@ impl Workbench {
         // remote host; then the terminals asked for while connecting.
         self.revive_terminals(window, cx);
         self.create_pending_terminals(window, cx);
-        // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
-        // (`remote.autoForwardPortsSource` `process`).
-        self.host.send("ExtHostTunnelService", "$registerCandidateFinder", vec![json!(self.setting("remote.autoForwardPorts") != false)]);
         self.offer_local_extensions_for_remote();
         cx.notify();
     }
@@ -489,21 +517,34 @@ impl Workbench {
     /// tunnel on another port. Without a resolve the attempt goes on with the last address.
     fn resolve_authority_again(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.remote.connection.clone() else { return };
-        let (Some(authority), Some(local)) = (self.remote.authority.clone().filter(|authority| authority.contains('+')), self.remote.local_host.as_ref()) else {
+        let Some(authority) = self.remote.authority.clone().filter(|authority| authority.contains('+')) else {
             return connection.management.address.resolve_failed();
         };
+        // While the hosts restart, the replacement resolver's initial resolve answers the address request.
+        let (Some(local), Some(start)) = (self.remote.local_host.as_ref(), self.remote.local_host_start) else { return };
         let reply = local.call("ExtHostExtensionService", "$resolveAuthority", vec![json!(authority), json!(1)]);
-        cx.spawn(async move |_, _| {
-            match remote_authority::parse_result(reply.await.unwrap_or_else(|_| Err(json!({ "message": "Canceled" })))) {
-                Ok(ResolvedAuthority { connect_to: ConnectTo::WebSocket { host, port }, connection_token, .. }) => {
-                    eprintln!("[remote] resolveAuthority({}) again: WebSocket({host}:{port})", remote_name(&authority));
-                    connection.management.address.set(remote::connection::Address { host, port, connection_token });
+        cx.spawn(async move |workbench, cx| {
+            let result = match reply.await {
+                Ok(reply) => remote_authority::parse_result(reply),
+                Err(_) => Err(ResolverError { message: "Canceled".into(), code: ErrorCode::NotAvailable, handled: true }),
+            };
+            if workbench.update(cx, |workbench, _| {
+                if workbench.remote.local_host_start != Some(start) {
+                    return;
                 }
-                Ok(_) => connection.management.address.resolve_failed(),
-                Err(error) => {
-                    eprintln!("[remote] resolveAuthority({}) again failed: {}", remote_name(&authority), error.message);
-                    connection.management.address.resolve_failed();
+                match result {
+                    Ok(ResolvedAuthority { connect_to: ConnectTo::WebSocket { host, port }, connection_token, .. }) => {
+                        eprintln!("[remote] resolveAuthority({}) again: WebSocket({host}:{port})", remote_name(&authority));
+                        connection.management.address.set(remote::connection::Address { host, port, connection_token });
+                    }
+                    Ok(_) => connection.management.address.resolve_failed(),
+                    Err(error) => {
+                        eprintln!("[remote] resolveAuthority({}) again failed: {}", remote_name(&authority), error.message);
+                        connection.management.address.resolve_failed();
+                    }
                 }
+            }).is_err() {
+                connection.management.address.resolve_failed();
             }
         })
         .detach();
@@ -562,7 +603,6 @@ impl Workbench {
             })),
             user_data: local_launch.user_data.clone(),
         };
-        self.load_remote_contributions(connection, runs, window, cx);
         let (start, mut host) = crate::extension_host_start::HostStart::new(self.theme.kind, &self.languages);
         host.configuration_scopes = self.host.configuration_scopes;
         host.untitled_names_from_content = self.host.untitled_names_from_content;
@@ -571,10 +611,13 @@ impl Workbench {
         let local = std::mem::replace(&mut self.host, host);
         self.remote.local_host = Some(local);
         self.remote.local_host_start = Some(self.extension_host_starts);
-        // A restart of the extension host restarts the remote one.
-        self.host_launch = Some(launch.clone());
+        self.remote.local_session = self.lifecycle.session.take();
         self.send_host_changes();
         drop(self.spawn_extension_host(start, launch, None, window, cx));
+        self.load_remote_contributions(connection, runs, window, cx);
+        // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
+        // (`remote.autoForwardPortsSource` `process`).
+        self.host.send("ExtHostTunnelService", "$registerCandidateFinder", vec![json!(self.setting("remote.autoForwardPorts") != false)]);
     }
 
     /// The server's extensions that run on the remote host.
@@ -635,6 +678,7 @@ impl Workbench {
         let installed = connection.extensions.clone();
         let local = self.local_running_extensions().to_vec();
         let mut fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), true);
+        let start = self.extension_host_starts;
         let (sender, receiver) = futures::channel::oneshot::channel();
         std::thread::Builder::new()
             .name("remote-contributions".into())
@@ -643,6 +687,9 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(contributions) = receiver.await else { return };
             let _ = this.update(cx, |workbench, cx| {
+                if !workbench.is_current_host(start) {
+                    return;
+                }
                 eprintln!("[remote] the workbench reads the contributions of {} remote extensions", contributions.running.len());
                 let local = workbench.local_running_extensions().to_vec();
                 workbench.remote.contributions = Some(contributions);
@@ -913,7 +960,10 @@ fn read_machine_settings(fs: &mut impl files::FileSystem, settings: &files::Reso
 
 /// abstractExtensionService.ts `_resolveAuthorityWithLogging` over `_resolveAuthority`: an authority without `+` is a
 /// direct `host:port` (nativeExtensionService.ts), any other goes to the local host's `$resolveAuthority`.
-async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowContext, authority: String, attempt: u32) -> Result<ResolvedAuthority, ResolverError> {
+async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowContext, authority: String, start: u32, attempt: u32) -> Result<ResolvedAuthority, ResolverError> {
+    if !matches!(this.update(&mut cx, |workbench, _| workbench.is_current_host(start)), Ok(true)) {
+        return Err(ResolverError { message: "Canceled".into(), code: ErrorCode::NotAvailable, handled: true });
+    }
     let prefix = remote_name(&authority).to_owned();
     let started = Instant::now();
     let log = |cx: &mut AsyncWindowContext, level: u8, message: String| {
