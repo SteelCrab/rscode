@@ -63,6 +63,8 @@ pub(crate) struct Remote {
     pub local_host_start: Option<u32>,
     /// The local session while the remote one is the window's. It keeps the resolver's tunnel alive.
     pub(super) local_session: Option<super::lifecycle::HostSession>,
+    /// Settings changes to send to the remote host when a local request returns to it.
+    pub(crate) deferred_configuration_change: Option<config::model::Change>,
     /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
     watcher: Option<Arc<remote::fs::RemoteWatcher>>,
     /// tunnelService.ts: the window's forwarded ports, shared with its sessions (`$asExternalUri`).
@@ -115,8 +117,8 @@ pub(crate) struct RemoteConnection {
     pub environment: remote::environment::Environment,
     pub client: remote::connection::Client,
     pub extensions: Vec<Value>,
-    /// The text of the server's machine settings (`settingsPath`), or why it could not be read.
-    pub machine_settings: Result<String, String>,
+    /// The text of the server's machine settings (`settingsPath`), its absence, or why it could not be read.
+    pub machine_settings: Result<Option<String>, String>,
 }
 
 impl Drop for RemoteConnection {
@@ -629,7 +631,7 @@ impl Workbench {
     /// configurationService.ts in a remote window: the registry of the extensions both hosts will run, from the server's
     /// manifests, then the server's machine settings (`RemoteUserConfiguration`); a file that could not be read is an
     /// empty layer, as upstream's, and a notification.
-    pub(super) fn apply_remote_settings(&mut self, extensions: &[Value], machine_settings: &Result<String, String>, cx: &mut Context<Self>) {
+    pub(super) fn apply_remote_settings(&mut self, extensions: &[Value], machine_settings: &Result<Option<String>, String>, cx: &mut Context<Self>) {
         let local = self.local_running_extensions().to_vec();
         let contributions = crate::remote_extensions::RemoteContributions {
             installed: extensions.iter().map(|extension| crate::remote_extensions::identifier(extension).to_lowercase()).collect(),
@@ -641,7 +643,11 @@ impl Workbench {
         let change = {
             let mut settings = self.settings.lock().unwrap();
             let registry = settings.set_registry(config::registry::Registry::with_extensions(&described));
-            let remote = settings.set_remote_user_settings(machine_settings.clone().unwrap_or_default());
+            let content = match machine_settings {
+                Ok(Some(content)) => content.clone(),
+                Ok(None) | Err(_) => String::new(),
+            };
+            let remote = settings.set_remote_user_settings(content);
             config::model::merge_changes(&[registry, remote])
         };
         if let Err(error) = machine_settings {
@@ -950,10 +956,23 @@ const MACHINE_SETTINGS_DEADLINE: std::time::Duration = std::time::Duration::from
 
 /// configuration.ts `FileServiceBasedRemoteUserConfiguration.reload`: the server's settings file, empty when it does
 /// not exist. A read that fails, or is still running when `expired` turns true, is an error.
-fn read_machine_settings(fs: &mut impl files::FileSystem, settings: &files::Resource, expired: &dyn Fn() -> bool) -> Result<String, String> {
-    match fs.read_file(settings, expired) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) if files::provider_code(&error) == files::FILE_NOT_FOUND => Ok(String::new()),
+fn read_machine_settings(fs: &mut impl files::FileSystem, settings: &files::Resource, expired: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+    if settings.scheme != remote::fs::SCHEME || settings.authority.is_empty() || !settings.path.starts_with('/') {
+        return Err("Invalid remote settings resource".into());
+    }
+    if expired() {
+        return Err("Reading remote settings timed out".into());
+    }
+    let result = fs.read_file(settings, expired);
+    if expired() {
+        return Err("Reading remote settings timed out".into());
+    }
+    match result {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) => Err(format!("Remote settings are not valid UTF-8: {error}")),
+        },
+        Err(error) if files::provider_code(&error) == files::FILE_NOT_FOUND => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -1123,28 +1142,49 @@ impl Workbench {
 /// The OSS server has no `@vscode/vsce-sign`: without `extensions.verifySignature: false` in its machine settings
 /// every gallery install fails with "Signature verification was not executed" (extensionManagementService.ts
 /// `downloadExtension`), as in VSCodium. The setting goes into the server's settings file unless it is set there.
-fn allow_unsigned_extensions(fs: &mut impl files::FileSystem, settings: &files::Resource) {
+fn allow_unsigned_extensions(fs: &mut impl files::FileSystem, settings: &files::Resource) -> Result<(), String> {
     // Only a missing file is empty: a file that could not be read is not written over.
     let deadline = std::time::Instant::now() + MACHINE_SETTINGS_DEADLINE;
-    let text = match read_machine_settings(fs, settings, &|| std::time::Instant::now() >= deadline) {
+    let expired = || std::time::Instant::now() >= deadline;
+    let original = match read_machine_settings(fs, settings, &expired) {
         Ok(text) => text,
-        Err(error) => return eprintln!("[remote] reading the server's machine settings: {error}"),
+        Err(error) => return Err(error),
     };
-    let mut value: Value = match text.trim() {
-        "" => json!({}),
-        text => match serde_json::from_str(text) {
-            Ok(value) => value,
-            // A settings file with comments stays as it is.
-            Err(_) => return,
-        },
+    let content = match &original {
+        Some(text) => text.as_str(),
+        None => "{}",
     };
-    if !value.is_object() || value.get("extensions.verifySignature").is_some() {
-        return;
+    let mut errors = Vec::new();
+    let value = config::json::parse(content, &mut errors, config::json::ParseOptions { allow_empty_content: true, ..Default::default() });
+    if !errors.is_empty() {
+        return Err("Remote settings contain invalid JSON".into());
     }
-    value["extensions.verifySignature"] = json!(false);
-    let _ = fs.mkdir(&settings.dirname());
-    if let Err(error) = fs.write_file(settings, serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes(), true, true) {
-        eprintln!("[remote] writing the server's machine settings: {error}");
+    match value {
+        Some(Value::Object(values)) if values.contains_key("extensions.verifySignature") || config::model::get_configuration_value(&values, "extensions.verifySignature").is_some() => return Ok(()),
+        Some(Value::Object(_)) | None => {}
+        Some(_) => return Err("Remote settings must be a JSON object".into()),
+    }
+    // Edit just the setting, preserving the server's other settings and comments.
+    let lines: Vec<&str> = content.lines().collect();
+    let (tab_size, insert_spaces) = config::indentation::guess_indentation(&lines, 4, true);
+    let eol = if content.matches("\r\n").count() * 2 > content.matches('\n').count() { "\r\n" } else { "\n" };
+    let options = config::json_edit::FormattingOptions { tab_size, insert_spaces, eol: eol.into() };
+    let edits = config::json_edit::set_property(content, &[config::json::Segment::Key("extensions.verifySignature".into())], Some(&json!(false)), &options);
+    let content = config::json_edit::apply_edits(content, &edits);
+    if original.is_none() {
+        match fs.mkdir(&settings.dirname()) {
+            Ok(()) => {}
+            Err(error) if files::provider_code(&error) == files::FILE_EXISTS => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        return fs.write_file(settings, content.as_bytes(), true, false).map_err(|error| error.to_string());
+    }
+    // Detect another writer's changes before updating the file. Creating a missing file above
+    // also refuses to overwrite one that appeared after the read.
+    match read_machine_settings(fs, settings, &expired) {
+        Ok(current) if current == original => fs.write_file(settings, content.as_bytes(), false, true).map_err(|error| error.to_string()),
+        Ok(_) => Err("Remote settings changed while preparing the extension installation".into()),
+        Err(error) => Err(error),
     }
 }
 
@@ -1210,8 +1250,11 @@ impl Workbench {
                 // The running server reads its machine settings, its CLI (remoteExtensionHostAgentCli.ts) the default
                 // profile's settings beside them.
                 let user_settings = files::Resource { path: settings.path.replace("/Machine/settings.json", "/User/settings.json"), ..settings.clone() };
-                allow_unsigned_extensions(&mut fs, &settings);
-                allow_unsigned_extensions(&mut fs, &user_settings);
+                for settings in [&settings, &user_settings] {
+                    if let Err(error) = allow_unsigned_extensions(&mut fs, settings) {
+                        eprintln!("[remote] preparing extension installation settings: {error}");
+                    }
+                }
                 drop(sender.send(terminals.run(&executable, &args, None, &workspace_id)));
             })
             .expect("spawn the remote install thread");

@@ -203,8 +203,11 @@ impl FileSystem for RemoteFileSystem {
     }
 
     fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
-        let content = self.call_cancellable("readFile", vec![uri(resource), IpcValue::Json(json!({ "atomic": false }))], cancelled)?;
-        Ok(content.into_bytes().unwrap_or_default())
+        match self.call_cancellable("readFile", vec![uri(resource), IpcValue::Json(json!({ "atomic": false }))], cancelled) {
+            Ok(IpcValue::Buffer(bytes)) => Ok(bytes),
+            Ok(_) => Err(files::plain_error("Invalid readFile response")),
+            Err(error) => Err(error),
+        }
     }
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> files::Result<()> {
