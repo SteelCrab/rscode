@@ -177,3 +177,43 @@ fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut T
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// In a remote window the Explorer keys a row by its path (`fsPath`) and the server's git provider names the same file
+/// `vscode-remote://authority/path`: both are one decoration, asked for as the server's file, not as a `file` URI
+/// whose path starts with `//` (`UriError` in the remote host).
+#[gpui::test]
+fn a_remote_windows_decorations_are_asked_for_and_kept_as_the_servers_files(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    workbench.update(cx, |workbench, _| workbench.remote.authority = Some("ssh-remote+test".into()));
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadDecorations", method: "$registerDecorationProvider".into(), args: vec![json!(7), json!("Git")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    cx.run_until_parked();
+    receiver.try_iter().for_each(drop);
+
+    // A Source Control row, whose path `uri_parts` gives with the authority.
+    workbench.update(cx, |workbench, cx| {
+        drop(workbench.file_decoration(Path::new("//ssh-remote+test/r/a.ts"), false));
+        workbench.send_decoration_requests(cx.entity_id(), cx);
+    });
+    let request = receiver.try_iter().find(|message| message.method == "$provideDecorations").expect("asked");
+    let uri = &request.args[1][0]["uri"];
+    assert_eq!((&uri["scheme"], &uri["authority"], &uri["path"]), (&json!("vscode-remote"), &json!("ssh-remote+test"), &json!("/r/a.ts")));
+    let reply = serde_json::Map::from_iter([(request.args[1][0]["id"].to_string(), json!([false, "Modified", "M", null]))]);
+    let _ = request.reply.unwrap().send(Ok(Value::Object(reply)));
+    cx.run_until_parked();
+    let letter = |path: &str, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.file_decoration(Path::new(path), false).and_then(|decoration| decoration.letter));
+    assert_eq!(letter("/r/a.ts", cx).as_deref(), Some("M"), "the Explorer row of the same file");
+    assert_eq!(letter("//ssh-remote+test/r/a.ts", cx).as_deref(), Some("M"));
+}
+
+#[test]
+fn only_the_windows_own_authority_is_keyed_at_its_path() {
+    let key = |authority: Option<&str>, path: &str| super::decoration_key(authority, Path::new(path)).to_string_lossy().into_owned();
+    assert_eq!(key(Some("ssh-remote+test"), "//ssh-remote+test/r/a.ts"), "/r/a.ts");
+    assert_eq!(key(Some("ssh-remote+test"), "//ssh-remote+other/r/a.ts"), "//ssh-remote+other/r/a.ts");
+    assert_eq!(key(Some("ssh-remote+test"), "//ssh-remote+testing/r/a.ts"), "//ssh-remote+testing/r/a.ts");
+    assert_eq!(key(None, "//ssh-remote+test/r/a.ts"), "//ssh-remote+test/r/a.ts");
+}

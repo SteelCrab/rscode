@@ -516,20 +516,23 @@ impl Workbench {
         let editor = &mut self.settings_editor;
         let raw_query = editor.search.value.trim().replace('\u{203A}', " ");
         let parsed = parse_query(&raw_query);
-        let always_show_advanced = self.settings.lock().unwrap().get_value(Some("workbench.settings.alwaysShowAdvancedSettings"), &Default::default()) == Some(json!(true));
-        let filters = Filters { parsed: &parsed, raw_query: &raw_query, target: editor.target, inspections: &editor.inspections, always_show_advanced };
+        let (always_show_advanced, remote) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.get_value(Some("workbench.settings.alwaysShowAdvancedSettings"), &Default::default()) == Some(json!(true)), settings.is_remote())
+        };
+        let filters = Filters { parsed: &parsed, raw_query: &raw_query, target: editor.target, remote, inspections: &editor.inspections, always_show_advanced };
         let inspections = &editor.inspections;
         let value_of = |key: &str| editor.model.index_of(key).map(|index| inspections[index].value.clone());
         editor.results = model::search(&editor.model, &editor.groups, &filters, value_of, |language| languages.is_registered(language));
-        editor.toc = model::toc_rows(&editor.model, editor.results.as_deref(), editor.target, &editor.expanded);
-        editor.rows = tree_rows(&editor.model, editor.results.as_deref(), editor.category.as_deref(), editor.target);
+        editor.toc = model::toc_rows(&editor.model, editor.results.as_deref(), editor.target, remote, &editor.expanded);
+        editor.rows = tree_rows(&editor.model, editor.results.as_deref(), editor.category.as_deref(), editor.target, remote);
         // SettingsEditor2: a target can filter out the entire selected group,
         // e.g. Commonly Used has no settings that a layout can override.
         if editor.results.is_none() && editor.rows.is_empty() && let Some(first) = editor.toc.first() {
             editor.category = Some(first.id.clone());
             editor.toc_focused = Some(0);
             editor.focused = None;
-            editor.rows = tree_rows(&editor.model, None, editor.category.as_deref(), editor.target);
+            editor.rows = tree_rows(&editor.model, None, editor.category.as_deref(), editor.target, remote);
         }
         editor.focused = editor.focused.filter(|&index| index < editor.rows.len());
         editor.toc_focused = editor.toc_focused.filter(|&index| index < editor.toc.len());

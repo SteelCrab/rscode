@@ -409,8 +409,9 @@ pub fn file_roots(paths: &[PathBuf]) -> Vec<files::Resource> {
 }
 
 /// resourceLoading.ts containment: the resource, without its query and `..` escapes, under a root of its scheme and
-/// authority; a `file` resource also as resolved. Extension file system providers have no realpath, so theirs is the
-/// lexical check only, and `vscode-remote` is denied without a remote connection.
+/// authority; a `file` resource also as resolved. Extension file system providers and the remote file system have no
+/// realpath, so theirs is the lexical check only; a `vscode-remote` resource is read through the window's remote
+/// connection, as loadLocalResource reads it through the file service.
 pub fn is_contained(resource: &files::Resource, roots: &[files::Resource]) -> bool {
     is_contained_on(resource, roots, cfg!(windows))
 }
@@ -425,7 +426,7 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
     };
     let comparable = |path: &str| if windows && resource.scheme == "file" { path.to_lowercase() } else { path.to_owned() };
     let path = fs_path(resource);
-    if resource.scheme == "vscode-remote" || path.split(separators).any(|segment| segment == "..") {
+    if path.split(separators).any(|segment| segment == "..") {
         return false;
     }
     let under = |root: &str| {
@@ -923,7 +924,11 @@ mod tests {
         assert!(is_contained(&resource("memfs", "", "/media/a.png"), &roots));
         assert!(!is_contained(&resource("memfs", "", "/nonexistent-root/media/a.png"), &roots), "a root holds only its own scheme");
         assert!(!is_contained(&resource("memfs", "other", "/media/a.png"), &roots), "nor another authority");
-        assert!(!is_contained(&resource("vscode-remote", "wsl+x", "/media/a.png"), &[resource("vscode-remote", "wsl+x", "/media")]));
+        // A remote extension's webview reads its files from the server (open-remote-ssh's `ssh-remote+host`).
+        let remote = [resource("vscode-remote", "ssh-remote+host", "/ext/webview")];
+        assert!(is_contained(&resource("vscode-remote", "ssh-remote+host", "/ext/webview/index.js"), &remote));
+        assert!(!is_contained(&resource("vscode-remote", "ssh-remote+other", "/ext/webview/index.js"), &remote), "nor another remote");
+        assert!(!is_contained(&resource("vscode-remote", "ssh-remote+host", "/ext/webview/../secret"), &remote));
         // On Windows: URI.file of `C:\w\media` keeps the drive's case, asWebviewUri's toString lowercases it.
         let roots = [resource("file", "", "/C:/nonexistent-root/Media")];
         assert!(is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/a.png"), &roots, true));

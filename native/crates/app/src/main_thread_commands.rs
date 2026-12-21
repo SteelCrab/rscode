@@ -127,7 +127,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             let handler_id = id.clone();
             // The host that registered it runs it: in a remote window that may be the local one, beside the remote
             // host that is the window's (`handle_host_request_of`).
-            let caller = workbench.host.caller();
+            let caller = workbench.host.plain_caller();
             let registration = workbench.commands.register(id.clone(), move |_, args, _, _| {
                 let mut call_args = vec![json!(handler_id)];
                 call_args.extend(args);

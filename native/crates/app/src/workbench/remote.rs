@@ -113,6 +113,8 @@ pub(crate) struct RemoteConnection {
     pub environment: remote::environment::Environment,
     pub client: remote::connection::Client,
     pub extensions: Vec<Value>,
+    /// The text of the server's machine settings (`settingsPath`), or why it could not be read.
+    pub machine_settings: Result<String, String>,
 }
 
 impl Drop for RemoteConnection {
@@ -323,6 +325,13 @@ impl Workbench {
             (Some(_), ConnectionState::Disconnected) => "disconnected",
         };
         context.insert("remoteConnectionState".into(), json!(state));
+        // tunnelModel.ts `forwardedPortsViewEnabled` ('forwardedPortsViewOnlyEnabled'), the `when` of tunnelView.ts's
+        // Forward a Port and Stop Forwarding Port palette items. Upstream sets it for an extension
+        // activated `onTunnel` (the built-in tunnel-forwarding, removed here) or a resolver's tunnel factory; here, once
+        // the window's connection can forward ports.
+        if self.remote.ports_slot.lock().unwrap().is_some() {
+            context.insert("forwardedPortsViewOnlyEnabled".into(), json!(true));
+        }
     }
 
     /// nativeExtensionService.ts `_resolveExtensions` of a remote window, once the local host runs: resolve with
@@ -405,6 +414,8 @@ impl Workbench {
         let fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), case_sensitive);
         *self.remote.fs_slot.lock().unwrap() = Some(fs.clone());
         self.remote.state = ConnectionState::Connected;
+        // Before the watcher, the terminals and the remote host read the machine settings.
+        self.apply_remote_settings(&connection.extensions, &connection.machine_settings, cx);
         // remoteAgentService.ts `onDidStateChange`, on the window's thread.
         let (events, mut received) = futures::channel::mpsc::unbounded();
         connection.management.on_event(move |event| drop(events.unbounded_send(event.clone())));
@@ -539,8 +550,7 @@ impl Workbench {
     /// pick it. The local host goes on beside it (`local_host`) for the resolver, which holds the SSH tunnel.
     fn start_remote_extension_host(&mut self, connection: &RemoteConnection, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(authority), Some(local_launch)) = (self.remote.authority.clone(), self.host_launch.clone()) else { return };
-        let local_ids: HashSet<String> = self.local_running_extensions().iter().map(|extension| extension.id.to_lowercase()).collect();
-        let runs: Vec<Value> = connection.extensions.iter().filter(|extension| crate::remote_extensions::runs_on_remote_host(extension, &local_ids)).cloned().collect();
+        let runs = self.remote_host_extensions(&connection.extensions);
         eprintln!("[remote] the remote extension host runs {} of the server's {} extensions", runs.len(), connection.extensions.len());
         let launch = crate::extension_host_start::HostLaunch {
             process: crate::extension_host_start::HostProcess::Remote(Arc::new(crate::extension_host_start::RemoteLaunch {
@@ -565,6 +575,37 @@ impl Workbench {
         self.host_launch = Some(launch.clone());
         self.send_host_changes();
         drop(self.spawn_extension_host(start, launch, None, window, cx));
+    }
+
+    /// The server's extensions that run on the remote host.
+    fn remote_host_extensions(&self, extensions: &[Value]) -> Vec<Value> {
+        let local_ids: HashSet<String> = self.local_running_extensions().iter().map(|extension| extension.id.to_lowercase()).collect();
+        extensions.iter().filter(|extension| crate::remote_extensions::runs_on_remote_host(extension, &local_ids)).cloned().collect()
+    }
+
+    /// configurationService.ts in a remote window: the registry of the extensions both hosts will run, from the server's
+    /// manifests, then the server's machine settings (`RemoteUserConfiguration`); a file that could not be read is an
+    /// empty layer, as upstream's, and a notification.
+    pub(super) fn apply_remote_settings(&mut self, extensions: &[Value], machine_settings: &Result<String, String>, cx: &mut Context<Self>) {
+        let local = self.local_running_extensions().to_vec();
+        let contributions = crate::remote_extensions::RemoteContributions {
+            installed: extensions.iter().map(|extension| crate::remote_extensions::identifier(extension).to_lowercase()).collect(),
+            running: crate::remote_extensions::scanned(&self.remote_host_extensions(extensions)),
+        };
+        let merged = crate::remote_extensions::merge(&local, &contributions);
+        let described: Vec<(&str, &Value)> = merged.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
+        let before = self.model_creation_options();
+        let change = {
+            let mut settings = self.settings.lock().unwrap();
+            let registry = settings.set_registry(config::registry::Registry::with_extensions(&described));
+            let remote = settings.set_remote_user_settings(machine_settings.clone().unwrap_or_default());
+            config::model::merge_changes(&[registry, remote])
+        };
+        if let Err(error) = machine_settings {
+            eprintln!("[remote] reading the server's machine settings: {error}");
+            self.notify_warning(format!("The remote machine settings could not be read: {error}"));
+        }
+        self.configuration_changed(&change, before, cx);
     }
 
     /// The running extensions of this machine: in a connected remote window `extensions` also holds the server's.
@@ -851,7 +892,23 @@ fn connect_blocking(address: remote::connection::Address, client: remote::connec
     let environment = remote::environment::environment_data(&management, authority)?;
     remote::environment::when_extensions_ready(&management)?;
     let extensions = remote::environment::scan_extensions(&management, language, &[])?;
-    Ok(RemoteConnection { management, environment, client, extensions })
+    let mut fs = remote::fs::RemoteFileSystem::new(management.clone(), environment.os() == remote::environment::OS_LINUX);
+    let deadline = std::time::Instant::now() + MACHINE_SETTINGS_DEADLINE;
+    let machine_settings = read_machine_settings(&mut fs, &remote::fs::resource(environment.uri("settingsPath")), &|| std::time::Instant::now() >= deadline);
+    Ok(RemoteConnection { management, environment, client, extensions, machine_settings })
+}
+
+/// How long the connection waits for the server's machine settings before it goes on without them.
+const MACHINE_SETTINGS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// configuration.ts `FileServiceBasedRemoteUserConfiguration.reload`: the server's settings file, empty when it does
+/// not exist. A read that fails, or is still running when `expired` turns true, is an error.
+fn read_machine_settings(fs: &mut impl files::FileSystem, settings: &files::Resource, expired: &dyn Fn() -> bool) -> Result<String, String> {
+    match fs.read_file(settings, expired) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(error) if files::provider_code(&error) == files::FILE_NOT_FOUND => Ok(String::new()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// abstractExtensionService.ts `_resolveAuthorityWithLogging` over `_resolveAuthority`: an authority without `+` is a
@@ -1016,9 +1073,13 @@ impl Workbench {
 /// The OSS server has no `@vscode/vsce-sign`: without `extensions.verifySignature: false` in its machine settings
 /// every gallery install fails with "Signature verification was not executed" (extensionManagementService.ts
 /// `downloadExtension`), as in VSCodium. The setting goes into the server's settings file unless it is set there.
-fn allow_unsigned_extensions(mut fs: remote::fs::RemoteFileSystem, settings: &files::Resource) {
-    use files::FileSystem;
-    let text = fs.read_file(settings, &|| false).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+fn allow_unsigned_extensions(fs: &mut impl files::FileSystem, settings: &files::Resource) {
+    // Only a missing file is empty: a file that could not be read is not written over.
+    let deadline = std::time::Instant::now() + MACHINE_SETTINGS_DEADLINE;
+    let text = match read_machine_settings(fs, settings, &|| std::time::Instant::now() >= deadline) {
+        Ok(text) => text,
+        Err(error) => return eprintln!("[remote] reading the server's machine settings: {error}"),
+    };
     let mut value: Value = match text.trim() {
         "" => json!({}),
         text => match serde_json::from_str(text) {
@@ -1092,15 +1153,15 @@ impl Workbench {
         let (sender, receiver) = futures::channel::oneshot::channel();
         let terminals = context.terminals.clone();
         let settings = remote::fs::resource(connection.environment.uri("settingsPath"));
-        let fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), true);
+        let mut fs = remote::fs::RemoteFileSystem::new(connection.management.clone(), true);
         std::thread::Builder::new()
             .name("remote-install".into())
             .spawn(move || {
                 // The running server reads its machine settings, its CLI (remoteExtensionHostAgentCli.ts) the default
                 // profile's settings beside them.
                 let user_settings = files::Resource { path: settings.path.replace("/Machine/settings.json", "/User/settings.json"), ..settings.clone() };
-                allow_unsigned_extensions(fs.clone(), &settings);
-                allow_unsigned_extensions(fs, &user_settings);
+                allow_unsigned_extensions(&mut fs, &settings);
+                allow_unsigned_extensions(&mut fs, &user_settings);
                 drop(sender.send(terminals.run(&executable, &args, None, &workspace_id)));
             })
             .expect("spawn the remote install thread");
