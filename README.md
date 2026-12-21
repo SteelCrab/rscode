@@ -27,17 +27,19 @@
 ## Coverage
 
 <!-- coverage:start -->
-![648 of 678 items done. 412 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![648 of 682 items done. 412 of the 446 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 236 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 446 parts and 236 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 152 parts left out by design.
 
-<details><summary>30 parts with open gaps · Area and milestone details</summary>
+<details><summary>34 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
 - `workbench/contrib/webview` · 8 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14)
 - `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
 - `workbench/contrib/terminal` · 4 gaps · [#748](https://github.com/rokartur/rscode/issues/748), [#897](https://github.com/rokartur/rscode/issues/897), [#417](https://github.com/rokartur/rscode/issues/417), [#99](https://github.com/rokartur/rscode/issues/99)
+- `workbench/services/remote` · 4 gaps
+- `workbench/contrib/remote` · 3 gaps
 - `workbench/contrib/scm` · 3 gaps
 - `platform/files` · 2 gaps · [#631](https://github.com/rokartur/rscode/issues/631), [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/globalKeybindings` · 2 gaps
@@ -47,12 +49,14 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/services/themes` · 2 gaps · [#367](https://github.com/rokartur/rscode/issues/367), [#336](https://github.com/rokartur/rscode/issues/336)
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `extension/typescript-language-features` · 1 gap · [#422](https://github.com/rokartur/rscode/issues/422)
+- `mainthread/MainThreadLabelService` · 1 gap
 - `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
 - `mainthread/MainThreadTreeViews` · 1 gap · [#241](https://github.com/rokartur/rscode/issues/241)
 - `platform/dialogs` · 1 gap · [#394](https://github.com/rokartur/rscode/issues/394)
 - `platform/environment` · 1 gap · [#352](https://github.com/rokartur/rscode/issues/352)
 - `platform/launch` · 1 gap · [#161](https://github.com/rokartur/rscode/issues/161)
 - `platform/markdown` · 1 gap · [#454](https://github.com/rokartur/rscode/issues/454)
+- `platform/remote` · 1 gap
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `platform/workspaces` · 1 gap · [#368](https://github.com/rokartur/rscode/issues/368)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
@@ -69,10 +73,10 @@ Each part counts once, even when several issues describe its gaps.
 **Parts by area**
 
 - Built-in extensions: languages, themes, Git, Markdown, npm · 89 verified, 1 with gaps, 6 left out
-- Workbench features: debug, Git, terminal, search, settings, extensions view · 66 verified, 7 with gaps, 34 left out
-- Platform services: files, configuration, keybindings, windows, updates · 61 verified, 8 with gaps, 43 left out
-- Workbench services: editors, views, layout, themes, storage · 60 verified, 7 with gaps, 30 left out
-- Extension API: the calls extensions make into the editor · 57 verified, 2 with gaps, 31 left out
+- Workbench features: debug, Git, terminal, search, settings, extensions view · 66 verified, 8 with gaps, 33 left out
+- Platform services: files, configuration, keybindings, windows, updates · 61 verified, 9 with gaps, 42 left out
+- Workbench services: editors, views, layout, themes, storage · 60 verified, 8 with gaps, 29 left out
+- Extension API: the calls extensions make into the editor · 57 verified, 3 with gaps, 30 left out
 - Editor features: find, folding, suggest, hover, multi-cursor · 57 verified, 0 with gaps, 3 left out
 - Window parts: title bar, activity bar, side bar, panel, status bar · 9 verified, 3 with gaps, 2 left out
 - Extension host: runs unmodified VS Code extensions · 6 verified, 1 with gaps, 0 left out
@@ -92,7 +96,7 @@ Each part counts once, even when several issues describe its gaps.
 </details>
 <!-- coverage:end -->
 
-Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md); Remote-SSH is a proposal there, "Remote (proposal)"), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
+Left out on purpose: AI features, Microsoft services, telemetry, other remote modes and tunnels, by decision ([port/notes.md](port/notes.md); Remote-SSH is in progress there, "Remote (proposal)"), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
 
 ## Translation
 

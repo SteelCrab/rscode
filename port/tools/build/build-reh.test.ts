@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -8,8 +8,9 @@ import { dirname, join } from 'node:path';
 test('a VERSION other than the app version is refused', () => {
 	// A target dir of its own and a PATH with bun only: were the version let through, the build stops at its rsync.
 	const target = mkdtempSync(join(tmpdir(), 'build-reh-test-'));
-	const run = Bun.spawnSync([process.execPath, join(import.meta.dir, 'build-reh')], { env: { HOME: target, PATH: dirname(process.execPath), CARGO_TARGET_DIR: target, VERSION: '1.148.9' } });
+	writeFileSync(join(target, 'package.json'), JSON.stringify({ version: '1.151.0' }));
+	const run = Bun.spawnSync([process.execPath, join(import.meta.dir, 'build-reh')], { env: { PATH: dirname(process.execPath), CARGO_TARGET_DIR: target, VSCODE_SRC: target, VERSION: '1.148.9' } });
 	rmSync(target, { recursive: true });
-	expect(run.stderr.toString()).toContain("VERSION 1.148.9 is not the app's vscode.version 1.148.0");
+	expect(run.stderr.toString()).toContain("VERSION 1.148.9 is not the app's vscode.version 1.151.0");
 	expect(run.exitCode).toBe(2);
 });
