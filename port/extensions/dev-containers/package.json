@@ -1,0 +1,71 @@
+{
+	"name": "dev-containers",
+	"displayName": "Dev Containers",
+	"description": "Open a folder in its devcontainer.json container.",
+	"version": "0.1.0",
+	"publisher": "rscode",
+	"license": "Apache-2.0",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"extensionKind": [
+		"ui"
+	],
+	"enabledApiProposals": [
+		"resolvers"
+	],
+	"activationEvents": [
+		"onResolveRemoteAuthority:dev-container"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "devcontainer.json runs commands on this machine."
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "devContainers.reopenInContainer",
+				"title": "Reopen in Container",
+				"category": "Dev Containers"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "devContainers.reopenInContainer",
+					"when": "workspaceFolderCount == 1 && !remoteName"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Dev Containers",
+			"properties": {
+				"devContainers.cliCommand": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [
+						"npx",
+						"-y",
+						"@devcontainers/cli@0.93.0"
+					],
+					"scope": "application",
+					"description": "Command that runs the Dev Container CLI."
+				},
+				"devContainers.serverArchive": {
+					"type": "string",
+					"default": "",
+					"scope": "application",
+					"description": "Local rscode-reh tarball to install in the container. Empty downloads the release asset."
+				}
+			}
+		}
+	}
+}

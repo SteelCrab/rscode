@@ -134,6 +134,10 @@
 			"contribViewsRemote",
 			"telemetry"
 		],
+		"rscode.dev-containers": [
+			"resolvers",
+			"contribViewsRemote"
+		],
 		"jeanp413.open-remote-ssh": [
 			"resolvers",
 			"contribViewsRemote"
