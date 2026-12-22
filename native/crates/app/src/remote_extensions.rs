@@ -243,7 +243,13 @@ pub fn remote_contributions(fs: &mut dyn files::FileSystem, installed: &[Value],
             contributions.running.push(ScannedExtension { id, location: local.location.clone(), description: Arc::new(description.clone()) });
             continue;
         }
-        let target = cache.join(format!("{}-{version}", id.to_lowercase()));
+        // The server names the folder: one that is not a single path component would write outside the cache.
+        let folder = format!("{}-{version}", id.to_lowercase());
+        if !is_folder_name(&folder) {
+            eprintln!("[remote] skipping the contributions of an extension with an unsafe id or version: {folder:?}");
+            continue;
+        }
+        let target = cache.join(folder);
         if !target.join(COMPLETE).is_file() {
             let source = location(description);
             if let Err(error) = copy_extension(fs, &source, description, &target) {
@@ -256,6 +262,10 @@ pub fn remote_contributions(fs: &mut dyn files::FileSystem, installed: &[Value],
     contributions
 }
 
+fn is_folder_name(name: &str) -> bool {
+    !name.contains(['/', '\\']) && matches!(Path::new(name).components().collect::<Vec<_>>()[..], [Component::Normal(_)])
+}
+
 /// `IExtensionDescription.extensionLocation` of a remote scan: a `vscode-remote` uri.
 pub fn location(description: &Value) -> files::Resource {
     let text = |key: &str| description["extensionLocation"][key].as_str().unwrap_or_default().to_owned();
@@ -265,6 +275,14 @@ pub fn location(description: &Value) -> files::Resource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_extension_cannot_name_a_folder_outside_the_cache() {
+        assert!(is_folder_name("publisher.name-1.0.0"));
+        for name in ["../x-1", "a/../../b-1", "/etc-1", "a\\b-1", "..", ""] {
+            assert!(!is_folder_name(name), "{name:?}");
+        }
+    }
 
     #[test]
     fn kinds_follow_the_manifest_then_its_code() {
